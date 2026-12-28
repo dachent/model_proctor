@@ -17,11 +17,20 @@ where it is used — never what this repository's adapter happens to expect. Bas
 | `POST /issue/{key}/comment` | the body must be an ADF document; **201** with the created comment; 400 otherwise (api-rest-api-3-issue-issueidorkey-comment-post) |
 | `GET /issue/{key}/transitions?expand=transitions.fields` | the transitions offered from the issue's own status; with the expand each carries its `fields`, a required one marked `required: true` (api-rest-api-3-issue-issueidorkey-transitions-get) |
 | `POST /issue/{key}/transitions` | **204**; 400 `"Transition id '…' is not valid for this issue."`; 400 naming a required field the body did not send |
-| `PUT /issue/{key}` | **204**; 400 `"Field '…' cannot be set. It is not on the appropriate screen, or unknown."`; **409** when the edit meets another edit of the same issue (api-rest-api-3-issue-issueidorkey-put) |
+| `PUT /issue/{key}` | **204** with **zero bytes** (no JSON body); 400 `"Field '…' cannot be set. It is not on the appropriate screen, or unknown."`; 400 when the value's shape does not match the field's schema (`description`/`environment`/a `textarea` take an **ADF document**, a single-line `textfield` "accept[s] a string and don't handle" ADF); **409** when the edit meets another edit of the same issue (api-rest-api-3-issue-issueidorkey-put) |
+| `GET /issue/{key}/editmeta` | `IssueUpdateMetadata.fields`: each `FieldMetadata` with `key`, `name`, `operations`, `required`, `schema`; `description` is `{"type": "string", "system": "description"}`, a textarea is `{"type": "string", "custom": "…customfieldtypes:textarea"}` (api-rest-api-3-issue-issueidorkey-editmeta-get) |
 | `GET /issue/{key}/changelog` | paged `startAt`/`maxResults`/`total`, `values[].items[]` with `field`/`fromString`/`toString`/`author.accountId` (api-rest-api-3-issue-issueidorkey-changelog-get) |
-| `GET /field`, `GET /status` | the field descriptors (`id`, `name`) and the statuses with `statusCategory.key` |
+| `GET /field`, `GET /status` | the field descriptors (`id`, `name`) and the statuses with `statusCategory.key` — `/status` is the **whole site**, statuses of other projects included |
+| `GET /project/{key}/statuses` | the project's own statuses, grouped by issue type; 404 for an unknown project (api-rest-api-3-project-projectidorkey-statuses-get) |
+| `GET /workflows/search?expand=values.transitions` | `values[]` `JiraWorkflow`: its `statuses` are `WorkflowReferenceStatus` (a `statusReference` only) and each transition's `toStatusReference` is a reference; the top-level `statuses` are `JiraWorkflowStatus` (each with its own `id`); a transition's `conditions` is a `ConditionGroupConfiguration` (`operation` ANY or ALL, `conditions[]` `WorkflowRuleConfiguration` with `ruleKey`/`parameters`, `conditionGroups` for nesting); administer Jira is required (403) (api-rest-api-3-workflows-search-get) |
+| `GET /workflow/rule/config` | `PageBeanWorkflowTransitionRules`: `values[]` with `workflowId.name` and the `conditions`/`postFunctions`/`validators` it carries, each an `AppWorkflowTransitionRule` (`id`, `key`, `configuration.value`); paged by `startAt` with `isLast` and a `nextPage` **URL** — there is no cursor token (api-rest-api-3-workflow-rule-config-get) |
 | `GET /myself` | the account the credential belongs to (`accountId`); 401 without one |
 | any request, rate limited | **429** with **`Retry-After` as a header** (and `X-RateLimit-*`), never a body field |
+
+This file's OpenAPI (`swagger-v3.v3.json`) has **no automation-rule resource**: the
+paths with "automation" in them are none, and the paged rule list above is the
+documented rule surface. A summary "with a cursor" is not something REST v3
+states, so the double does not invent one.
 
 A **403** and a **409** happen only when the test sets them (`forbidden`,
 `conflict`): the platform's own answers for a right the credential lacks and for
@@ -126,6 +135,11 @@ class JiraHttpDouble:
         self._comment_rows = {}
         self._history_rows = {}
         self._setting_rows = []
+        self.projects = {}        # key -> [issue type with its statuses]
+        self.workflows = []       # the workflows search answers
+        self.workflow_statuses = []  # the site's statuses, by reference
+        self.can_administer = True
+        self.rule_config = []     # the transition rules, per workflow
         self.hidden = set()       # issues this credential may not see
         self.hidden_links = set()  # linked issues whose link is filtered out
         self.forbidden = False
@@ -160,10 +174,17 @@ class JiraHttpDouble:
         self.rate_limited = int(world.get("rate_limited") or 0)
         for name, descriptor in (world.get("fields") or {}).items():
             self.fields[name] = {"id": descriptor.get("id"),
-                                 "writable": bool(descriptor.get("writable"))}
+                                 "writable": bool(descriptor.get("writable")),
+                                 "schema": dict(descriptor.get("schema") or {})}
         self.statuses = [dict(one) for one in world.get("statuses") or ()]
         self.transitions = copy.deepcopy(world.get("transitions") or {})
         self._setting_rows = [dict(one) for one in world.get("settings") or ()]
+        self.projects = copy.deepcopy(world.get("projects") or {})
+        self.workflows = copy.deepcopy(world.get("workflows") or [])
+        self.workflow_statuses = copy.deepcopy(
+            world.get("workflow_statuses") or [])
+        self.can_administer = bool(world.get("can_administer", True))
+        self.rule_config = copy.deepcopy(world.get("rule_config") or [])
         for key, ticket in (world.get("tickets") or {}).items():
             if key in self.hidden:
                 continue
@@ -256,6 +277,13 @@ class JiraHttpDouble:
         if rest == ["field"] and method == "GET":
             return _reply(200, [{"id": one["id"], "name": name, "custom": True}
                                 for name, one in sorted(self.fields.items())])
+        if rest[:1] == ["project"] and len(rest) == 3 \
+                and rest[2] == "statuses" and method == "GET":
+            return self._project_statuses(rest[1])
+        if rest == ["workflows", "search"] and method == "GET":
+            return self._workflows_search(query)
+        if rest == ["workflow", "rule", "config"] and method == "GET":
+            return self._rule_config(query)
         if rest == ["status"] and method == "GET":
             return _reply(200, [{"name": one["name"],
                                  "statusCategory": {
@@ -269,6 +297,8 @@ class JiraHttpDouble:
                 return self._issue_doc(key)
             if tail is None and method == "PUT":
                 return self._put_fields(key, sent)
+            if tail == "editmeta" and method == "GET":
+                return self._editmeta(key)
             if tail == "comment" and method == "GET":
                 return self._comment_page(key, query)
             if tail == "comment" and method == "POST":
@@ -433,6 +463,47 @@ class JiraHttpDouble:
              "by": self.account})
         return _reply(204, None)
 
+    def _editmeta(self, key):
+        """GET /issue/{key}/editmeta — each editable field and its schema.
+
+        The file on `PUT /issue/{key}`: `description`, `environment` and any
+        `textarea` custom field "take Atlassian Document Format content", while
+        a single-line `textfield` "accept[s] a string and don't handle" ADF.
+        The schema is what says which is which: `description` is
+        `{"type": "string", "system": "description"}`, a textarea is
+        `{"type": "string", "custom": "...customfieldtypes:textarea"}`.
+        """
+        issue = self.issues.get(key)
+        if issue is None:
+            return self._missing(key)
+        fields = {"summary": self._field_meta(
+                      "summary", "Summary", {"type": "string",
+                                             "system": "summary"}, True),
+                  "description": self._field_meta(
+                      "description", "Description",
+                      {"type": "string", "system": "description"}, False)}
+        for name, descriptor in self.fields.items():
+            if descriptor.get("writable"):
+                fields[name] = self._field_meta(
+                    str(descriptor.get("id") or name), name,
+                    descriptor.get("schema") or {}, False)
+        return _reply(200, {"fields": fields})
+
+    @staticmethod
+    def _field_meta(key, name, schema, required):
+        """One `FieldMetadata`: `key`, `name`, `operations`, `required`, `schema`."""
+        return {"key": key, "name": name, "operations": ["set"],
+                "required": bool(required), "schema": dict(schema)}
+
+    @staticmethod
+    def _takes_adf(schema):
+        """ADF for `description`/`environment` and a textarea, a string otherwise."""
+        schema = schema or {}
+        system = str(schema.get("system") or "")
+        custom = str(schema.get("custom") or "")
+        return system in ("description", "environment") or \
+            custom.endswith(":textarea")
+
     def _put_fields(self, key, sent):
         issue = self.issues.get(key)
         if issue is None:
@@ -448,6 +519,10 @@ class JiraHttpDouble:
             return _reply(400, {"errors": {"fields": "no fields to set"}})
         for name, value in fields.items():
             descriptor = self.fields.get(name)
+            if name == "description":
+                descriptor = {"id": "description", "writable": True,
+                              "schema": {"type": "string",
+                                         "system": "description"}}
             if descriptor is None:
                 return _reply(400, {"errors": {name: (
                     "Field '%s' cannot be set. It is not on the appropriate "
@@ -455,8 +530,113 @@ class JiraHttpDouble:
             if not descriptor["writable"]:
                 return _reply(400, {"errors": {name: (
                     "Field '%s' cannot be set." % name)}})
+            schema = descriptor.get("schema") or {}
+            if self._takes_adf(schema):
+                if not (isinstance(value, dict)
+                        and value.get("type") == ADF_DOC):
+                    return _reply(400, {"errors": {name: (
+                        "Field '%s' takes Atlassian Document Format content, not "
+                        "%s" % (name, type(value).__name__))}})
+            elif not isinstance(value, str):
+                return _reply(400, {"errors": {name: (
+                    "Field '%s' accepts a string and does not handle ADF" % name)}})
             issue["fields"][name] = value
         return _reply(204, None)
+
+    def _project_statuses(self, key):
+        """GET /project/{key}/statuses — the project's own statuses, by type."""
+        if key not in self.projects:
+            return _reply(404, {"errorMessages": [
+                "No project could be found with key '%s'." % key]})
+        rows = []
+        for issue_type in self.projects[key]:
+            rows.append({"id": issue_type.get("id"), "name": issue_type.get("name"),
+                         "statuses": [dict(one) for one in
+                                      issue_type.get("statuses") or ()]})
+        return _reply(200, rows)
+
+    def _workflows_search(self, query):
+        """GET /workflows/search?expand=values.transitions — the documented shape.
+
+        `WorkflowSearchResponse`: top-level `statuses` are `JiraWorkflowStatus`
+        (each with its `id`), and every reference *inside* a workflow is a
+        `statusReference` — the workflow's own `statuses` and each transition's
+        `toStatusReference`. A transition's `conditions` is a
+        `ConditionGroupConfiguration`: `operation` ANY or ALL, `conditions` a list
+        of `WorkflowRuleConfiguration` (`ruleKey`, `parameters`), and
+        `conditionGroups` for nesting. The file's own example: `ruleKey`
+        `system:restrict-issue-transition` with `parameters.accountIds`,
+        `roleIds`, `groupIds`, `permissionKeys`. Administer Jira is required.
+        """
+        if not self.can_administer:
+            return _reply(403, {"errorMessages": [
+                "You do not have permission to administer Jira."]})
+        expand = str(query.get("expand") or "")
+        start = int(query.get("startAt") or 0)
+        size = int(query.get("maxResults") or self.page)
+        values = []
+        for workflow in self.workflows:
+            entry = {"id": workflow["id"], "name": workflow["name"],
+                     "statuses": [{"statusReference": one["reference"]}
+                                  for one in workflow["statuses"]]}
+            if "values.transitions" in expand:
+                entry["transitions"] = [
+                    {"id": one["id"], "name": one["name"],
+                     "toStatusReference": one["to"],
+                     "conditions": copy.deepcopy(one.get("conditions") or {})}
+                    for one in workflow["transitions"]]
+            values.append(entry)
+        chunk = values[start:start + size]
+        answer = {
+            "values": chunk,
+            # the top-level list is the statuses themselves: ids here, references
+            # inside the workflows
+            "statuses": [{"id": one["id"], "name": one["name"],
+                          "statusReference": one["reference"],
+                          "statusCategory": one.get("category")
+                          or "indeterminate"}
+                         for one in self.workflow_statuses],
+            "startAt": start, "maxResults": size,
+            "isLast": start + len(chunk) >= len(values),
+            "total": len(values),
+            "self": "https://%s/rest/api/3/workflows/search?startAt=%d"
+                    % (self.site, start)}
+        if not answer["isLast"]:
+            answer["nextPage"] = (
+                "https://%s/rest/api/3/workflows/search?startAt=%d"
+                % (self.site, start + len(chunk)))
+        return _reply(200, answer)
+
+    def _rule_config(self, query):
+        """GET /workflow/rule/config — the rules a transition carries, paged.
+
+        `PageBeanWorkflowTransitionRules`: `values[]` are `WorkflowTransitionRules`
+        (`workflowId` a `WorkflowId` — `name` required), each with the
+        `conditions`, `postFunctions` and `validators` it carries, every one an
+        `AppWorkflowTransitionRule` (`id`, `key` and a `configuration` whose
+        `value` is required). Paging is `startAt`/`maxResults` with `isLast`, and
+        `nextPage` a URL — there is no cursor token, and this file's OpenAPI has
+        no automation-rule resource at all (see the module table).
+        """
+        start = int(query.get("startAt") or 0)
+        size = int(query.get("maxResults") or self.page)
+        rows = []
+        for entry in self.rule_config:
+            row = {"workflowId": {"name": entry["workflow"]}}
+            for kind in ("conditions", "postFunctions", "validators"):
+                row[kind] = copy.deepcopy(entry.get(kind) or [])
+            rows.append(row)
+        chunk = rows[start:start + size]
+        answer = {"values": chunk, "startAt": start, "maxResults": size,
+                  "total": len(rows),
+                  "isLast": start + len(chunk) >= len(rows),
+                  "self": "https://%s/rest/api/3/workflow/rule/config?startAt=%d"
+                          % (self.site, start)}
+        if not answer["isLast"]:
+            answer["nextPage"] = (
+                "https://%s/rest/api/3/workflow/rule/config?startAt=%d"
+                % (self.site, start + len(chunk)))
+        return _reply(200, answer)
 
     def _changelog(self, key, query):
         if key not in self.issues:
@@ -529,3 +709,85 @@ def suite_world():
                  "raw_states": {"PROJ-1": "CODING", "PROJ-3": "DONE"},
                  "tracker_settings": {"done_statuses": "present"}},
     }
+
+
+def condition_world(*, account_ids=("agent",), role_ids=(), group_ids=(),
+                    permission_keys=(), operation="ALL", second=None,
+                    can_administer=True):
+    """A board whose Done transition is restricted, in the documented words.
+
+    Who may make a transition is a rule of the transition's own condition group
+    (`GET /workflows/search?expand=values.transitions`, `ConditionGroupConfiguration`
+    -> `WorkflowRuleConfiguration.ruleKey`, `system:restrict-issue-transition`,
+    with `parameters.accountIds`/`roleIds`/`groupIds`/`permissionKeys`): naming
+    only the credential's own account is "owner only", adding a second account
+    (the harness's) is not, a `roleIds` entry is a role and not an account, and
+    `operation` is the group's own ANY or ALL. The statuses are the real words,
+    two transitions lead to Done and one of them needs a `resolution`.
+
+    `second` is a second condition group nested under `conditionGroups`.
+    """
+    parameters = {}
+    if account_ids:
+        parameters["accountIds"] = list(account_ids)
+    if role_ids:
+        parameters["roleIds"] = list(role_ids)
+    if group_ids:
+        parameters["groupIds"] = list(group_ids)
+    if permission_keys:
+        parameters["permissionKeys"] = list(permission_keys)
+    group = {"operation": operation,
+             "conditions": [{"id": "cond-1",
+                             "ruleKey": "system:restrict-issue-transition",
+                             "parameters": parameters}]}
+    if second:
+        group["conditionGroups"] = [copy.deepcopy(second)]
+    world = suite_world()
+    world["statuses"] = [{"name": "To Do", "category": "new"},
+                         {"name": "In Progress", "category": "indeterminate"},
+                         {"name": "Done", "category": "done"},
+                         # the site carries a status of another project too
+                         {"name": "Waiting for Support", "category": "new"}]
+    world["projects"] = {"PROJ": [{
+        "id": "10001", "name": "Task",
+        "statuses": [{"id": "1", "name": "To Do",
+                      "statusCategory": {"key": "new"}},
+                     {"id": "3", "name": "In Progress",
+                      "statusCategory": {"key": "indeterminate"}},
+                     {"id": "4", "name": "Done",
+                      "statusCategory": {"key": "done"}}]}]}
+    world["workflow_statuses"] = [
+        {"id": "1", "name": "To Do", "reference": "ref-todo", "category": "new"},
+        {"id": "3", "name": "In Progress", "reference": "ref-progress",
+         "category": "indeterminate"},
+        {"id": "4", "name": "Done", "reference": "ref-done", "category": "done"}]
+    world["workflows"] = [{
+        "id": "wf-1", "name": "Software Simplified Workflow",
+        "statuses": [{"reference": "ref-todo"},
+                     {"reference": "ref-progress"},
+                     {"reference": "ref-done"}],
+        "transitions": [
+            {"id": "21", "name": "Start progress", "to": "ref-progress"},
+            {"id": "31", "name": "Done", "to": "ref-done",
+             "conditions": copy.deepcopy(group)},
+            {"id": "32", "name": "Done", "to": "ref-done",
+             "conditions": {"operation": "ALL", "conditions": [
+                 {"id": "cond-2", "ruleKey": "system:restrict-issue-transition",
+                  "parameters": {"permissionKeys": ["TRANSITION_ISSUES"]}}]}}]}]
+    world["rule_config"] = [{
+        "workflow": "Software Simplified Workflow",
+        "conditions": [{"id": "rule-1",
+                        "key": "system:restrict-issue-transition",
+                        "configuration": {"value": json.dumps(parameters)}}]}]
+    world["transitions"] = {
+        "To Do": [{"id": "21", "to": "In Progress"},
+                  {"id": "31", "to": "Done"},
+                  {"id": "32", "to": "Done",
+                   "fields": {"resolution": {"required": True}}}],
+        "In Progress": [{"id": "31", "to": "Done"}]}
+    world["tickets"] = {"PROJ-1": {"status": "To Do"},
+                        "PROJ-3": {"status": "Done"}}
+    world["hidden"] = []
+    world["hidden_links"] = []
+    world["can_administer"] = bool(can_administer)
+    return world

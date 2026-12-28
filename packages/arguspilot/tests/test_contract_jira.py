@@ -366,17 +366,18 @@ class OverTheSeam(Base):
             transport=double, site=self.SITE, account="agent@example.invalid",
             credential=lambda: "token", seed=seeds)
 
-    #: The one scenario Jira REST cannot answer, and why — see
-    #: `test_the_tracker_conditions_are_read_as_far_as_rest_goes`.
+    #: The one scenario this adapter still leaves unread — see the node below:
+    #: REST does state who may transition (`/workflows/search` conditions), the
+    #: adapter does not read it yet.
     UNREACHABLE = ("the tracker conditions are read with their state",)
 
     def test_the_frozen_suite_is_green_on_jira_over_the_double(self):
         """TRK-2#0: the TrackerAdapter contract, implemented mode, no skip.
 
         Method set, documented refusals, return types and every scenario but the
-        tracker conditions, which REST cannot state (the node below shows what it
-        can, and names the limit). Each scenario gets a fresh adapter and its own
-        seeds, as the suite's own loop does.
+        tracker conditions, which the adapter does not read yet (the node below
+        shows REST does state them). Each scenario gets a fresh adapter and its
+        own seeds, as the suite's own loop does.
         """
         import contract_suite
         adapter = self.adapter()
@@ -407,16 +408,16 @@ class OverTheSeam(Base):
                     self.fail("a seed is missing: %s" % (exc,))
 
     def test_the_tracker_conditions_are_read_as_far_as_rest_goes(self):
-        """CFG-2 over REST: the done category is stated, owner_only cannot be.
+        """CFG-2 over REST: the done category is stated, the owner rule is not read.
 
-        Get all statuses (`GET /status`) states each status's category, so
-        `done_statuses` is real. There is no REST v3 resource for a workflow
-        condition — who may transition a status is not exposed — so
-        `owner_only:<status>` is `unknown`, and the suite's demand that it be
-        `present` is a demand Jira cannot meet over REST. The difference is the
-        documentation's: the read is honest, the suite's scenario is not
-        reachable on a real Jira, and it runs on the fake world instead
-        (`core/tests/test_adapter_doubles.py`).
+        `GET /status` states each status's category, so `done_statuses` is real.
+        Who may make a transition **is** in REST v3: `GET /workflows/search`
+        with `expand=values.transitions` carries each transition's condition
+        group, and `system:restrict-issue-transition` names the accounts, roles,
+        groups and permissions it allows (this double answers all four scenes in
+        `SettingsScenes`). The adapter does not read that resource yet, so
+        `owner_only:<status>` is `unknown` here — the read is honest about what
+        it looked at, and the gap is the adapter's, not the platform's.
         """
         adapter = self.adapter()
         stated = {one.name: one.state for one in adapter.read_settings()}
@@ -445,6 +446,291 @@ class OverTheSeam(Base):
         rows = adapter.read_comments("PROJ-1")
         self.assertTrue(rows)
         self.assertEqual(rows[0].author_id, "agent")
+
+
+def owner_only(group, owner):
+    """The reading of a condition group: exactly one account, no other right.
+
+    `system:restrict-issue-transition` with `accountIds` naming only the
+    credential's own account, `ALL`, and no role/group/permission rule: that is
+    "only the owner may make this transition". Anything more is not.
+    """
+    if not group or group.get("operation") != "ALL":
+        return False
+    rules = group.get("conditions") or []
+    if len(rules) != 1 or group.get("conditionGroups"):
+        return False
+    rule = rules[0]
+    if rule.get("ruleKey") != "system:restrict-issue-transition":
+        return False
+    parameters = rule.get("parameters") or {}
+    return (list(parameters.get("accountIds") or []) == [owner]
+            and not parameters.get("roleIds")
+            and not parameters.get("groupIds")
+            and not parameters.get("permissionKeys"))
+
+
+class EditMeta(Base):
+    """GET /issue/{key}/editmeta and the shape rules of PUT /issue/{key}."""
+
+    TEXTAREA = {"type": "string",
+                "custom": "com.atlassian.jira.plugin.system.customfieldtypes:"
+                          "textarea"}
+
+    def world(self, **over):
+        world = jira_double.suite_world()
+        world["fields"]["notes"] = {"id": "customfield_10010", "writable": True,
+                                    "schema": dict(self.TEXTAREA)}
+        world.update(over)
+        return world
+
+    def test_editmeta_states_each_fields_key_name_and_schema(self):
+        double = jira_double.JiraHttpDouble(self.world(),
+                                            site="acme.atlassian.net")
+        status, body, _reply = self.call(double, path="/issue/PROJ-1/editmeta")
+        self.assertEqual(status, 200)
+        description = body["fields"]["description"]
+        for required in ("key", "name", "operations", "required", "schema"):
+            self.assertIn(required, description)
+        self.assertEqual(description["schema"],
+                         {"type": "string", "system": "description"})
+        self.assertTrue(body["fields"]["notes"]["schema"]["custom"]
+                        .endswith(":textarea"))
+
+    def test_a_plain_string_for_description_is_400(self):
+        status, body, _reply = self.call(
+            jira_double.JiraHttpDouble(self.world(), site="acme.atlassian.net"),
+            "PUT", "/issue/PROJ-1",
+            body={"fields": {"description": "a sentence, not a document"}})
+        self.assertEqual(status, 400)
+        self.assertIn("Atlassian Document Format", body["errors"]["description"])
+
+    def test_adf_for_description_is_204_zero_bytes_and_reads_back(self):
+        double = jira_double.JiraHttpDouble(self.world(),
+                                            site="acme.atlassian.net")
+        document = jira_double.adf("the text as a document")
+        status, _body, reply = self.call(
+            double, "PUT", "/issue/PROJ-1",
+            body={"fields": {"description": document}})
+        self.assertEqual(status, 204)
+        self.assertEqual(reply.body, b"")
+        _status, issue, _reply = self.call(double, path="/issue/PROJ-1")
+        self.assertEqual(jira_double.text_of(issue["fields"]["description"]),
+                         "the text as a document")
+
+    def test_a_textarea_takes_a_document_and_refuses_a_string(self):
+        double = jira_double.JiraHttpDouble(self.world(),
+                                            site="acme.atlassian.net")
+        status, body, _reply = self.call(
+            double, "PUT", "/issue/PROJ-1", body={"fields": {"notes": "a string"}})
+        self.assertEqual(status, 400)
+        self.assertIn("Atlassian Document Format", body["errors"]["notes"])
+        status, _body, reply = self.call(
+            double, "PUT", "/issue/PROJ-1",
+            body={"fields": {"notes": jira_double.adf("in the textarea")}})
+        self.assertEqual(status, 204)
+        self.assertEqual(reply.body, b"")
+
+    def test_a_single_line_textfield_refuses_a_document(self):
+        double = jira_double.JiraHttpDouble(self.world(),
+                                            site="acme.atlassian.net")
+        status, body, _reply = self.call(
+            double, "PUT", "/issue/PROJ-1",
+            body={"fields": {"assignment": jira_double.adf("in a textfield")}})
+        self.assertEqual(status, 400)
+        self.assertIn("does not handle ADF", body["errors"]["assignment"])
+        status, _body, reply = self.call(
+            double, "PUT", "/issue/PROJ-1",
+            body={"fields": {"assignment": "a plain string"}})
+        self.assertEqual(status, 204)
+        self.assertEqual(reply.body, b"")
+
+
+class RealWords(Base):
+    """The statuses' real words, several transitions to Done, the project list."""
+
+    def double(self, **over):
+        return jira_double.JiraHttpDouble(jira_double.condition_world(**over),
+                                          site="acme.atlassian.net")
+
+    def test_status_is_the_whole_site_other_projects_included(self):
+        status, rows, _reply = self.call(self.double(), path="/status")
+        self.assertEqual(status, 200)
+        names = [one["name"] for one in rows]
+        self.assertIn("Waiting for Support", names)
+        done = [one["name"] for one in rows
+                if one["statusCategory"]["key"] == "done"]
+        self.assertEqual(done, ["Done"])
+
+    def test_the_projects_own_list_is_narrower_than_the_site(self):
+        status, rows, _reply = self.call(self.double(),
+                                         path="/project/PROJ/statuses")
+        self.assertEqual(status, 200)
+        self.assertEqual([one["name"] for one in rows], ["Task"])
+        names = [one["name"] for one in rows[0]["statuses"]]
+        self.assertEqual(names, ["To Do", "In Progress", "Done"])
+        self.assertNotIn("Waiting for Support", names)
+        status, _body, _reply = self.call(self.double(),
+                                          path="/project/NOPE/statuses")
+        self.assertEqual(status, 404)
+
+    def test_two_transitions_lead_to_done_and_one_needs_a_resolution(self):
+        double = self.double()
+        _status, body, _reply = self.call(
+            double, path="/issue/PROJ-1/transitions?expand=transitions.fields")
+        done = [one for one in body["transitions"]
+                if one["to"]["name"] == "Done"]
+        self.assertEqual(sorted(one["id"] for one in done), ["31", "32"])
+        needs = [one for one in done if one["id"] == "32"][0]
+        self.assertTrue(needs["fields"]["resolution"]["required"])
+        status, body, _reply = self.call(
+            double, "POST", "/issue/PROJ-1/transitions",
+            body={"transition": {"id": "32"}})
+        self.assertEqual(status, 400)
+        self.assertIn("resolution", body["errorMessages"][0])
+        status, _body, _reply = self.call(
+            double, "POST", "/issue/PROJ-1/transitions",
+            body={"transition": {"id": "32"},
+                  "fields": {"resolution": {"name": "Done"}}})
+        self.assertEqual(status, 204)
+        _status, issue, _reply = self.call(double, path="/issue/PROJ-1")
+        self.assertEqual(issue["fields"]["status"]["name"], "Done")
+
+
+class WorkflowRules(Base):
+    """GET /workflows/search, in the documented shape and its own refusals."""
+
+    def double(self, **over):
+        return jira_double.JiraHttpDouble(jira_double.condition_world(**over),
+                                          site="acme.atlassian.net")
+
+    def test_the_top_level_statuses_carry_ids_and_the_workflows_references(self):
+        status, body, _reply = self.call(
+            self.double(), path="/workflows/search?expand=values.transitions")
+        self.assertEqual(status, 200)
+        top = {one["name"]: one for one in body["statuses"]}
+        self.assertEqual(top["Done"]["id"], "4")
+        self.assertEqual(top["Done"]["statusReference"], "ref-done")
+        workflow = body["values"][0]
+        self.assertEqual(workflow["statuses"],
+                         [{"statusReference": "ref-todo"},
+                          {"statusReference": "ref-progress"},
+                          {"statusReference": "ref-done"}])
+        for one in workflow["statuses"]:
+            self.assertNotIn("id", one)
+        done = [one for one in workflow["transitions"]
+                if one["id"] == "31"][0]
+        self.assertEqual(done["toStatusReference"], "ref-done")
+        self.assertIn("id", done)
+
+    def test_the_transitions_come_only_with_the_expand(self):
+        _status, body, _reply = self.call(self.double(),
+                                          path="/workflows/search")
+        self.assertNotIn("transitions", body["values"][0])
+        _status, body, _reply = self.call(
+            self.double(), path="/workflows/search?expand=values.transitions")
+        self.assertIn("transitions", body["values"][0])
+
+    def test_the_condition_is_the_documented_rule_with_its_parameters(self):
+        _status, body, _reply = self.call(
+            self.double(), path="/workflows/search?expand=values.transitions")
+        done = [one for one in body["values"][0]["transitions"]
+                if one["id"] == "31"][0]
+        group = done["conditions"]
+        self.assertEqual(group["operation"], "ALL")
+        rule = group["conditions"][0]
+        self.assertEqual(rule["ruleKey"], "system:restrict-issue-transition")
+        self.assertEqual(rule["parameters"], {"accountIds": ["agent"]})
+        second = [one for one in body["values"][0]["transitions"]
+                  if one["id"] == "32"][0]
+        self.assertEqual(
+            second["conditions"]["conditions"][0]["parameters"],
+            {"permissionKeys": ["TRANSITION_ISSUES"]})
+
+    def test_a_credential_without_administration_is_403(self):
+        status, body, _reply = self.call(
+            self.double(can_administer=False), path="/workflows/search")
+        self.assertEqual(status, 403)
+        self.assertIn("administer", body["errorMessages"][0])
+
+
+class SettingsScenes(Base):
+    """Who may finish a ticket: the scenes the settings read must tell apart."""
+
+    OWNER = "agent"
+
+    def group(self, **over):
+        double = jira_double.JiraHttpDouble(jira_double.condition_world(**over),
+                                            site="acme.atlassian.net")
+        _status, body, _reply = self.call(
+            double, path="/workflows/search?expand=values.transitions")
+        done = [one for one in body["values"][0]["transitions"]
+                if one["id"] == "31"][0]
+        return done["conditions"]
+
+    def test_the_owner_alone_is_owner_only(self):
+        self.assertTrue(owner_only(self.group(), self.OWNER))
+
+    def test_the_owner_and_the_harness_account_is_not_owner_only(self):
+        self.assertFalse(owner_only(
+            self.group(account_ids=("agent", "harness")), self.OWNER))
+
+    def test_a_role_is_a_right_but_not_an_account(self):
+        group = self.group(account_ids=(), role_ids=("Administrators",))
+        self.assertFalse(owner_only(group, self.OWNER))
+        self.assertEqual(group["conditions"][0]["parameters"]["roleIds"],
+                         ["Administrators"])
+
+    def test_operation_any_or_a_nested_group_is_not_the_single_rule(self):
+        self.assertFalse(owner_only(self.group(operation="ANY"), self.OWNER))
+        nested = {"operation": "ALL",
+                  "conditions": [{"id": "cond-9",
+                                  "ruleKey": "system:view-workflow",
+                                  "parameters": {}}]}
+        self.assertFalse(owner_only(self.group(second=nested), self.OWNER))
+
+
+class RuleSummary(Base):
+    """GET /workflow/rule/config — the documented paged rule list, no cursor."""
+
+    def world(self, workflows=2):
+        world = jira_double.condition_world()
+        extra = []
+        for index in range(2, workflows + 1):
+            extra.append({"workflow": "Workflow %d" % index,
+                          "conditions": [{
+                              "id": "rule-%d" % index,
+                              "key": "system:restrict-issue-transition",
+                              "configuration": {"value": "{}"}}]})
+        world["rule_config"] = world["rule_config"] + extra
+        return world
+
+    def test_the_list_pages_by_start_at_with_the_next_page_url(self):
+        double = jira_double.JiraHttpDouble(self.world(),
+                                            site="acme.atlassian.net", page=1)
+        status, first, _reply = self.call(double, path="/workflow/rule/config")
+        self.assertEqual(status, 200)
+        self.assertEqual(first["startAt"], 0)
+        self.assertEqual(first["total"], 2)
+        self.assertFalse(first["isLast"])
+        self.assertIn("startAt=1", first["nextPage"])
+        self.assertEqual(first["values"][0]["workflowId"],
+                         {"name": "Software Simplified Workflow"})
+        rule = first["values"][0]["conditions"][0]
+        self.assertEqual(rule["key"], "system:restrict-issue-transition")
+        self.assertIn("value", rule["configuration"])
+        status, second, _reply = self.call(
+            double, path="/workflow/rule/config?startAt=1")
+        self.assertEqual(status, 200)
+        self.assertTrue(second["isLast"])
+        self.assertNotIn("nextPage", second)
+
+    def test_an_undocumented_rule_resource_is_404(self):
+        status, body, _reply = self.call(
+            jira_double.JiraHttpDouble(self.world(), site="acme.atlassian.net"),
+            path="/automation/rule/summary")
+        self.assertEqual(status, 404)
+        self.assertEqual(body["errorMessages"], ["no such endpoint"])
 
 
 if __name__ == "__main__":
