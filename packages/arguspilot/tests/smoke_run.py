@@ -583,17 +583,22 @@ def leg_fault(out, fault, state, code):
 def leg_counts(text):
     """(ran, skipped, expected_failures) from unittest's own **last** lines.
 
-    unittest writes both to stderr; only the last `Ran N tests` and the last
-    verdict line are the run's own report, so a body that prints `Ran 9 tests`
-    earlier cannot stand in for it.
+    unittest writes both to stderr: `Ran N tests` and, right after it, the one
+    verdict line of that run (`OK`, `OK (skipped=2)`, `FAILED (failures=1)`).
+    Only that line is the run's verdict, so a body or a teardown that prints
+    `OK` later -- or a stray `OK` before the run -- cannot hide a skip or an
+    expected failure (finding 20a).
     """
+    lines = [one.strip() for one in (text or "").splitlines()]
     ran, verdict = None, None
-    for one in (text or "").splitlines():
-        match = re.match(r"^Ran (\d+) tests?", one.strip())
+    for index, one in enumerate(lines):
+        match = re.match(r"^Ran (\d+) tests?", one)
         if match:
-            ran = int(match.group(1))
-        if re.match(r"^(OK|FAILED)\b", one.strip()):
-            verdict = one.strip()
+            ran, verdict = int(match.group(1)), None
+            continue
+        if ran is not None and verdict is None \
+                and re.match(r"^(OK|FAILED)\b", one):
+            verdict = one
     if ran is None or verdict is None:
         return (0, 0, 0)
     skipped = re.search(r"skipped=(\d+)", verdict)
@@ -670,6 +675,109 @@ def expected_legs(hosts_=None):
     return (["mission-%s" % one for one in EXPECTED_HOSTS]
             + ["fault-%s" % one[0] for one in FAULTS]
             + ["outbound-scan"] + [one[0] for one in TEST_LEGS])
+
+
+def leg_kind(leg_id):
+    """What kind of leg this id is, from the unit's own tables.
+
+    `verify` reads a leg's facts by its kind, and the kind is this module's word
+    -- never the bundle's, which a hollow bundle could state as anything: a leg
+    id the tables do not carry is not a leg of this unit.
+    """
+    if leg_id in {"mission-%s" % one for one in EXPECTED_HOSTS}:
+        return "mission"
+    if leg_id in {"fault-%s" % one[0] for one in FAULTS}:
+        return "fault"
+    if leg_id == "outbound-scan":
+        return "census"
+    if leg_id in {one[0] for one in TEST_LEGS}:
+        return "test"
+    return None
+
+
+def census_named():
+    """Every write method the census names as untried, as its reading states it.
+
+    The list is this module's own (`CENSUS_NAMED`, expanded over both hosts and
+    the gate's table), so a reading that names fewer or other exceptions than
+    the module does is a finding, not a matter of taste (finding 19).
+    """
+    out = []
+    for host in EXPECTED_HOSTS:
+        for interface, methods in sorted(outbound_gate.WRITES.items()):
+            for method in methods:
+                why = (CENSUS_NAMED.get((host, interface, method))
+                       or CENSUS_NAMED.get((interface, method)))
+                if why:
+                    out.append({"method": "%s.%s" % (interface, method),
+                                "why": why})
+    return out
+
+
+def fault_code(leg_id):
+    """The code a fault leg must have caught, from `FAULTS`."""
+    return dict((one[0], one[2]) for one in FAULTS).get(leg_id[len("fault-"):])
+
+
+def leg_reading_findings(leg_id, kind, reading):
+    """What this kind of leg must have measured, as findings named by the leg.
+
+    A leg's `ok` is its own word; this is the fact behind it, so a reading of
+    `{"stub": true}` cannot pass whatever the leg claims (finding 19): a test
+    leg ran at least one test and skipped none, a mission leg holds every one of
+    its states green with nothing red, a fault leg caught its own code with
+    `red` set, and the census tried its calls and names exactly the exceptions
+    this module names and no others.
+    """
+    out = []
+    if kind == "mission":
+        states = reading.get("states")
+        if not isinstance(states, dict) or not states:
+            out.append("leg_states_missing: %s" % leg_id)
+        else:
+            for name in sorted(set(mission_runner.STATES) - set(states)):
+                out.append("leg_state_missing: %s %s" % (leg_id, name))
+            for name in sorted(states):
+                if states[name] is not True:
+                    out.append("leg_state_red: %s %s is %r"
+                               % (leg_id, name, states[name]))
+        if reading.get("red") != []:
+            out.append("leg_mission_red: %s red is %r"
+                       % (leg_id, reading.get("red")))
+    elif kind == "fault":
+        if reading.get("red") is not True:
+            out.append("leg_fault_not_red: %s red is %r"
+                       % (leg_id, reading.get("red")))
+        want = fault_code(leg_id)
+        if not want or reading.get("got") != want \
+                or reading.get("expected") != want:
+            out.append("leg_fault_expected: %s got %r, expected %r, the unit's "
+                       "fault is %r" % (leg_id, reading.get("got"),
+                                        reading.get("expected"), want))
+    elif kind == "census":
+        tried = reading.get("tried")
+        if isinstance(tried, bool) or not isinstance(tried, int) or tried < 1:
+            out.append("leg_census_tried: %s tried %r" % (leg_id, tried))
+        named = reading.get("named")
+        got = (sorted(json.dumps(one, sort_keys=True) for one in named
+                      if isinstance(one, dict))
+               if isinstance(named, list) else None)
+        want = sorted(json.dumps(one, sort_keys=True) for one in census_named())
+        if got != want:
+            out.append("leg_census_named: %s names %s row(s), the module names "
+                       "%d" % (leg_id, "no" if got is None else len(got),
+                               len(want)))
+    else:
+        ran = reading.get("ran")
+        if isinstance(ran, bool) or not isinstance(ran, int) or ran < 1:
+            out.append("leg_ran: %s ran %r test(s)" % (leg_id, ran))
+        for field in ("skipped", "expected_failures"):
+            value = reading.get(field)
+            if isinstance(value, bool) or not isinstance(value, int):
+                out.append("leg_%s: %s states no %s" % (field, leg_id, field))
+            elif value:
+                out.append("leg_%s: %s holds %r" % (field, leg_id, value))
+    return out
 
 
 def run(out, hosts_=EXPECTED_HOSTS, only=None, expect=None):
@@ -811,31 +919,6 @@ def verify(bundle, head=None, repo=None):
     for name in ids:
         if name not in closed:
             findings.append("legs_unexpected: %s" % name)
-    for one in legs:
-        if not isinstance(one, dict):
-            findings.append("leg_shape: %r is not an object" % (one,))
-            continue
-        leg_id = one.get("id")
-        if one.get("ok") is not True:
-            findings.append("leg_not_ok: %s (code %r)"
-                            % (leg_id, one.get("code")))
-        if one.get("exit") != 0:
-            findings.append("leg_exit: %s answered %r"
-                            % (leg_id, one.get("exit")))
-        reading = one.get("reading")
-        if not isinstance(reading, dict) or not reading:
-            findings.append("leg_reading_missing: %s" % leg_id)
-            continue
-        if "ran" in reading:
-            if int(reading.get("ran") or 0) < 1:
-                findings.append("leg_ran: %s ran %r test(s)"
-                                % (leg_id, reading.get("ran")))
-            if int(reading.get("skipped") or 0):
-                findings.append("leg_skipped: %s skipped %r"
-                                % (leg_id, reading.get("skipped")))
-            if int(reading.get("expected_failures") or 0):
-                findings.append("leg_expected_failures: %s holds %r"
-                                % (leg_id, reading.get("expected_failures")))
     artifacts = data.get("artifacts")
     if not isinstance(artifacts, list) or not artifacts:
         findings.append("artifacts_missing: the bundle lists no artifact")
@@ -857,6 +940,32 @@ def verify(bundle, head=None, repo=None):
     present = {one["path"] for one in collect(bundle)}
     for rel in sorted(present - set(listed)):
         findings.append("artifact_unlisted: %s" % rel)
+    for one in legs:
+        if not isinstance(one, dict):
+            findings.append("leg_shape: %r is not an object" % (one,))
+            continue
+        leg_id = one.get("id")
+        if one.get("ok") is not True:
+            findings.append("leg_not_ok: %s (code %r)"
+                            % (leg_id, one.get("code")))
+        if one.get("exit") != 0:
+            findings.append("leg_exit: %s answered %r"
+                            % (leg_id, one.get("exit")))
+        reading = one.get("reading")
+        if not isinstance(reading, dict) or not reading:
+            findings.append("leg_reading_missing: %s" % leg_id)
+            continue
+        kind = leg_kind(leg_id)
+        if kind is None:
+            # `legs_unexpected` already named it; its facts are not this unit's
+            continue
+        findings.extend(leg_reading_findings(leg_id, kind, reading))
+        report = one.get("report")
+        if not isinstance(report, str) or not report:
+            findings.append("leg_report_missing: %s names no report" % leg_id)
+        elif report not in listed:
+            findings.append("leg_report_unlisted: %s report %s is not an "
+                            "artifact" % (leg_id, report))
     wanted = head or head_of(repo)
     if data.get("head") != wanted:
         findings.append("other_head: the bundle ran on %s, this is %s"
