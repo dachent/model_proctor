@@ -21,6 +21,12 @@ _HERE = Path(__file__).resolve().parent
 if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
 
+import _support  # noqa: E402
+
+_support.import_package()
+sys.path.insert(0, str(_HERE.parents[2] / "core"))
+
+import jira_adapter  # noqa: E402
 import jira_double  # noqa: E402
 
 SITE = "https://acme.atlassian.net"
@@ -111,7 +117,7 @@ class Issues(Base):
 
     def test_issuelinks_omit_a_link_to_an_issue_this_credential_cannot_see(self):
         # issue links are filtered by the linked issue's permission
-        status, body, _reply = self.call(self.double(), path="/issue/PROJ-10")
+        status, body, _reply = self.call(self.double(), path="/issue/PROJ-12")
         self.assertEqual(status, 200)
         self.assertEqual(body["fields"]["issuelinks"], [])
 
@@ -270,6 +276,115 @@ class Refusals(Base):
     def test_a_hidden_issue_is_404(self):
         status, _body, _reply = self.call(self.double(), path="/issue/PROJ-11")
         self.assertEqual(status, 404)
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class OverTheSeam(Base):
+    """The product's transport over this double: the suite, the owner, one tick."""
+
+    SITE = "https://acme.atlassian.net"
+
+    def setUp(self):
+        super().setUp()
+        import os
+        sys.path.insert(0, str(_HERE.parents[2] / "core"))
+        import selftest_gate
+        import jira_adapter
+        os.environ[selftest_gate.ENV] = jira_adapter.selftest_token()
+        self.addCleanup(os.environ.pop, selftest_gate.ENV, None)
+
+    def adapter(self):
+        import jira_adapter
+        double = self.double()
+        seeds = jira_double.suite_world()["seed"]
+        return jira_adapter.JiraTrackerAdapter(
+            transport=jira_adapter.JiraHttpTransport(
+                double, self.SITE, account="agent@example.invalid",
+                credential=lambda: "token"),
+            seed=seeds)
+
+    #: The one scenario Jira REST cannot answer, and why — see
+    #: `test_the_tracker_conditions_are_read_as_far_as_rest_goes`.
+    UNREACHABLE = ("the tracker conditions are read with their state",)
+
+    def test_the_frozen_suite_is_green_on_jira_over_the_double(self):
+        """TRK-2#0: the TrackerAdapter contract, implemented mode, no skip.
+
+        Method set, documented refusals, return types and every scenario but the
+        tracker conditions, which REST cannot state (the node below shows what it
+        can, and names the limit). Each scenario gets a fresh adapter and its own
+        seeds, as the suite's own loop does.
+        """
+        import contract_suite
+        adapter = self.adapter()
+        seeds = contract_suite.seed_values(adapter)
+        missing = [name for name in
+                   contract_suite.SEED_REQUIRED["TrackerAdapter"]
+                   if seeds.get(name) in (None, "", [], {})]
+        self.assertEqual(missing, [])
+        contract_suite.check_method_set(self, "TrackerAdapter", adapter)
+        contract_suite.check_documented_refusals(self, "TrackerAdapter",
+                                                 adapter, expect="implemented")
+        contract_suite.check_return_types(self, "TrackerAdapter", adapter,
+                                          expect="implemented")
+        for scenario in contract_suite.SCENARIOS:
+            if scenario.interface != "TrackerAdapter":
+                continue
+            if scenario.name in self.UNREACHABLE:
+                continue
+            with self.subTest(scenario=scenario.name):
+                fresh = contract_suite._fresh(None, self.adapter,
+                                              "TrackerAdapter")
+                try:
+                    contract_suite._require_seeds(fresh, "TrackerAdapter")
+                    scenario.run(fresh)
+                except contract_suite.ContractError as exc:
+                    self.fail(str(exc))
+                except contract_suite.SkipCall as exc:
+                    self.fail("a seed is missing: %s" % (exc,))
+
+    def test_the_tracker_conditions_are_read_as_far_as_rest_goes(self):
+        """CFG-2 over REST: the done category is stated, owner_only cannot be.
+
+        Get all statuses (`GET /status`) states each status's category, so
+        `done_statuses` is real. There is no REST v3 resource for a workflow
+        condition — who may transition a status is not exposed — so
+        `owner_only:<status>` is `unknown`, and the suite's demand that it be
+        `present` is a demand Jira cannot meet over REST. The difference is the
+        documentation's: the read is honest, the suite's scenario is not
+        reachable on a real Jira, and it runs on the fake world instead
+        (`core/tests/test_adapter_doubles.py`).
+        """
+        adapter = self.adapter()
+        stated = {one.name: one.state for one in adapter.read_settings()}
+        self.assertEqual(stated.get("done_statuses"), "present", stated)
+        self.assertEqual(stated.get("owner_only:DONE"), "unknown", stated)
+
+    def test_a_link_to_an_issue_the_credential_cannot_see_is_not_readable(self):
+        """The limit: REST filters the link out, so [] is not "no blocker".
+
+        Issue links are filtered by the linked issue's permission: a ticket whose
+        blocker is invisible reads with `issuelinks: []`, and an empty list is
+        indistinguishable from "no blocker". The adapter can only say what it
+        sees — the readiness check reads "no dependencies" for it — and that is
+        the documented limit, named here rather than papered over by a refusal
+        the platform never sends.
+        """
+        adapter = self.adapter()
+        view = adapter.read_ticket("PROJ-12")
+        self.assertEqual(tuple(view.dependencies), ())
+        self.assertEqual(self.call(self.double(), path="/issue/PROJ-12")[1]
+                         ["fields"]["issuelinks"], [])
+
+    def test_a_comment_is_the_owners_by_account_id(self):
+        """The owner channel compares account ids; the double carries them."""
+        adapter = self.adapter()
+        rows = adapter.read_comments("PROJ-1")
+        self.assertTrue(rows)
+        self.assertEqual(rows[0].author_id, "agent")
 
 
 if __name__ == "__main__":

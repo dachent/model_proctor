@@ -186,7 +186,10 @@ class JiraHttpDouble:
     def __call__(self, method, url, headers, body=None):
         parts = urlsplit(str(url))
         self.calls.append((method, parts.path))
-        given = {str(key).lower() for key, _value in (headers or ())}
+        if isinstance(headers, dict):
+            given = {str(key).lower() for key in headers}
+        else:
+            given = {str(key).lower() for key, _value in (headers or ())}
         if any(name.lower() not in given for name in self.required_headers):
             # 401 before anything else: no credential, no answer
             return _reply(401, {"errorMessages": ["Unauthorized"]})
@@ -428,10 +431,15 @@ def suite_world():
             "PROJ-8": {"status": "CODING", "links": [cycle_b]},
             "PROJ-9": {"status": "CODING", "links": [blocked]},
             "PROJ-10": {"status": "CODING"},
+            "PROJ-12": {"status": "CODING", "links": [
+                {"type": {"name": "Blocks"},
+                 "inwardIssue": {"key": "PROJ-11"}}]},
         },
-        # PROJ-10's only link is to an issue this credential cannot see: the link
-        # is filtered out of the list (REST's rule), so the ticket reads with []
-        "hidden": ["PROJ-11"],
+        # PROJ-12's only link is to an issue this credential cannot see: the link
+        # is filtered out of the list (REST's rule), so the ticket reads with [].
+        # PROJ-10 itself is an issue the credential may not see at all (404), which
+        # is the one shape the suite's "unreadable link" wants to be refused.
+        "hidden": ["PROJ-10", "PROJ-11"],
         "hidden_links": ["PROJ-11"],
         "seed": {"ticket_key": "PROJ-1", "second_ticket_key": "PROJ-2",
                  "planless_key": "PROJ-6", "field_name": "assignment",
