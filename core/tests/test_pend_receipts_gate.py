@@ -161,6 +161,24 @@ class Gate(SceneCase):
     def test_a_store_held_by_another_writer_is_lock_held(self):
         self.assert_refused("lock_held", dict(GATE_BODY, busy=True), GATE_BODY)
 
+    def test_a_token_prefixed_by_an_identifier_is_refused(self):
+        """58 (b): `\\b` does not break between `_` and `sk-`."""
+        for token in ("prod_sk-" + "a" * 36, "x_ghp_" + "a" * 36):
+            scene = dict(GATE_BODY, args=["PROJ-1", "note " + token, "bvh:1"])
+            self.assert_refused("policy_refused", scene, GATE_BODY)
+
+    def test_a_marker_inside_a_key_does_not_free_it(self):
+        """58 (a): only a WHOLE piece is a marker — `ghp_aaaDUMMYaaa` is a key."""
+        for token in ("ghp_" + "a" * 16 + "DUMMY" + "a" * 16,
+                      "sk-" + "SAMPLE" + "1234567890abcdefghijkl"):
+            scene = dict(GATE_BODY, args=["PROJ-1", "note " + token, "bvh:1"])
+            self.assert_refused("policy_refused", scene, GATE_BODY)
+        # the whole piece still frees it: the fixture's own shape stays allowed
+        whole = dict(GATE_BODY,
+                     args=["PROJ-1", "key AKIADUMMY" + "0" * 16, "bvh:1"])
+        status, _found, out, err = run_scene(OUTBOUND_GATE, whole)
+        self.assertEqual(status, 0, out + err)
+
 
 class CliScene(unittest.TestCase):
     """The bar's `receipts` verb keeps the hook's reader; the store's modes are
