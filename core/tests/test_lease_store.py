@@ -506,6 +506,47 @@ class Reclaim(LeaseCase):
         self.assertEqual(self.store.reclaim(lease.lease_id, ()).state,
                          "reclaimed")
 
+    def test_a_living_grandchild_holds_beside_an_older_orphan(self):
+        """r29: the scene above with a second, older orphan in the table -- the
+        grandchild is named and the orphan is not (the loaded machine's red)."""
+        root_pid, middle_pid, grand_pid, orphan_pid = 42001, 42002, 42003, 42000
+        born = 638000000000000000
+        real_table = lease_store._process_table
+        real_running = lease_store._running
+        real_created = lease_store.ifc.process_creation_time
+        times = {root_pid: str(born), middle_pid: str(born + 200),
+                 grand_pid: str(born + 400),
+                 orphan_pid: str(born - 360 * 10 ** 7)}
+
+        def table():
+            return {middle_pid: root_pid, grand_pid: middle_pid,
+                    orphan_pid: root_pid, os.getpid(): 0}
+
+        def running(pid):
+            if pid in (root_pid, middle_pid):
+                return False
+            if pid in (grand_pid, orphan_pid):
+                return True
+            return real_running(pid)
+
+        def created(pid):
+            return times.get(pid, real_created(pid))
+
+        lease_store._process_table = table
+        lease_store._running = running
+        lease_store.ifc.process_creation_time = created
+        self.addCleanup(setattr, lease_store, "_process_table", real_table)
+        self.addCleanup(setattr, lease_store, "_running", real_running)
+        self.addCleanup(setattr, lease_store.ifc, "process_creation_time",
+                        real_created)
+        lease = self.store.acquire("worktree", "lane-orphan-tree", "run-1",
+                                   (ifc.ProcessIdentity(root_pid, str(born)),),
+                                   0, None)
+        error = self.refuse(ifc.LEASE_CHILD_ALIVE, self.store.reclaim,
+                            lease.lease_id, ())
+        self.assertIn(str(grand_pid), error.detail)
+        self.assertNotIn(str(orphan_pid), error.detail)
+
     def test_a_reused_number_with_a_living_child_holds(self):
         """B1 (round 5): in doubt the lease is held, not freed.
 
@@ -735,6 +776,120 @@ class Identity(LeaseCase):
         self.assertEqual(lease_store._descendants([1056], {1056: "100"}),
                          ([2000], []),
                          "a child of the holder's own time was called a stranger")
+
+    def test_a_holder_older_than_the_record_proves_nothing(self):
+        """r28 (a): the clock stepped back, so the process now at the number is
+        OLDER than the one we recorded; that proves nothing, and our own living
+        child keeps the lease held."""
+        self.patch_processes({100: 1, 200: 100}, {100: True, 200: True},
+                             {100: "8000", 200: "10005"})
+        lease = self.store.acquire("worktree", "lane-clock", "run-1",
+                                   (ifc.ProcessIdentity(100, "10000"),), 0, None)
+        self.refuse(ifc.LEASE_CHILD_ALIVE, self.store.reclaim, lease.lease_id, ())
+
+    def test_a_chain_longer_than_the_walk_is_held(self):
+        """r28 (b): the walk stops at its cap with parents still queued; what it
+        did not walk is unreadable, not absent -- a living depth-33 descendant
+        keeps the lease held."""
+        table = {1000 + step: 999 + step for step in range(1, 34)}
+        running = {pid: False for pid in range(1000, 1033)}
+        running[1033] = True
+        created = {pid: "100" for pid in range(1000, 1033)}
+        created[1033] = "300"
+        self.patch_processes(table, running, created)
+        lease = self.store.acquire("worktree", "lane-deep", "run-1",
+                                   (ifc.ProcessIdentity(1000, "100"),), 0, None)
+        self.refuse(ifc.LEASE_CHILD_UNREADABLE, self.store.reclaim,
+                    lease.lease_id, ())
+
+    def test_an_orphan_an_hour_older_than_its_parent_is_not_ours(self):
+        """r29: a child born an hour before the time recorded for its parent
+        cannot be its child -- a long-lived orphan whose parent's number was
+        reused -- so it holds nothing."""
+        born = 638000000000000000
+        hour = 360 * 10 ** 7
+        self.patch_processes({2000: 1056}, {1056: False, 2000: True},
+                             {1056: str(born), 2000: str(born - hour)})
+        lease = self.store.acquire("worktree", "lane-orphan", "run-1",
+                                   (ifc.ProcessIdentity(1056, str(born)),), 0,
+                                   None)
+        self.assertEqual(self.store.reclaim(lease.lease_id, ()).state,
+                         "reclaimed")
+
+    def test_an_orphan_four_minutes_older_is_held(self):
+        """r29: four minutes earlier is inside the domain's clock slack -- in
+        doubt, held."""
+        born = 638000000000000000
+        self.patch_processes({2000: 1056}, {1056: False, 2000: True},
+                             {1056: str(born),
+                              2000: str(born - 4 * 60 * 10 ** 7)})
+        lease = self.store.acquire("worktree", "lane-inside", "run-1",
+                                   (ifc.ProcessIdentity(1056, str(born)),), 0,
+                                   None)
+        self.refuse(ifc.LEASE_CHILD_ALIVE, self.store.reclaim, lease.lease_id,
+                    ())
+
+    def test_an_orphan_exactly_five_minutes_older_is_held(self):
+        """r29: exactly the slack is not MORE than it -- held."""
+        born = 638000000000000000
+        self.patch_processes({2000: 1056}, {1056: False, 2000: True},
+                             {1056: str(born),
+                              2000: str(born - lease_store.CLOCK_SKEW_100NS)})
+        lease = self.store.acquire("worktree", "lane-exact", "run-1",
+                                   (ifc.ProcessIdentity(1056, str(born)),), 0,
+                                   None)
+        self.refuse(ifc.LEASE_CHILD_ALIVE, self.store.reclaim, lease.lease_id,
+                    ())
+
+    def test_a_stranger_s_younger_child_is_not_walked(self):
+        """r29: below a stranger nothing is ours either, so its subtree is not
+        walked and its own living child holds nothing."""
+        born = 638000000000000000
+        hour, half = 360 * 10 ** 7, 30 * 60 * 10 ** 7
+        self.patch_processes({2000: 1056, 3000: 2000},
+                             {1056: False, 2000: True, 3000: True},
+                             {1056: str(born), 2000: str(born - hour),
+                              3000: str(born - half)})
+        lease = self.store.acquire("worktree", "lane-below", "run-1",
+                                   (ifc.ProcessIdentity(1056, str(born)),), 0,
+                                   None)
+        self.assertEqual(self.store.reclaim(lease.lease_id, ()).state,
+                         "reclaimed")
+
+    def test_a_living_recorded_process_holds_whatever_its_children(self):
+        """r29: the recorded process itself alive is a hold, read before any
+        child -- a stranger child never dismisses it."""
+        born = 638000000000000000
+        hour = 360 * 10 ** 7
+        self.patch_processes({2000: 1056}, {1056: True, 2000: True},
+                             {1056: str(born), 2000: str(born - hour)})
+        lease = self.store.acquire("worktree", "lane-parent", "run-1",
+                                   (ifc.ProcessIdentity(1056, str(born)),), 0,
+                                   None)
+        error = self.refuse(ifc.LEASE_CHILD_ALIVE, self.store.reclaim,
+                            lease.lease_id, ())
+        self.assertIn("1056", error.detail)
+
+    def test_the_refusal_names_every_living_descendant(self):
+        """r29: every living descendant with its creation time, ten at most and
+        then how many more, so the next loaded-machine red explains itself."""
+        born = 638000000000000000
+        children = {1000 + step: 1056 for step in range(1, 13)}
+        running = {1056: False}
+        created = {1056: str(born)}
+        for pid in children:
+            running[pid] = True
+            created[pid] = str(born + pid)
+        self.patch_processes(children, running, created)
+        lease = self.store.acquire("worktree", "lane-many", "run-1",
+                                   (ifc.ProcessIdentity(1056, str(born)),), 0,
+                                   None)
+        error = self.refuse(ifc.LEASE_CHILD_ALIVE, self.store.reclaim,
+                            lease.lease_id, ())
+        for pid in range(1001, 1011):
+            self.assertIn(f"pid {pid} (created {born + pid})", error.detail)
+        self.assertNotIn("pid 1011", error.detail)
+        self.assertIn("and 2 more", error.detail)
 
     def test_an_orphan_of_our_own_dead_process_is_still_seen(self):
         """r26: nothing holds the number, and the child outlived our process."""
