@@ -54,9 +54,15 @@ DEFAULT_IGNORABLE = (
 
 
 def _visible(text):
-    """One visible character, or the field is empty (r45; counts.py's rule)."""
+    """One visible character, or the field is empty (r45, r48; counts.py's rule).
+
+    U+2800 BRAILLE PATTERN BLANK is a symbol (category So) that draws nothing,
+    on no Z*/C* or default-ignorable list, so it is named here.
+    """
     for char in str(text or ""):
         point = ord(char)
+        if point == 0x2800:
+            continue
         if any(low <= point <= high for low, high in DEFAULT_IGNORABLE):
             continue
         if unicodedata.category(char)[0] in ("Z", "C"):
@@ -96,7 +102,7 @@ def count(lines, classes):
     by_id = {}
     unclassifiable = 0
     for line in lines:
-        if not line.strip():
+        if not _visible(line):
             continue
         answer["rows"] += 1
         try:
@@ -145,7 +151,7 @@ def main(argv):
             lines = _lines(handle.read())
         with open(argv[1], encoding="utf-8") as handle:
             classes = [line.strip() for line in _lines(handle.read())
-                       if line.strip()]
+                       if _visible(line)]
     except OSError as exc:
         print("count_rows: %s: %s" % (type(exc).__name__, exc), file=sys.stderr)
         return 2

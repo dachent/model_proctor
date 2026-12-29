@@ -631,6 +631,44 @@ class JudgedByRows(Base):
         self.assertEqual(got.returncode, 1, got.stdout + got.stderr)
         self.assertEqual(report(got)["code"], "count_record_invalid")
 
+    def test_the_corpus_rows_respaced_in_a_malformed_line_are_refused(self):
+        """r48 (b): a malformed line is compared with every run of white space
+        removed, so a copy with one space more is still the corpus's own rows."""
+        lines = (CORPUS / "rows.jsonl").read_text(encoding="utf-8").splitlines()
+        markless = []
+        changed = False
+        for line in lines:
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+            except ValueError:
+                if not changed:
+                    self.assertIn('"id": "c6"', line)
+                    line = line.replace('"id": "c6"', '"id":  "c6"')
+                    changed = True
+                markless.append(line)
+                continue
+            if isinstance(row, dict):
+                row = {key: value for key, value in row.items() if key != "mark"}
+                markless.append(json.dumps(row, sort_keys=True))
+            else:
+                markless.append(line)
+        self.assertTrue(changed, "no malformed line in the corpus to respace")
+        rows = self.rows_file("respaced.jsonl", "\n".join(markless) + "\n")
+        record = self.folder() / "count.json"
+        record.write_text(json.dumps({
+            "schema": "bvh.counts.record/1", "script": {"path": str(GOOD)},
+            "rows": str(rows), "classes": ["unit", "integration"],
+            "total": 4, "per_class": {"unit": 3, "integration": 1},
+            "duplicate": 2, "contrary": 1, "unclassifiable": 3}),
+            encoding="utf-8")
+        got = run_counts("--corpus", str(CORPUS), "--record", str(record))
+        self.assertEqual(got.returncode, 1, got.stdout + got.stderr)
+        answer = report(got)
+        self.assertEqual(answer["code"], "count_record_invalid", answer)
+        self.assertIn("by content", answer["detail"])
+
     def test_a_rows_file_of_blank_lines_is_refused_with_its_counts(self):
         """1c: no non-blank line is CTL-2's empty input, never a count of zero."""
         rows = self.rows_file("blank.jsonl", "\n\n")
@@ -725,6 +763,9 @@ class RowRule(JudgedByRows):
         '{"id": "\u200b", "class": "unit", "result": "pass"}',
         '{"id": "nbsp1", "class": "\u00a0", "result": "pass"}',
         '{"id": "filler1", "class": "unit", "result": "\u115f"}',
+        '{"id": "\u2800", "class": "unit", "result": "\u2800"}',
+        "\u200b",
+        "\u2800",
     )
 
     def load(self, name, path):
@@ -739,14 +780,16 @@ class RowRule(JudgedByRows):
         lines = list(self.ROWS)
         classes = ["unit"]
         want = counts_module.count_rows(lines, classes)
-        self.assertEqual(want, {"rows": 14, "per_class": {"unit": 4},
+        self.assertEqual(want, {"rows": 15, "per_class": {"unit": 4},
                                 "duplicate": 1, "contrary": 1,
-                                "unclassifiable": 8, "total": 4},
+                                "unclassifiable": 9, "total": 4},
                          "r1, r2 (`PASS` is a word, not a non-word), r7 and the "
                          "U+2028 row count; r3, the blank id, r4, the "
                          "duplicate-key row, NaN, the zero-width id, the "
-                         "no-break space class and the filler result are "
-                         "unclassifiable; r6's pass/PASS pair is a contrary")
+                         "no-break space class, the filler result and the "
+                         "braille blank are unclassifiable; the two lines of "
+                         "one invisible character are blank, not rows; r6's "
+                         "pass/PASS pair is a contrary")
         shipped = self.load("shipped_count_rows",
                             HERE.parents[2] / "scripts" / "count_rows.py")
         self.assertEqual(shipped.count(lines, classes), want, "the shipped script")
@@ -774,15 +817,25 @@ class RowRule(JudgedByRows):
                          "a CR without an LF after it is a character")
 
     def test_a_field_without_a_visible_character_is_empty(self):
-        """r45 (3): one rule -- Unicode Z*/C* and the default-ignorable set."""
+        """r45 (3), r48 (c): one rule -- Z*/C*, the ignorable set, U+2800."""
         import counts as counts_module
         for text, want in (("", False), (" ", False), ("\u00a0", False),
                            ("\u2028", False), ("\u200b", False),
                            ("\ufeff", False), ("\u115f", False),
-                           ("\u3164", False), ("a", True),
-                           ("\u200ba", True), (" a ", True)):
+                           ("\u3164", False), ("\u2800", False),
+                           ("\u200b\u2800", False), ("a", True),
+                           ("\u200ba", True), (" a ", True), ("\u2801", True)):
             with self.subTest(text=text):
                 self.assertIs(counts_module.visible(text), want)
+
+    def test_a_line_without_a_visible_character_is_a_blank_line(self):
+        """r48 (a): a line of one invisible character is blank, not a row."""
+        import counts as counts_module
+        lines = ["\u200b", '{"id": "a", "class": "unit", "result": "pass"}',
+                 "\u2800", "   ", '{"id": "b", "class": "unit", "result": "pass"}']
+        self.assertEqual(counts_module.count_rows(lines, ["unit"]),
+                         {"rows": 2, "per_class": {"unit": 2}, "duplicate": 0,
+                          "contrary": 0, "unclassifiable": 0, "total": 2})
 
     def test_the_three_judges_agree_on_the_corpus(self):
         import counts as counts_module
@@ -819,12 +872,16 @@ class RowRule(JudgedByRows):
         self.assertTrue([one for one in all_lines if "NaN" in one],
                         "no generated row with a non-JSON constant")
         for key, value in (("id", "\u200b"), ("class", "\u00a0"),
-                           ("result", "\u115f")):
-            with self.subTest(field=key):
+                           ("result", "\u115f"), ("id", "\u2800"),
+                           ("result", "\u2800")):
+            with self.subTest(field=key, value=value):
                 self.assertTrue(
                     [one for one in parsed if isinstance(one, dict)
                      and one.get(key) == value],
                     "no generated row whose %s has no visible character" % key)
+        self.assertTrue([one for one in all_lines
+                         if one and not counts_module.visible(one)],
+                        "no generated line without a visible character")
         self.assertTrue(counts_module.GENERATED_ROW_RULE)
 
     def test_every_good_embedded_script_is_the_shipped_one(self):
@@ -1130,6 +1187,40 @@ class GeneratedSet(JudgedByRows):
         got = run_counts("--corpus", str(CORPUS), "--record", str(record))
         self.assertEqual(got.returncode, 1, got.stdout + got.stderr)
         self.assertEqual(report(got)["code"], "count_mis_total")
+
+    def test_the_record_door_refuses_a_braille_blank_field(self):
+        """r48 (c): U+2800 draws nothing, so the row names nothing."""
+        rows = self.rows_file(
+            "braille.jsonl",
+            '{"id": "\u2800", "class": "unit", "result": "\u2800"}\n')
+        record = self.record(GOOD, rows, ["unit"])
+        got = run_counts("--corpus", str(CORPUS), "--record", str(record))
+        self.assertEqual(got.returncode, 1, got.stdout + got.stderr)
+        self.assertEqual(report(got)["code"], "count_mis_total")
+
+    def test_a_rows_file_of_invisible_lines_is_an_empty_input(self):
+        """r48 (a): a file of lines with no visible character is empty input."""
+        rows = self.folder() / "invisible-lines.jsonl"
+        rows.write_bytes("\u200b\n\u2800\n".encode("utf-8"))
+        record = self.record(GOOD, rows, ["unit"], total=0, per_class={})
+        got = run_counts("--corpus", str(CORPUS), "--record", str(record))
+        self.assertEqual(got.returncode, 1, got.stdout + got.stderr)
+        answer = report(got)
+        self.assertEqual(answer["code"], "inputs_incomplete", answer)
+        self.assertIn("input_empty", answer["detail"])
+
+    def test_an_invisible_line_between_rows_is_no_row(self):
+        """r48 (a): a line of one invisible character is blank, not a row."""
+        rows = self.rows_file(
+            "between.jsonl",
+            '{"id": "p1", "class": "unit", "result": "pass"}\n'
+            "\u200b\n"
+            '{"id": "p2", "class": "unit", "result": "pass"}\n')
+        record = self.record(GOOD, rows, ["unit"], total=2,
+                             per_class={"unit": 2}, unclassifiable=0)
+        got = run_counts("--corpus", str(CORPUS), "--record", str(record))
+        self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
+        self.assertTrue(report(got)["ok"])
 
 
 if __name__ == "__main__":
