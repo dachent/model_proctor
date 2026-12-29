@@ -164,6 +164,30 @@ class OwnerChannel(GovCase):
         self.assertEqual(self._state().state, "held")
         self.assertTrue([b for b in self._events(governor) if b.get("relayed")])
 
+    def test_5b_a_strangers_line_raises_one_alarm_and_releases_nothing(self):
+        """AUT-2#0's R1 alarm (audit-jc8): the relayed answer is paged, once.
+
+        A stranger's act-shaped line is not the owner's act; the channel pages
+        it (one page per item and comment, keyed by the ledger) and releases
+        nothing. The cut (`_page_answer` not called) leaves the alarm unsaid.
+        """
+        governor = self._governor()
+        self._hold()
+        self._paged(governor)
+        self._answer(governor, "GO " + TICKET, author=STRANGER,
+                     comment_id="5001")
+        first = self.tick(governor)
+        alarms = [one for one in (first.pages or ())
+                  if one.get("code") == "owner_relayed"]
+        self.assertEqual(len(alarms), 1, first.pages)
+        self.assertEqual(alarms[0].get("ticket"), TICKET, alarms[0])
+        self.assertEqual(alarms[0].get("state"), "delivered", alarms[0])
+        self.assertEqual(self._state().state, "held")
+        second = self.tick(governor)
+        again = [one for one in (second.pages or ())
+                 if one.get("code") == "owner_relayed"]
+        self.assertEqual(again, [], "the same comment raised a second alarm")
+
     def test_6_no_tracker_owner_is_not_configured(self):
         governor = self._governor(owner="")
         self._hold()

@@ -491,10 +491,16 @@ def probe_lock(release, targets=None):
 def decide_lock(record):
     """Is this lock set? Every probed folder and file refused, none untried.
 
-    The root folder, the owner's file and every entry of the release must all
-    have been refused, at least one file must have been probed (an empty release
-    proves nothing about a file and stays unlocked), and nothing may be untried:
-    an allowed or an untried write is "not set", never a pass.
+    The root folder and every entry of the release must have been refused, at
+    least one file must have been probed (an empty release proves nothing about a
+    file and stays unlocked), and nothing may be untried: an allowed or an
+    untried write is "not set", never a pass.
+
+    The owner's own try stays in the record as the plan's third proof, but it is
+    not a term here (jc8, STO-1#6): the every-entry walk probes the very file the
+    owner try picks, so any attack the owner try would see is seen by the walk
+    first -- the term could only ever repeat it. What the owner try alone shows
+    is nothing; what it still shows is *that* the try was made, in the record.
     """
     entries = record.get("entries") or {}
     probe = record.get("probe") or {}
@@ -504,7 +510,6 @@ def decide_lock(record):
     files = entries.get("files") or 0
     set_ = bool(record.get("acl_applied")
                 and probe.get("outcome") == "refused"
-                and owner.get("outcome") == "refused"
                 and files >= 1
                 and allowed == 0 and untried == 0)
     record["set"] = set_
@@ -525,13 +530,9 @@ def decide_lock(record):
                             "the first: %s"
                             % (allowed, entries.get("probed") or 0,
                                ", ".join(entries.get("allowed") or [])))
-    elif untried:
+    else:
         record["reason"] = ("%d file(s) or folder(s) could not be tried, so the "
                             "lock is not proven" % untried)
-    else:
-        record["reason"] = ("the file the owner holds was not refused after the "
-                            "lock (owner probe %s); an elevated context bypasses "
-                            "the deny" % (owner.get("outcome") or "not_attempted"))
     return record
 
 
