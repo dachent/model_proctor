@@ -965,6 +965,47 @@ class GrammarTableTest(unittest.TestCase):
                 self.assertTrue(self.mod.scan_text(text).rules,
                                 "%s %s: %r" % (name, label, text))
 
+    def test_a_name_with_trailing_punctuation_or_markdown_is_still_a_hit(self):
+        """73: `,` `)` `;` `.` after the value, and the marks a note wraps it in."""
+        marks = ("%s=%s,", "%s=%s)", "%s=%s;", "%s=%s.",
+                 "`%s`: `%s`", "**%s:** %s")
+        for name in self.NAMES:
+            for shape in marks:
+                text = shape % (name, self.VALUES[0])
+                self.assertTrue(self.mod.scan_text(text).rules,
+                                "%s: %r" % (name, text))
+
+    def test_a_quoted_curl_pair_is_a_credential(self):
+        """73: `curl -u "user:pass"` and `--user='user:pass'`."""
+        pair = "admin:" + self.VALUES[0]
+        for text in ('curl -u "%s"' % pair, "curl --user '%s'" % pair,
+                     'curl --user="%s"' % pair, "curl -u%s" % pair):
+            self.assertIn("basic-credential", self.mod.scan_text(text).rules,
+                          text)
+
+    def test_every_text_the_old_engine_caught_is_caught_here(self):
+        """73: no step back against origin/step/S3-train11 dfb8291f's engine.
+
+        Measured against that engine: it caught all 36 cells of nine names with
+        `,` `)` `;` `.` after the value, the quoted curl pairs and the unpadded
+        Basic value with punctuation after it; it caught none of the Markdown
+        marks. Every one of those texts is a hit here.
+        """
+        names = ("API_KEY", "mypassword", "dbpassword", "PGPASSWORD",
+                 "userSecretKey", "MYAPIKEY", "dbPassword", "apikey",
+                 "password")
+        for name in names:
+            for shape in ("%s=%s,", "%s=%s)", "%s=%s;", "%s=%s."):
+                text = shape % (name, self.VALUES[0])
+                self.assertTrue(self.mod.scan_text(text).rules, text)
+        pair = "admin:" + self.VALUES[0]
+        self.assertTrue(self.mod.scan_text('curl -u "%s"' % pair).rules)
+        import base64
+        # assembled: the file must not carry a Basic value its own rule reads
+        unpadded = base64.b64encode(b"user:password").decode().rstrip("=")
+        self.assertIn("basic-auth", self.mod.scan_text(
+            "Authorization: Basic " + unpadded + ", next").rules)
+
     def test_a_flag_takes_a_space_as_its_assignment(self):
         for name in ("api-key", "api_key", "token", "client-secret"):
             for value in self.VALUES:
