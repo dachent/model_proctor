@@ -849,14 +849,66 @@ class OneGovernorTick(Base):
         _status, issue, _reply = self.call(double, path="/issue/PROJ-1")
         self.assertEqual(issue["fields"]["status"]["name"], "To Do")
         self.assertEqual(tracker.read_ticket("PROJ-3").state, "Done")
-        # the tick's one write to the board is a page, posted as ADF through the
-        # adapter and read back here from the platform's side: the drift it names
-        # is that this fixture's ledger holds no row for the ticket
+        # a ticket the ledger holds no row for is NAMED, not paged (S3-O44,
+        # the lead's r42 ruling): the owner would otherwise hear it every tick
+        drift = report.closure_drift or {}
+        rows = [one for one in drift.get("rows") or ()
+                if one.get("ticket") == "PROJ-1"]
+        self.assertTrue(rows, drift)
+        self.assertIn(rows[0].get("kind"), ("no_ledger", "route_pending"), rows)
+        # and the tick writes nothing at all to the board
         _status, page, _reply = self.call(double, path="/issue/PROJ-1/comment")
-        self.assertEqual(page["total"], 1)
-        text = jira_double.text_of(page["comments"][0]["body"])
-        self.assertIn("route_refused", text)
-        self.assertIn("bvh:page:closure_drift", text)
+        self.assertEqual(page["total"], 0, page)
+        _status, page, _reply = self.call(double, path="/issue/PROJ-3/comment")
+        self.assertEqual(page["total"], 0, page)
+        self.assertEqual([one for one in double.calls if one[0] != "GET"], [])
+
+    def test_a_real_drift_is_one_page_and_the_next_tick_posts_none(self):
+        """A ledger state the board's word contradicts: one page, then silence."""
+        import ledger as ledger_module
+        governor, double, _tracker = self.governor()
+        try:
+            conn = governor.store().connection()
+            ledger = ledger_module.Ledger(conn=conn)
+            ledger.create_ticket(conn, "PROJ-1", "an invented ticket",
+                                 at="2026-12-29T00:00:00")
+            for step in ("PLAN_PUBLISHED", "PLAN_VERIFIED", "CODING", "VERIFY",
+                         "REVIEW", "INTEGRATE", "DONE"):
+                ledger.advance_ticket(
+                    conn, "PROJ-1", step,
+                    ledger.current_revision(conn, "ticket", "PROJ-1"),
+                    at="2026-12-29T00:00:00")
+            report = governor.run_tick()
+            after_first = [one for one in double._comment_rows.get("PROJ-1") or []
+                           if "bvh:page:closure_drift"
+                           in jira_double.text_of(one["body"])]
+            again = governor.run_tick()
+            after_second = [one for one in double._comment_rows.get("PROJ-1") or []
+                            if "bvh:page:closure_drift"
+                            in jira_double.text_of(one["body"])]
+        finally:
+            governor.close()
+        self.assertFalse(report.refused, report.refused)
+        drift = report.closure_drift or {}
+        kinds = {one.get("kind") for one in drift.get("rows") or ()
+                 if one.get("ticket") == "PROJ-1"}
+        self.assertIn("closed_not_on_tracker", kinds, drift)
+        # the drift raised two flags here (the ledger's DONE is a drift AND a
+        # closed route): one page per new flag, each ADF, read from the
+        # platform's side, each naming its reason and its own page key
+        self.assertEqual(len(after_first), 2, after_first)
+        rows = after_first
+        for one in rows:
+            self.assertEqual(one["body"]["type"], "doc")
+        joined = "\n".join(jira_double.text_of(one["body"]) for one in rows)
+        self.assertIn("closed_not_on_tracker", joined)
+        self.assertIn("closed_route", joined)
+        self.assertIn("bvh:page:closure_drift", joined)
+        # the next tick reads the same board: unchanged, and no second drift
+        # page (another condition of the same tick may page its own)
+        self.assertEqual((again.closure_drift or {}).get("state"), "unchanged",
+                         again.closure_drift)
+        self.assertEqual(len(after_second), len(after_first), after_second)
 
 
 
