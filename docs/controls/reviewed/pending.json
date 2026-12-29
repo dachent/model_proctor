@@ -33,14 +33,6 @@
       ],
       "owner_step": "S3-O23",
       "reason": "4 publish control(s) were NOT REFUSED by the outside reader (reviewed-neon.md, 21 controls, 13 not refused) and are in repair on S3-O23; their reviewer-written violation is owed once the control refuses"
-    },
-    {
-      "family": "publish",
-      "controls": [
-        "s10-count-corpus-unfit"
-      ],
-      "owner_step": "S3-O46",
-      "reason": "O46 (r45: a row ends at LF only, one visible rule, no NaN) changed the seed and the embedded count.py this control runs; the reviewer's record measured the old seed and is void (reviewed_seed_changed). A fresh record is owed; the void one is kept outside the tree for its text"
     }
   ]
 }
