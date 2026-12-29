@@ -395,7 +395,7 @@ def config_path(root):
 
 def write_config(root, folder, at=None, family="kimi-code",
                  project=None, credentials=None, transports=None,
-                 settings=None, state_root=None):
+                 settings=None, state_root=None, tracker=None):
     """The governor's configuration; `folder` is the release it names.
 
     The file is written at `config_path(root)` — the governor's root, beside the
@@ -432,6 +432,10 @@ def write_config(root, folder, at=None, family="kimi-code",
             body_project = (str(path), hashlib.sha256(raw).hexdigest())
         block.update(_credential_block(credentials))
         block.update(_transport_block(transports))
+        # r24 (13): the tracker's own names, and the profile they name must be in
+        # the machine's mapping the credentials file stated
+        profiles = (block.get("credential_profiles") or {})
+        block.update(_tracker_block(tracker, profiles))
         adapters = block
     body = {"db": str(_state(state_root, root) / "control.db"),
             "spool": str(_state(state_root, root) / "spool"),
@@ -550,11 +554,75 @@ def _credential_block(value):
         checked[name] = list(argv)
     if checked:
         out["credential_profiles"] = checked
+    tracker_profile = body.get("tracker_profile")
+    if tracker_profile is not None:
+        if not isinstance(tracker_profile, str) or not tracker_profile.strip():
+            raise InstallRefused("write_config", ifc.ARGUMENT_MISSING,
+                                 "tracker_profile is a name")
+        out["tracker_credential_profile"] = tracker_profile.strip()
+        if checked and out["tracker_credential_profile"] not in checked:
+            raise InstallRefused(
+                "write_config", ifc.ARGUMENT_MISSING,
+                "tracker_credential_profile %r is named and the mapping holds no "
+                "command for it" % (out["tracker_credential_profile"],))
     if out.get("credential_profile") and             out["credential_profile"] not in checked:
         raise InstallRefused(
             "write_config", ifc.ARGUMENT_MISSING,
             "the profile %r is named and the mapping holds no command for it"
             % (out["credential_profile"],))
+    return out
+
+
+#: The tracker's family names (r24 13): names, never a value.
+TRACKER_NAMES = ("tracker_site", "tracker_account",
+                 "tracker_credential_profile", "tracker_cloud_id",
+                 "tracker_owner_account")
+
+
+def _tracker_block(value, profiles=None):
+    """The tracker's own names, from the file the installer is given.
+
+    `tracker_site` is `https://<label>.atlassian.net`; `tracker_account` the API
+    account's e-mail; `tracker_credential_profile` a name the machine's mapping
+    holds a command for; `tracker_cloud_id` optional (the automation API).
+    """
+    if value is None:
+        return {}
+    body = value
+    if isinstance(value, (str, Path)):
+        try:
+            body = json.loads(Path(value).read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError) as exc:
+            raise InstallRefused(
+                "write_config", ifc.ARGUMENT_MISSING,
+                "the tracker names cannot be read (%s)"
+                % type(exc).__name__) from None
+    if not isinstance(body, dict):
+        raise InstallRefused("write_config", ifc.ARGUMENT_MISSING,
+                             "the tracker names are an object")
+    unknown = sorted(set(body) - set(TRACKER_NAMES))
+    if unknown:
+        raise InstallRefused("write_config", ifc.REQUEST_INVALID,
+                             "unknown tracker key(s) %s" % unknown)
+    import re as _re
+    out = {}
+    for name, one in body.items():
+        if not isinstance(one, str) or not one.strip():
+            raise InstallRefused("write_config", ifc.ARGUMENT_MISSING,
+                                 "%s is a non-empty name" % name)
+        out[name] = one.strip()
+    site = out.get("tracker_site")
+    if site and not _re.fullmatch(
+            r"https://[A-Za-z0-9][A-Za-z0-9-]*\.atlassian\.net", site):
+        raise InstallRefused(
+            "write_config", ifc.REQUEST_INVALID,
+            "tracker_site is https://<label>.atlassian.net exactly")
+    profile = out.get("tracker_credential_profile")
+    if profile and profiles is not None and profile not in profiles:
+        raise InstallRefused(
+            "write_config", ifc.ARGUMENT_MISSING,
+            "tracker_credential_profile %r is not in the machine's mapping %s"
+            % (profile, sorted(profiles)))
     return out
 
 
@@ -574,7 +642,16 @@ def _transport_block(value):
     if not isinstance(body, dict):
         raise InstallRefused("write_config", ifc.ARGUMENT_MISSING,
                              "the transport names are an object")
-    allowed = ("tracker_transport", "code_transport", "session_transport")
+    allowed = ("code_transport", "session_transport")
+    if "tracker_transport" in body:
+        # r24 (13): the tracker's transport is the shipped REST v3 one, and a
+        # factory is refused in production (`jira_adapter`'s own guard), so the
+        # installer names that refusal rather than writing a dead key
+        raise InstallRefused(
+            "write_config", ifc.REQUEST_INVALID,
+            "tracker_transport is refused: the tracker speaks Jira Cloud REST "
+            "v3 through the shipped transport; name tracker_site, "
+            "tracker_account and tracker_credential_profile instead")
     unknown = sorted(set(body) - set(allowed))
     if unknown:
         raise InstallRefused("write_config", ifc.REQUEST_INVALID,
@@ -1070,7 +1147,7 @@ def _write_manifest(folder, sha, source, files=None, at=None):
 def install_release(repo, revision, root, *, principal=None, runtime_source=None,
                     first_tick=True, family="kimi-code", at=None, project=None,
                     credentials=None, transports=None, settings=None,
-                    state_root=None):
+                    state_root=None, tracker=None):
     """Export, check, lock, check again, authorize (or point), then one tick.
 
     A repeat is not a failure: a complete and locked release says "installed". A
@@ -1105,7 +1182,7 @@ def install_release(repo, revision, root, *, principal=None, runtime_source=None
         record["config"] = write_config(root, final, at=at, family=family,
                                         project=project, credentials=credentials,
                                         transports=transports, settings=settings,
-                                        state_root=state_home)
+                                        state_root=state_home, tracker=tracker)
         return _finish_ready(record, root, sha, principal, first_tick, at)
     if final.is_dir():
         if all("lock" in why for why in state["why"]):
@@ -1152,7 +1229,7 @@ def install_release(repo, revision, root, *, principal=None, runtime_source=None
     record["config"] = write_config(root, final, at=at, family=family,
                                     project=project, credentials=credentials,
                                     transports=transports, settings=settings,
-                                    state_root=state_home)
+                                    state_root=state_home, tracker=tracker)
     hashes = dict(landed)              # the commit's files, hashed as they landed
     hashes.update(runtime["hashes"])
     _write_manifest(partial, sha, "%s@%s" % (Path(repo).name, sha), files=hashes,
@@ -1507,7 +1584,13 @@ def main(argv=None):
                              "{\"profile\": name, \"profiles\": {name: [argv]}}")
     parser.add_argument("--transports", default=None,
                         help="a JSON file naming this machine's transports "
-                             "(tracker_transport/code_transport, module:attr)")
+                             "(code_transport/session_transport, module:attr); a "
+                             "tracker_transport is refused -- the tracker is the "
+                             "shipped REST v3 one")
+    parser.add_argument("--tracker", default=None,
+                        help="a JSON file with the tracker's names "
+                             "(tracker_site, tracker_account, "
+                             "tracker_credential_profile, tracker_cloud_id)")
     parser.add_argument("--settings", default=None,
                         help="a JSON file of the governor settings an owner "
                              "sets (targets, page_ticket, roster, cap, ...)")
@@ -1533,6 +1616,7 @@ def main(argv=None):
                                  credentials=args.credentials,
                                  transports=args.transports,
                                  settings=args.settings,
+                                 tracker=getattr(args, "tracker", None),
                                  state_root=args.state_root,
                                  family=args.family)
     except InstallRefused as exc:

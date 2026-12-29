@@ -1167,6 +1167,34 @@ class Snapshot(_Base):
                          after_reconcile["deviations"])
 
 
+class MappedWords(_Base):
+    """r25 (2): a read-back in the project's word is not a deviation."""
+
+    class Mapped:
+        def __init__(self, state):
+            self.state = state
+
+        def read_ticket(self, key):
+            return ifc.TicketView(key=key, state=self.state, revision=0)
+
+        def platform_word(self, state):
+            return {"DONE": "Done"}.get(str(state), str(state))
+
+    def deviations(self, state):
+        self.ticket("P-1", state="DONE")
+        commands = self.commands_on(tracker=self.Mapped(state))
+        self.ask(verb="reconcile", payload={"tickets": ["P-1"]},
+                 commands=commands)
+        return state_service.read_snapshot(self.state_root).payload["deviations"]
+
+    def test_the_project_s_word_is_the_same_state(self):
+        self.assertEqual(self.deviations("Done"), [])
+
+    def test_another_word_is_still_a_deviation(self):
+        self.assertEqual([one["tracker"] for one in self.deviations("In Progress")],
+                         ["In Progress"])
+
+
 class Idle(_Base):
     """N5: an idle tick does not grow with history."""
 

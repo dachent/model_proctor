@@ -1486,9 +1486,20 @@ class StateCommands:
         except Exception as exc:
             return [{"ticket": ticket_key, "ledger": ledger_state,
                      "tracker": f"unreadable: {type(exc).__name__}"}]
-        if ledger_state is not None and view.state != ledger_state:
-            return [{"ticket": ticket_key, "ledger": ledger_state,
-                     "tracker": view.state}]
+        if ledger_state is not None:
+            # r25 (2): the ledger holds the harness state ("DONE"), read_ticket
+            # answers the platform's word ("Done"); the comparison asks the
+            # adapter's one translator, which the gate forwards.
+            reader = getattr(self._tracker, "platform_word", None)
+            word = ledger_state
+            if callable(reader):
+                try:
+                    word = reader(ledger_state)
+                except Exception:          # noqa: BLE001 - the word as it came
+                    word = ledger_state
+            if view.state != word:
+                return [{"ticket": ticket_key, "ledger": ledger_state,
+                         "tracker": view.state}]
         return []
 
     # -- next --------------------------------------------------------------

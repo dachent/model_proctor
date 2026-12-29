@@ -245,15 +245,25 @@ class TransitionWrapper:
             return delivery
 
         def send():
-            # one rule for both sends: the adapter judges the ticket's state
-            # against its change history, whether this is the first attempt or
-            # the repeat the writer allowed
+            # r28: the adapter moves whenever the ticket reads another state, so
+            # the writer's own state rule (the state it stood on, the one meant)
+            # is what tells a landed move from a fresh one -- and the history
+            # answers "moved on" when a person took it back since.
             return self._writer.send(
                 self._adapter, call, kind="status_write", target=key, body=note,
-                key=intent_key, ticket_key=ticket_key or key,
-                call_checks_history=True)
+                key=intent_key, ticket_key=ticket_key or key, state=state)
 
-        out = send()
+        try:
+            out = send()
+        except remote_writes.RemoteWriteRefused as exc:
+            # r29: the state it stood on moved (a person into a column of their
+            # own) -- nothing is sent, and the caller hears the reason as an
+            # outcome, not as a crash
+            return Outcome(key=key, requested=state, state=NOT_CONFIRMED,
+                           code=exc.code, sent=False, intent_key=intent_key,
+                           source_id=source, author_id=comment.author_id,
+                           evidence=capture,
+                           why="nothing was sent: %s" % (exc.detail or exc.code))
         intent = out.intent
         mismatch = _mismatch(collection, out, made.get("delivery"))
         if mismatch is not None:
@@ -285,7 +295,9 @@ class TransitionWrapper:
                            evidence=capture,
                            why="the write is confirmed; the read-back failed "
                                "(%s): the state it saw is not known" % exc.code)
-        if observed != state:
+        reader = getattr(self._adapter, "platform_word", None)
+        word = str(reader(state)) if callable(reader) else state
+        if observed != word:
             return Outcome(key=key, requested=state, state=NOT_CONFIRMED,
                            observed=observed, code=READ_BACK_MISMATCH,
                            sent=out.sent, intent_key=intent.key,

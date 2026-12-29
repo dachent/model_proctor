@@ -618,7 +618,13 @@ class Through(unittest.TestCase):
                         "bvh:p01-c3")
         self.assertNotEqual(out.intent.state, "CONFIRMED", out.why)
 
-    def test_a_comment_the_search_has_not_indexed_is_doubt_not_a_second_write(self):
+    def test_a_comment_the_search_has_not_indexed_is_found_on_its_own_ticket(self):
+        """r25 (1): the ticket's own comments are read before the lagging search.
+
+        The intent's `target` is the ticket the comment was written on; the
+        adapter's `lookup_on` reads it whole, so a comment the search has not
+        indexed yet is **found** -- confirmed, and never written twice.
+        """
         self.scene["fail"] = "comment_after"
         self.scene["lag_search"] = True
         writer = remote_writes.RemoteWriter(
@@ -633,14 +639,12 @@ class Through(unittest.TestCase):
 
         first = writer.send(self.project.adapter, call, kind="comment",
                             target="PROJ-7", body=note, key="bvh:p01-c4")
-        self.assertNotEqual(first.intent.state, "CONFIRMED", first.why)
+        self.assertEqual(first.intent.state, "CONFIRMED", first.why)
         self.project.clock.now += 60
         second = writer.send(self.project.adapter, call, kind="comment",
                              target="PROJ-7", body=note, key="bvh:p01-c4")
-        self.assertNotEqual(second.intent.state, "CONFIRMED", second.why)
-        third = writer.send(self.project.adapter, call, kind="comment",
-                            target="PROJ-7", body=note, key="bvh:p01-c4")
-        self.assertNotEqual(third.intent.state, "CONFIRMED", third.why)
+        self.assertEqual(second.intent.state, "CONFIRMED", second.why)
+        self.assertFalse(second.sent, second.why)
         self.assertEqual(len(self.objects("bvh:p01-c4")), 1)
 
 

@@ -407,12 +407,15 @@ def ask_body(ticket, record, verdict, items, findings=()):
         lines.extend(findings)
     lines.extend([
         "",
-        "Answer in one comment on this ticket, from the owner account, whose "
-        "whole text is the next line and nothing else; a quote, a code block, a "
-        "list mark or one other word is not an answer, and a comment of yours "
-        "after it is the answer instead:",
+        "Answer in one comment on this ticket, from the owner account, in a "
+        "normal comment -- not one restricted to a group or role, which this "
+        "governor's credential cannot read: its whole text is the next line and "
+        "nothing else; a quote, a code block, a list mark or one other word is "
+        "not an answer, and a comment of yours after it is the answer instead:",
         done_line(ticket, record.record_hash if record else "")])
-    return jira_adapter.comment_note(ticket, "\n" + "\n".join(lines))
+    # r27 (2): the caller's text alone -- the adapter puts its own
+    # `comment: <ticket>` marker on once, and takes it off once when reading.
+    return "\n" + "\n".join(lines)
 
 
 class Ask:
@@ -1013,8 +1016,7 @@ class DoneGate:
         for one in ask.rows:
             key = "%swithdraw:%s:%s" % (KEY_PREFIX, one["ticket"],
                                         one["record_hash"][:12])
-            body = jira_adapter.comment_note(
-                one["ticket"],
+            body = (
                 "\nthe Done ask for %s is withdrawn: %s\nrecord: %s"
                 % (one["ticket"], reason, one["record_hash"]))
             out = self._writer.send(
@@ -1184,10 +1186,10 @@ class DoneGate:
         paged = None
         if finding_id is not None and self._writer is not None:
             # one page for the owner: the move is theirs to see (C6)
-            body = jira_adapter.comment_note(
-                ticket, "\nthe ticket closed while a fact it closed on moved "
-                        "(%s); finding %s is open for it"
-                        % ("; ".join(moved), finding_id))
+            body = (
+                "\nthe ticket closed while a fact it closed on moved "
+                "(%s); finding %s is open for it"
+                % ("; ".join(moved), finding_id))
             key = "%spage:%s:%s" % (remote_writes.KEY_PREFIX, ticket,
                                     record.record_hash[:12])
             try:
@@ -1373,7 +1375,9 @@ class DoneGate:
         """The tracker's state, whose act it was, and what it flags."""
         _text("observe", "ticket", ticket, required=True)
         view = self._adapter.read_ticket(ticket)
-        if view.state != "DONE":
+        reader = getattr(self._adapter, "platform_word", None)
+        done_word = str(reader("DONE")) if callable(reader) else "DONE"
+        if view.state != done_word:
             return Observed(ticket=ticket, state=view.state, attribution=None,
                             flagged=None, record_hash=None,
                             why="not Done yet")

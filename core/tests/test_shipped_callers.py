@@ -96,6 +96,9 @@ NAMED = {
         SKILL, "counts.py --corpus <corpus-dir> --script <script>"),
     "core/retroactive_audit.py": (
         SKILL, "retroactive_audit.py --records <records.json>"),
+    "packages/arguspilot/live_conformance.py": (
+        SKILL, "live_conformance.py --live --site <site> "
+               "--project <test project>"),
 }
 
 #: module -> (lane, the place that lane calls it from); it must be in STEP_DOC.
