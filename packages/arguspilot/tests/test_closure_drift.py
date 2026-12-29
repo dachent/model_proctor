@@ -282,12 +282,44 @@ class Drift(Base):
         self.assertFalse(report.ok)
 
     def test_a_route_from_a_state_with_no_action_is_flagged(self):
-        """r35 (2): a plan draft is not a state an action starts from."""
-        world = self.world(ledger={"PROJ-7": "PLAN_DRAFT"},
+        """r35 (2): a state with no action is refused, and flagged.
+
+        Every state the ledger's schema holds either has an action, is `DONE`,
+        or is plan-stage; this checks the guard itself for a state a later
+        schema may add, at the function `check` calls.
+        """
+        world = self.world(ledger={"PROJ-7": "CODING"},
                            tracker={"PROJ-7": "In Progress"})
-        report = world.check(routes=["PROJ-7"])
-        self.assertIn("route_refused", report.flags)
-        self.assertFalse(report.ok)
+        with self.assertRaises(closure_drift.DriftRefused) as caught:
+            closure_drift._route_from("PROJ-7", "In Progress", "SOMEDAY",
+                                      world.words)
+        self.assertEqual(caught.exception.code, closure_drift.ROUTE_REFUSED)
+
+    def test_a_route_from_a_plan_stage_is_named_and_does_not_page(self):
+        """S3-O44: a plan draft's missing action is the plan gate's condition.
+
+        The route is still refused (the CLI's question has no answer), and the
+        row is recorded, but it is **named**, never flagged: the plan gate's own
+        refusal (`plan_publish_refused`, the council gate, the planner's pages)
+        names what the plan is missing and pages it per ticket. Flagging here
+        paged the owner a second time, the same sentence every tick, whenever a
+        lane's target could not start while its plan was still being drafted.
+        """
+        for state in ("PLAN_DRAFT", "PLAN_PUBLISHED"):
+            with self.subTest(ledger=state):
+                world = self.world(ledger={"PROJ-7": state},
+                                   tracker={"PROJ-7": "In Progress"})
+                report = world.check(routes=["PROJ-7"])
+                self.assertEqual(report.flags, (), report.as_dict())
+                self.assertIn(closure_drift.ROUTE_PENDING,
+                              [one["kind"] for one in report.rows],
+                              report.as_dict())
+                self.assertTrue(report.ok, report.as_dict())
+                with self.assertRaises(closure_drift.DriftRefused) as caught:
+                    closure_drift.route(world.conn, world.tracker, world.words,
+                                        "PROJ-7")
+                self.assertEqual(caught.exception.code,
+                                 closure_drift.ROUTE_PENDING)
 
     def test_a_route_from_a_workable_ticket_still_routes(self):
         world = self.world(ledger={"PROJ-7": "CODING"},
