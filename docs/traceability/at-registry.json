@@ -4690,15 +4690,15 @@
             "packages/arguspilot/tests/test_gov_plan_pause.py::PageRetried",
             "packages/arguspilot/tests/test_gov_plan_pause.py::HarnessPlan"
           ],
-          "note": "mutation red (audit-3): `if plan.digest != run_digest_value:` → `if False:`; PLN-5 has no cell in 5 or 5.1; the step row states the rule and train 8 built it; for a second reader",
+          "note": "mutation red (audit-3): `if plan.digest != run_digest_value:` → `if False:`; PLN-5 has no cell in 5 or 5.1; the step row states the rule and train 8 built it; for a second reader; n91 (audit-jb12): checked — the reader cut the rule at its root and the node went red on its own assertion; the three classes red under one cut at `core/plan_watch.py:242`; the shared-login nodes are the lead's, and the reader holds them too",
           "checked_by": {
-            "review": "second-t8.md",
-            "row": "row 32",
-            "words": "`test_gov_plan_pause.py:101::Pause::test_a_material_edit_pauses_the_run_and_pages_the_line` ticks a started run (`ACTIVE`), edits the plan, and the next tick reads `PAUSED` with the run named in `report.plan_pause`, `plan_paused` in the dispatch codes, nothing started or woken, and one page carrying the exact `PLAN <key> <digest>` line the resume takes; the same edit on the next tick pages no second time. `PageRetried` (`:198`) shows a page refused for want of a policy is owed and written on a later tick, still `PAUSED`; `HarnessPlan` (`:230`) shows the harness's own publication moves the digest and pauses with `digest_moved`. The stage is the tick's own (`gov/tick.py:516` → `gov/plan_pause.py:159` → `plan_watch.watch`). Remove the watch and the run stays `ACTIVE` — red.",
+            "review": "docs/traceability/reviews/audit-jb12.md",
+            "row": "reading PLN-5#1",
+            "words": "| part PLN-5#0 | `core/plan_watch.py:242` `if plan.digest != run_digest_value:` → `if False:` (a moved digest is never material) | the plan edit no longer pauses | `Pause` `Ran 2 tests … FAILED (failures=1)` — `- ACTIVE / + PAUSED` (the run stayed ACTIVE); `PageRetried` `Ran 1 … FAILED (failures=1)` same; `HarnessPlan` `Ran 1 … FAILED (failures=1)` same | **HELD** (three classes, own assertions) |",
             "test_hash": [
-              "b5e64c5202af56ebec11f6a56d580aa9288e24290b955f971515c2a0e07eb627",
-              "b5e64c5202af56ebec11f6a56d580aa9288e24290b955f971515c2a0e07eb627",
-              "b5e64c5202af56ebec11f6a56d580aa9288e24290b955f971515c2a0e07eb627"
+              "f513d7ef1c9f4b6f436cce8c29c33ede9ad88e4db7dbd3c9206d6b4c75d01e3a",
+              "f513d7ef1c9f4b6f436cce8c29c33ede9ad88e4db7dbd3c9206d6b4c75d01e3a",
+              "f513d7ef1c9f4b6f436cce8c29c33ede9ad88e4db7dbd3c9206d6b4c75d01e3a"
             ]
           }
         },
@@ -4707,13 +4707,13 @@
           "test": [
             "packages/arguspilot/tests/test_gov_plan_pause.py::Pause.test_a_relabelled_plan_is_not_material"
           ],
-          "note": "mutation red (audit-3): the comparison replaced by an unconditional `reasons.append(DIGEST_MOVED)`; for a second reader",
+          "note": "mutation red (audit-3): the comparison replaced by an unconditional `reasons.append(DIGEST_MOVED)`; for a second reader; n91 (audit-jb12): checked — the reader cut the rule at its root and the node went red on its own assertion; the label/version half reds; the \"comment\" half is not shown by the node (the sentence is wider — a limit recorded, the digest cannot move on a comment)",
           "checked_by": {
-            "review": "second-t8.md",
-            "row": "row 33",
-            "words": "`test_gov_plan_pause.py:128::Pause::test_a_relabelled_plan_is_not_material` rewrites the plan's label and version but not its text, ticks, and asserts the run is still `ACTIVE`, `plan_pause.paused` is empty and no `plan_paused` code appears. The reference is the digest (`plan_watch`), so a locator or version move is not material; make the watch compare the locator instead and this node is red while the material one stays green — the pair pins the \"digest, not the label\" rule.",
+            "review": "docs/traceability/reviews/audit-jb12.md",
+            "row": "reading PLN-5#2",
+            "words": "| part PLN-5#1 | `core/plan_watch.py:242` → `if plan.digest != run_digest_value or plan.locator is not None:` (the plan comment's locator also counts as material) | a relabel/version edit becomes a move | `test_a_relabelled_plan_is_not_material` `Ran 1 … FAILED (failures=1)` — `- PAUSED / + ACTIVE` (the relabelled plan paused the run) | **HELD** for the label/version half; comment half not shown — note below |",
             "test_hash": [
-              "b5e64c5202af56ebec11f6a56d580aa9288e24290b955f971515c2a0e07eb627"
+              "f513d7ef1c9f4b6f436cce8c29c33ede9ad88e4db7dbd3c9206d6b4c75d01e3a"
             ]
           }
         }
