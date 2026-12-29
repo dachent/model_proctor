@@ -678,6 +678,28 @@ class Ask(Base):
         self.assertEqual(world.tracker.keys, {})
 
 
+class MappedWord(Base):
+    """r25 (2): the project's word for DONE is "Done", and observe knows it."""
+
+    def test_a_done_in_the_project_s_word_is_seen_as_done(self):
+        world = self.world()
+        world.issue()
+        world.tracker.platform_word = lambda state: {"DONE": "Done"}.get(
+            str(state), str(state))
+        world.tracker.tickets[TICKET] = ifc.TicketView(TICKET, "Done", 2,
+                                                       title=TICKET, body=BODY)
+        seen = world.done.observe(TICKET)
+        self.assertNotEqual(seen.why, "not Done yet", seen)
+
+    def test_another_word_is_still_not_done(self):
+        world = self.world()
+        world.issue()
+        world.tracker.platform_word = lambda state: {"DONE": "Done"}.get(
+            str(state), str(state))
+        seen = world.done.observe(TICKET)
+        self.assertEqual(seen.why, "not Done yet", seen)
+
+
 class ItemText(Base):
     """At the ask, each item's text is compared with the ticket read then."""
 

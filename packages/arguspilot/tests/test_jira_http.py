@@ -115,6 +115,13 @@ class Base(unittest.TestCase):
         options.update(kwargs)
         return jira_adapter.JiraHttpTransport(self.seam, **options)
 
+    def fields(self):
+        """The site's field descriptors: a display name and the id it stands for."""
+        return (path_has("/field", ("GET",)), Reply(200, [
+            {"id": "summary", "name": "Summary"},
+            {"id": "description", "name": "Description"},
+            {"id": "customfield_10001", "name": "assignment"}]))
+
     def refused(self, transport, call, code):
         try:
             call()
@@ -283,7 +290,8 @@ class Reads(Base):
                                  "at_ms": "2026-12-28T00:00:00"}])
 
     def test_a_rich_field_reads_back_as_text(self):
-        transport = self.transport([(path_has("/issue/TEST-1"), Reply(200, {
+        transport = self.transport([self.fields(),
+                                    (path_has("/issue/TEST-1"), Reply(200, {
             "key": "TEST-1",
             "fields": {"description": jira_adapter.adf("a description")}}))])
         self.assertEqual(transport.read_field("TEST-1", "description"),
@@ -345,6 +353,7 @@ class Writes(Base):
 
     def test_a_rich_field_is_written_as_adf_and_a_text_field_as_text(self):
         transport = self.transport([
+            self.fields(),
             (path_has("/issue/TEST-1/editmeta"), Reply(200, {"fields": {
                 "description": {"schema": {"type": "string",
                                            "system": "description"}},
@@ -358,6 +367,7 @@ class Writes(Base):
 
     def test_an_edit_conflict_is_named(self):
         transport = self.transport([
+            self.fields(),
             (path_has("/issue/TEST-1/editmeta"), Reply(200, {"fields": {
                 "summary": {"schema": {"type": "string"}}}})),
             (path_has("/issue/TEST-1", ("PUT",)),
@@ -372,6 +382,7 @@ class Bodies(Base):
     def test_a_204_with_no_body_is_a_write_that_landed(self):
         """r24 (2): PUT issue and POST transitions answer 204 with no body."""
         transport = self.transport([
+            self.fields(),
             (path_has("/issue/TEST-1/editmeta"), Reply(200, {"fields": {
                 "summary": {"schema": {"type": "string"}}}})),
             (path_has("/issue/TEST-1", ("PUT",)), Reply(204, b"")),
@@ -382,7 +393,7 @@ class Bodies(Base):
         transport.set_field("TEST-1", "summary", "a summary")
         transport.transition("TEST-1", "DONE")
         self.assertEqual([one["method"] for one in self.seam.calls],
-                         ["GET", "PUT", "GET", "POST"])
+                         ["GET", "GET", "PUT", "GET", "POST"])
 
     def test_a_read_with_an_empty_body_is_still_a_refusal(self):
         transport = self.transport([(path_has("/issue/TEST-1"), Reply(200, b""))])
@@ -391,6 +402,7 @@ class Bodies(Base):
 
     def test_the_body_shape_follows_the_schema_s_system(self):
         transport = self.transport([
+            self.fields(),
             (path_has("/issue/TEST-1/editmeta"), Reply(200, {"fields": {
                 "description": {"schema": {"type": "string",
                                            "system": "description"}},
@@ -402,13 +414,61 @@ class Bodies(Base):
         self.assertEqual(puts[0]["body"]["fields"]["description"]["type"], "doc")
         self.assertEqual(puts[1]["body"]["fields"]["summary"], "a summary")
 
+    def test_a_field_named_by_its_display_name_is_written_and_read_under_its_id(self):
+        # r26 (a): editmeta and the issue are keyed by the field's id; /field is
+        # the documented name -> id read, and it is made once (the second op
+        # takes the remembered id).
+        transport = self.transport([
+            self.fields(),
+            (path_has("/issue/TEST-1/editmeta"), Reply(200, {"fields": {
+                "customfield_10001": {
+                    "key": "customfield_10001", "name": "assignment",
+                    "schema": {"type": "string"}}}})),
+            (path_has("/issue/TEST-1", ("PUT",)), Reply(204, b"")),
+            (path_has("/issue/TEST-1", ("GET",)), Reply(200, {
+                "key": "TEST-1",
+                "fields": {"customfield_10001": "ours"}}))])
+        transport.set_field("TEST-1", "assignment", "ours")
+        wrote = [one for one in self.seam.calls if one["method"] == "PUT"][0]
+        self.assertEqual(wrote["body"]["fields"], {"assignment": "ours"})
+        self.assertEqual(transport.read_field("TEST-1", "assignment"), "ours")
+        self.assertEqual([one["url"] for one in self.seam.calls
+                          if one["url"].endswith("/field")].__len__(), 1,
+                         "the name was resolved twice")
+
+    def test_two_fields_with_one_name_are_refused_naming_both_ids(self):
+        transport = self.transport([(path_has("/field", ("GET",)), Reply(200, [
+            {"id": "customfield_10001", "name": "assignment"},
+            {"id": "customfield_10002", "name": "assignment"}])),
+            (path_has("/issue/TEST-1/editmeta"), Reply(200, {"fields": {}}))])
+        exc = self.refused(transport,
+                           lambda: transport.set_field("TEST-1", "assignment", "x"),
+                           ifc.ADAPTER_REFUSED)
+        self.assertIn("customfield_10001", str(exc))
+        self.assertIn("customfield_10002", str(exc))
+        self.assertEqual([one["method"] for one in self.seam.calls], ["GET"])
+
+    def test_an_id_given_directly_is_not_resolved(self):
+        transport = self.transport([
+            (path_has("/field", ("GET",)), Reply(200, [
+                {"id": "customfield_10001", "name": "assignment"}])),
+            (path_has("/issue/TEST-1/editmeta"), Reply(200, {"fields": {
+                "customfield_10001": {"key": "customfield_10001",
+                                      "schema": {"type": "string"}}}})),
+            (path_has("/issue/TEST-1", ("PUT",)), Reply(204, b""))])
+        transport.set_field("TEST-1", "customfield_10001", "a value")
+        wrote = [one for one in self.seam.calls if one["method"] == "PUT"][0]
+        self.assertEqual(wrote["body"]["fields"], {"customfield_10001": "a value"})
+
     def test_an_unreadable_schema_is_a_refusal(self):
-        transport = self.transport([(path_has("/issue/TEST-1/editmeta"),
+        transport = self.transport([self.fields(),
+                                    (path_has("/issue/TEST-1/editmeta"),
                                      Reply(200, {"fields": {}}))])
         self.refused(transport,
                      lambda: transport.set_field("TEST-1", "summary", "x"),
                      ifc.ADAPTER_UNKNOWN)
-        self.assertEqual([one["method"] for one in self.seam.calls], ["GET"])
+        self.assertEqual([one["method"] for one in self.seam.calls],
+                         ["GET", "GET"])
 
     def test_the_search_is_bound_even_when_the_key_says_project(self):
         seen = {}

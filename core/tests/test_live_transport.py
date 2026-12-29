@@ -155,6 +155,8 @@ class RealTransport(unittest.TestCase):
                 elif "/editmeta" in url:
                     reply.body = b'{"fields": {"summary": {"schema": ' \
                                  b'{"type": "string"}}}}'
+                elif url.endswith("/rest/api/3/field"):
+                    reply.body = b'[{"id": "summary", "name": "Summary"}]'
                 elif "/transitions" in url:
                     reply.body = (b'{"transitions": [{"id": "31", '
                                   b'"to": {"name": "DONE"}, "fields": {}}]}')

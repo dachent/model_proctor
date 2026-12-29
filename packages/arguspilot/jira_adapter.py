@@ -732,9 +732,13 @@ class JiraHttpTransport:
         """Edit issue (`PUT /issue/{key}`); 409 is the concurrent edit.
 
         r23 (7): the body's shape is the field's own schema (editmeta) — ADF for
-        a rich field, the caller's string for a text field.
+        a rich field, the caller's string for a text field. r26 (a): editmeta is
+        keyed by the field's **id** (`customfield_10001`) while the config names a
+        display name, so the name is resolved to its id (`GET /field`) for that
+        read; the write itself names the field as the caller did — the endpoint
+        takes `"<id or name>"`.
         """
-        schema = self._field_schema(key, field)
+        schema = self._field_schema(key, self._field_id(field, "set_field"))
         sent = adf(str(value or "")) if self._takes_adf(schema) else value
         self._request("PUT", "/issue/%s" % urllib.parse.quote(str(key), safe=""),
                       call="set_field", body={"fields": {str(field): sent}},
@@ -745,25 +749,84 @@ class JiraHttpTransport:
         """Get issue's one field, as the adapter states it (text or empty).
 
         r23 (7): a rich field comes back in ADF; it is read as text here (the
-        adapter's own flattener), never as "".
+        adapter's own flattener), never as "". r26 (a): the issue's `fields` map
+        is keyed by the field's **id** for a custom field, so the value is read
+        under the id first and under the caller's own word after.
         """
+        field_id = self._field_id(field, "read_field")
         payload, _reply = self._request(
             "GET", "/issue/%s" % urllib.parse.quote(str(key), safe=""),
             call="read_field",
-            query=(("fields", str(field)),))
+            query=(("fields", field_id),))
         fields = payload.get("fields") if isinstance(payload, dict) else None
-        value = (fields or {}).get(str(field)) if isinstance(fields, dict) else None
+        value = None
+        if isinstance(fields, dict):
+            value = fields.get(field_id)
+            if value is None and field_id != str(field):
+                value = fields.get(str(field))
         return _field_text(value)
 
+    def _field_id(self, field, call):
+        """The field's id: an id stands, a display name resolves once (`/field`).
+
+        r26 (a): `GET /field` answers every descriptor with its `id` and `name`;
+        editmeta and the issue are keyed by the id, the config by the name. Two
+        fields with one name cannot be told apart, so that is a refusal naming
+        both ids -- never a guess. The answer is remembered per transport.
+        """
+        name = str(field or "")
+        cache = getattr(self, "_field_ids", None)
+        if cache is None:
+            cache = self._field_ids = {}
+        if name in cache:
+            return cache[name]
+        payload, _reply = self._request("GET", "/field", call=call)
+        rows = payload if isinstance(payload, list) else None
+        if rows is None:
+            raise ifc.InterfaceRefused(
+                INTERFACE, call, ifc.ADAPTER_UNKNOWN,
+                "the field list is not a listing, so %r cannot be resolved to its "
+                "id and nothing is written by name" % (name,))
+        ids = sorted({str(one.get("id")) for one in rows
+                      if isinstance(one, dict) and one.get("id")
+                      and (str(one.get("id")) == name
+                           or str(one.get("name") or "") == name)})
+        if len(ids) > 1:
+            raise ifc.InterfaceRefused(
+                INTERFACE, call, ifc.ADAPTER_REFUSED,
+                "%r names %s: two fields with one display name cannot be told "
+                "apart, and neither is written" % (name, ", ".join(ids)))
+        if not ids:
+            raise ifc.InterfaceRefused(
+                INTERFACE, call, ifc.ADAPTER_REFUSED,
+                "no field of this site is called or identified by %r" % (name,))
+        cache[name] = ids[0]
+        return ids[0]
+
     def _field_schema(self, key, field):
-        """The field's own schema from editmeta (`GET /issue/{key}/editmeta`)."""
+        """The field's own schema from editmeta (`GET /issue/{key}/editmeta`).
+
+        r26 (a): `FieldMetadata` carries `key` (the field's id) and `name`; the
+        map's own key is the id on a real site, and this reads by the entry's
+        `key` too, never by the display name alone.
+        """
         payload, _reply = self._request(
             "GET", "/issue/%s/editmeta" % urllib.parse.quote(str(key), safe=""),
             call="set_field")
         fields = payload.get("fields") if isinstance(payload, dict) else None
-        one = (fields or {}).get(str(field)) if isinstance(fields, dict) else None
-        schema = (one or {}).get("schema") if isinstance(one, dict) else None
-        return schema if isinstance(schema, dict) else {}
+        one = None
+        if isinstance(fields, dict):
+            one = fields.get(str(field))
+            if not isinstance(one, dict):
+                for entry in fields.values():
+                    if isinstance(entry, dict) \
+                            and str(entry.get("key") or "") == str(field):
+                        one = entry
+                        break
+        if not isinstance(one, dict):
+            return None
+        schema = one.get("schema")
+        return schema if isinstance(schema, dict) else None
 
     def _takes_adf(self, schema):
         """Does this field take ADF in v3? (description, environment, textarea.)
@@ -771,13 +834,11 @@ class JiraHttpTransport:
         The v3 Edit issue endpoint states the body in ADF; the OpenAPI's
         `FieldMetadata.schema` is the platform's own answer for one field: the
         `description` and `environment` system fields and a custom textarea take
-        ADF, a textfield takes a string. A field whose schema is unreadable is
-        sent as the caller's text (a string), which the platform refuses by name
-        if it wanted ADF.
+        ADF, a textfield takes a string. A field **the platform does not describe**
+        (no editmeta entry) is a refusal -- its shape is not guessed (r24 5); a
+        field it describes with an empty schema is a plain string.
         """
-        if not isinstance(schema, dict) or not (schema.get("type")
-                                                or schema.get("system")
-                                                or schema.get("custom")):
+        if not isinstance(schema, dict):
             raise ifc.InterfaceRefused(
                 INTERFACE, "set_field", ifc.ADAPTER_UNKNOWN,
                 "the field's schema cannot be read from editmeta, so its body "
@@ -1534,9 +1595,26 @@ class JiraTrackerAdapter:
             if setter is not None:
                 transport._owner_account = str(owner_account).strip()
         self._states = _state_map(states)
+        #: The ticket each key of ours was written on, from this process's own
+        #: writes (r26): a search is documented as not read-after-write, and the
+        #: ticket's own comment read is -- so a lookup asks the remembered
+        #: ticket's comments before it trusts the search. The answer is always a
+        #: platform read; the memory only says where to look.
+        self._seen = {}
+        #: For a comment this process wrote from a caller's **text** (not from a
+        #: ready note), the text itself: the writer hashed `text` + its key line,
+        #: and the found object must be hashed the same way (r26) -- the adapter's
+        #: own `comment: <ticket>` marker is not part of what was meant.
+        self._raw = {}
         self._bot = (getattr(transport, "scene", {}) or {}).get("bot", "agent")
         self._blocks = blocks_link(blocks_link_config)
         self._done = _statuses(done_statuses)
+        if "DONE" not in self._states and len(self._done) == 1 \
+                and str(self._done[0]) != "DONE":
+            # r25 (2): the project states its done status in its own word
+            # ("Done"); that is the state the harness's DONE names, so the map
+            # is complete even where the project block gives no `tracker.states`.
+            self._states["DONE"] = self._done[0]
         if isinstance(plan_max_chars, bool) or not isinstance(plan_max_chars, int) \
                 or plan_max_chars < 1:
             raise ifc.InterfaceRefused(INTERFACE, "start", ifc.ARGUMENT_MISSING,
@@ -1800,8 +1878,16 @@ class JiraTrackerAdapter:
             answered = ""
         return answered or str(self._bot or "")
 
+    def moved_by_us(self, key, state):
+        """Did this harness's own account move `key` into `state`? (r26)
+
+        The platform's change history, read at once (no search index), answered
+        by the account this credential writes as. A refusal is not an answer: the
+        caller treats it as "not known", never as ours.
+        """
+        return self._we_moved_it(key, state)
+
     def _we_moved_it(self, key, state):
-        """Did our own account move this ticket to `state`, before a person moved it on?"""
         mover = self._mover()
         if not mover:
             return False
@@ -1833,7 +1919,26 @@ class JiraTrackerAdapter:
         return out
 
     def _row_for_key(self, intent_key, call="lookup_by_key"):
-        """The one row the search answers for this whole key, or a typed refusal."""
+        """The one row the search answers for this whole key, or a typed refusal.
+
+        r26: the search is documented as not read-after-write, while a ticket's
+        own comment read is. For a key this process wrote, the ticket it was
+        written on is remembered, and that ticket's comments are read first --
+        still a platform read, only a better place to look. A remembered ticket
+        whose comments no longer carry the key falls through to the search (the
+        object may have been deleted), and the search stays the only path for a
+        key this process did not write.
+        """
+        remembered = self._seen.get(intent_key)
+        if remembered:
+            rows = self._listing_of(remembered, call)
+            carriers = [dict(row, ticketKey=remembered) for row in rows
+                        if intent_key_in(_body_of(row)) == intent_key]
+            try:
+                return self._one_carrier(carriers, intent_key, call)
+            except ifc.InterfaceRefused as exc:
+                if exc.code != ifc.KEY_LOOKUP_MISSING:
+                    raise
         try:
             rows = _listing(self._transport.search(_jql_for(intent_key)))
         except Exception as exc:
@@ -1842,7 +1947,11 @@ class JiraTrackerAdapter:
             raise ifc.InterfaceRefused(INTERFACE, call, ifc.ADAPTER_UNKNOWN,
                                        "the search answer is not a listing, so %s "
                                        "is not known to be absent" % intent_key)
-        return self._one_carrier(rows, intent_key, call)
+        row = self._one_carrier(rows, intent_key, call)
+        on = _text(row.get("ticketKey")) or _text(row.get("ticket"))
+        if on:
+            self._seen[intent_key] = on
+        return row
 
     def _one_carrier(self, rows, intent_key, call):
         """The one row carrying this whole key, or a typed refusal."""
@@ -1887,6 +1996,13 @@ class JiraTrackerAdapter:
             current = self.read_field(key, field)
             return ifc.Found(key=intent_key, remote_id=remote_id, kind=kind,
                              body_hash=_digest(current.value or ""))
+        if kind == "comment" and intent_key in self._raw:
+            # r26: the key was written from a caller's text by this process, and
+            # the writer hashed that text with its key line -- the object's own
+            # `comment: <ticket>` marker is the adapter's, not the caller's.
+            return ifc.Found(key=intent_key, remote_id=remote_id, kind=kind,
+                             body_hash=_digest(_body_with_key(
+                                 self._raw[intent_key], intent_key)))
         return ifc.Found(key=intent_key, remote_id=remote_id, kind=kind,
                          body_hash=_digest(body))
 
@@ -1920,6 +2036,9 @@ class JiraTrackerAdapter:
             raise ifc.InterfaceRefused(INTERFACE, "comment",
                                        ifc.ARGUMENT_MISSING, "no comment body")
         note = body if kind_of_body(body) else comment_note(key, body)
+        if kind_of_body(body) is None:
+            # the caller's text, not a ready note: what the writer hashed
+            self._raw[intent_key] = body
         try:
             row = self._row_for_key(intent_key, "comment")
         except ifc.InterfaceRefused as exc:
@@ -2150,6 +2269,7 @@ class JiraTrackerAdapter:
             answer = self._transport.comment(key, body)
         except Exception as exc:
             raise _refused(kind, ifc.ADAPTER_REFUSED, exc, key) from None
+        self._seen[intent_key] = key
         return ifc.Delivery("read_back", key=intent_key,
                             remote_id=_comment_id((answer or {}).get("id")
                                                   if isinstance(answer, dict) else None),
