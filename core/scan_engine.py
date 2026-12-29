@@ -73,7 +73,7 @@ _NAME = r"A-Za-z0-9_.\-"
 # two runs beside each other would split a run of spaces in as many ways as it
 # has characters, which is the other half of the same fault.
 _H = r"[^\S\r\n]"
-_CLOSERS = r"[\"'\[\]\(\)\}\>]"
+_CLOSERS = r"[\"'\]\(\)\}\>]"
 # a backslash is in the gap only where it escapes a quote or a bracket: the
 # escaped-JSON form `\"api_key\": \"…\"`. A bare backslash ends the gap, so a
 # regex written as text (`bearer\s+…`) is not read as a name and a value.
@@ -83,19 +83,26 @@ _SIGN = r"[=:][=:]*>?"
 
 
 def _name_word(words):
-    """The token must carry this word — asserted in place, never rescanned.
+    """The token must carry this word as a piece — asserted in place (70).
 
-    The assertion walks the token once. Consuming `[name]*word[name]*` instead
-    made the engine retry the word at every offset and rescan the rest, which
-    cost the square of a repeated word; a rejected match found afterwards in
-    code would also hide any real hit inside its span (70).
+    The assertion walks the token once, and the word must stand at the token's
+    start or after a separator, so `testbearer-` is not a scheme and
+    `X-Api-Key-Prod` still is. Consuming `[name]*word[name]*` instead made the
+    engine retry the word at every offset and rescan the rest, which cost the
+    square of a repeated word; a rejected match found afterwards in code would
+    also hide any real hit inside its span.
     """
-    return r"(?=[%s]*(?:%s))" % (_NAME, words)
+    return r"(?=(?:[%s]*[._-])?(?:%s))" % (_NAME, words)
 
 
 def _name_run():
-    """One token of name characters, taken whole and never given back."""
-    return r"[%s]+" % _NAME
+    """One token of name characters, taken whole and never given back.
+
+    `(?![NAME])` after the run makes it maximal: without it the engine could
+    end the name early and start the value inside the token
+    (`--access-tok` + `en=hunter2secret`).
+    """
+    return r"[%s]+(?![%s])" % (_NAME, _NAME)
 
 
 def _value(floor=16):
