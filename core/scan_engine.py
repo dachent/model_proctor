@@ -82,17 +82,25 @@ _GAP = r"(?:%s|%s|%s)*" % (_H, _CLOSERS, _ESC)
 _SIGN = r"[=:][=:]*>?"
 
 
-def _name_word(words):
-    """The token must carry this word as a piece — asserted in place (70).
+def _name_word(words, piece=False):
+    """The token must carry this word — asserted in place, never rescanned (70).
 
-    The assertion walks the token once, and the word must stand at the token's
-    start or after a separator, so `testbearer-` is not a scheme and
-    `X-Api-Key-Prod` still is. Consuming `[name]*word[name]*` instead made the
-    engine retry the word at every offset and rescan the rest, which cost the
-    square of a repeated word; a rejected match found afterwards in code would
-    also hide any real hit inside its span.
+    An assignment rule takes the word ANYWHERE in the name token
+    (`mypassword`, `dbPassword`, `MYAPIKEY`, `PGPASSWORD`), so the assertion
+    walks the token from its start and stops at the first word it meets; that
+    is one pass, not a rescan, and it stays linear. The scheme rule
+    (bearer, token) needs the stronger form: the word must stand at the
+    token's start or after a separator, because `testbearer-` is a name and
+    not a scheme (71).
+
+    Consuming `[name]*word[name]*` instead made the engine retry the word at
+    every offset AND rescan the rest, which cost the square of a repeated
+    word; a rejected match found afterwards in code would also hide any real
+    hit inside its span.
     """
-    return r"(?=(?:[%s]*[._-])?(?:%s))" % (_NAME, words)
+    if piece:
+        return r"(?=(?:[%s]*[._-])?(?:%s))" % (_NAME, words)
+    return r"(?=[%s]*?(?:%s))" % (_NAME, words)
 
 
 def _name_run():
@@ -199,8 +207,8 @@ RULES = (
     # header (`_bearer_ok`); a bare `token` in prose is no bearer.
     ("bearer-token",
      (r"(?i)(?<![%s])%s(?P<keyname>%s)%s%s"
-      % (_NAME, _name_word(_NAME_WORDS["bearer-token"]), _name_run(),
-         _GAP, _value()))),
+      % (_NAME, _name_word(_NAME_WORDS["bearer-token"], piece=True),
+         _name_run(), _GAP, _value()))),
     ("aws-secret-access-key",
      _assigned(_NAME_WORDS["aws-secret-access-key"], floor=40)),
     ("provider-key-assignment", _assigned(_CRED_WORDS)),

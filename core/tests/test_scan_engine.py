@@ -879,6 +879,26 @@ class NameShapesTest(unittest.TestCase):
                           repr(invisible))
 
 
+def _name_spellings():
+    """Names around each credential word, in three cases and three places (71).
+
+    The train's engine caught `mypassword`, `dbPassword`, `PGPASSWORD`,
+    `MYAPIKEY`, `userSecretKey`, `dbpasswd` and their kin; the table keeps the
+    whole family, because a word glued inside a name is what an agent writes.
+    """
+    words = ("password", "passwd", "apikey", "api_key", "secretkey",
+             "secret_key", "clientsecret", "client_secret", "authtoken",
+             "refreshtoken")
+    names = []
+    for word in words:
+        parts = word.split("_")
+        camel = parts[0] + "".join(one.capitalize() for one in parts[1:])
+        for base in (word.lower(), word.upper(), camel):
+            names.extend([base, "my" + base, "db" + base,
+                          "user" + base[:1].upper() + base[1:], base + "Main"])
+    return tuple(dict.fromkeys(names))
+
+
 class GrammarTableTest(unittest.TestCase):
     """69: one name grammar, one assignment grammar, one value grammar.
 
@@ -895,7 +915,7 @@ class GrammarTableTest(unittest.TestCase):
              "MY_CLIENT_SECRET_9", "auth_token_v2", "STRIPE_SECRET_KEY",
              "X-Api-Key-Prod", "client-secret-live", "OAUTH_REFRESH_TOKEN",
              "WEBHOOK_SIGNING_SECRET", "refresh_token", "id_token",
-             "private.key", "SECRET_KEY.v2")
+             "private.key", "SECRET_KEY.v2") + _name_spellings()
     ASSIGNMENTS = (
         ("%s=%s", "env"),
         ("%s = %s", "env spaced"),
@@ -928,6 +948,22 @@ class GrammarTableTest(unittest.TestCase):
                     cells += 1
         self.assertEqual(cells, len(self.NAMES) * len(self.ASSIGNMENTS)
                          * len(self.VALUES))
+
+    def test_the_names_the_train_caught_are_caught_too(self):
+        """71: no step back against origin/step/S3-train11's engine.
+
+        Measured before the repair: 54 of these cells were lost when the word
+        was required to start a name piece. Each name here is one the train's
+        engine caught in all seven assignment shapes.
+        """
+        names = ("mypassword", "dbpassword", "PGPASSWORD", "userSecretKey",
+                 "MYAPIKEY", "dbPassword", "dbpasswd", "MYCLIENTSECRET",
+                 "user_password", "PASSWORD_MAIN")
+        for name in names:
+            for template, label in self.ASSIGNMENTS:
+                text = template % (name, self.VALUES[0])
+                self.assertTrue(self.mod.scan_text(text).rules,
+                                "%s %s: %r" % (name, label, text))
 
     def test_a_flag_takes_a_space_as_its_assignment(self):
         for name in ("api-key", "api_key", "token", "client-secret"):
