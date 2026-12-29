@@ -276,6 +276,47 @@ class Mismatch(unittest.TestCase):
                          "no second transition when the change already stands")
         self.assertEqual(world.notes(), [], "another's move owes no note")
 
+    # -- r44: the earlier row's state decides the act, not the send's fate ----
+    def _refused(self, world):
+        """A real refusal shape: the key stands on a version this call cannot use."""
+        def refuse(*args, **kwargs):
+            raise remote_writes.RemoteWriteRefused(
+                "send", ifc.DUPLICATE_EVENT,
+                "the key bvh:seed-mismatch stands on another version")
+        world.writer.send = refuse
+
+    def test_e_an_unreadable_earlier_row_is_doubt_and_says_why(self):
+        world = self.world()
+        world.turn()
+        self._refused(world)
+
+        def unreadable(_key):
+            raise ifc.InterfaceRefused("RemoteWriter", "intent_by_key",
+                                       ifc.SCHEMA_REFUSED,
+                                       "the store cannot be read")
+        world.writer.intent_by_key = unreadable
+        again = world.turn()
+        self.assertEqual(again.state, transition_wrapper.IN_DOUBT, again.why)
+        self.assertIn("cannot be read", again.why)
+        self.assertFalse(again.sent)
+
+    def test_f_a_settled_earlier_row_keeps_its_own_words(self):
+        world = self.world()
+        world.turn()
+        self._refused(world)
+        # the row is settled and closed by an ops act: ABANDONED, its result
+        # keeping the words of the end it reached
+        world.conn.execute(
+            "UPDATE remote_write_intents SET state='ABANDONED' "
+            "WHERE key=?", (KEY,))
+        world.conn.commit()
+        again = world.turn()
+        self.assertEqual(again.state, transition_wrapper.NOT_CONFIRMED,
+                         again.why)
+        self.assertIn("settled", again.why)
+        self.assertIn("ABANDONED", again.why)
+        self.assertFalse(again.sent)
+
 
 if __name__ == "__main__":
     unittest.main()
