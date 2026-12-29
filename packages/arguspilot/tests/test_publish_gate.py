@@ -633,6 +633,49 @@ class Shapes(Base):
         self.assertIn("count_mis_total", caught.exception.detail)
         self.assertIn("per_class", caught.exception.detail)
 
+    def test_the_gates_count_path_reads_the_three_shapes_by_the_row_rule(self):
+        """r45 (1)-(3): U+2028 is one row, NaN and an invisible id count nothing.
+
+        The reader's three cases through the gate's own count path
+        (`publish_gate._count_checked`, which is `counts.check_record`): the
+        honest record of a row carrying U+2028 is accepted, and the record the
+        broken reader published (`total: 1` for a row of `NaN`, for an id of one
+        zero-width space) is refused with the count's own code.
+        """
+        import test_counts
+        work = Path(self.out())
+        work.mkdir(parents=True, exist_ok=True)
+
+        def record(text, name, **over):
+            rows = work / ("%s.jsonl" % name)
+            rows.write_text(text, encoding="utf-8", newline="\n")
+            body = {"schema": "bvh.counts.record/1",
+                    "corpus": {"path": str(test_counts.CORPUS)},
+                    "script": {"path": str(test_counts.GOOD)},
+                    "rows": str(rows), "classes": ["unit"],
+                    "total": 1, "per_class": {"unit": 1}}
+            body.update(over)
+            return body
+
+        honest = record('{"id": "p1", "class": "unit", "result": "pass", '
+                        '"note": "a\u2028b"}\n', "separator")
+        row = publish_gate._count_checked(honest, str(test_counts.CORPUS), None)
+        self.assertEqual((row["rows"], row["total"]), (1, 1), row)
+
+        for name, text in (
+                ("nan", '{"id": "p1", "class": "unit", "result": "pass", '
+                        '"score": NaN}\n'),
+                ("invisible", '{"id": "\u200b", "class": "unit", '
+                              '"result": "pass"}\n')):
+            with self.subTest(case=name):
+                count = record(text, name)
+                with self.assertRaises(publish_gate.Refused) as caught:
+                    publish_gate._count_checked(count, str(test_counts.CORPUS),
+                                                None)
+                self.assertEqual(caught.exception.code,
+                                 "publish_count_unchecked")
+                self.assertIn("count_mis_total", caught.exception.detail)
+
     def test_a_stale_permission_is_removed_by_a_refusal(self):
         # ruling 8: it is removed first, before the work.
         out = self.out()
