@@ -667,10 +667,13 @@ class RemoteWriter:
             try:
                 self._leases.reclaim(lease.lease_id, (), dead_owner=not past)
             except ifc.InterfaceRefused as exc:
+                # r30: the store's own words travel with the refusal -- which
+                # pid, its creation time, whether the end had passed -- so the
+                # reading of a stuck row names its cause instead of "a lease".
                 raise RemoteWriteRefused(
                     "lease", ifc.LEASE_HELD,
                     f"{self.repo} is held by {lease.owner_id!r} until "
-                    f"{lease.ends_at} ({exc.code})") from None
+                    f"{lease.ends_at} ({exc.code}: {exc.detail})") from None
         try:
             lease = self._leases.acquire_remote_write(
                 self.repo, owner, self._processes, ttl_seconds)
@@ -1959,9 +1962,14 @@ class RemoteWriter:
                     finally:
                         self._held_owner = None
             except RemoteWriteRefused as exc:
+                # The store's own code and words travel with the refusal (r30):
+                # "refused while settling (lease_held)" says a lease, never
+                # *why* -- a living child's pid, an unreadable one, an end time
+                # -- and a reading that cannot say why is a guess.
                 outcomes.append(WriteOutcome(
                     intent, self.result(intent.intent_id), False,
-                    f"refused while settling ({exc.code}); the sweep goes on"))
+                    "refused while settling (%s%s); the sweep goes on"
+                    % (exc.code, (": " + str(exc.detail)) if exc.detail else "")))
             except Exception as exc:
                 outcomes.append(WriteOutcome(
                     intent, self.result(intent.intent_id), False,
