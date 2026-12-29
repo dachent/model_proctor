@@ -643,16 +643,18 @@ def _transport_block(value):
     if not isinstance(body, dict):
         raise InstallRefused("write_config", ifc.ARGUMENT_MISSING,
                              "the transport names are an object")
-    allowed = ("code_transport", "session_transport")
+    allowed = ("code_transport", "session_transport", "tracker_transport")
     if "tracker_transport" in body:
-        # r24 (13): the tracker's transport is the shipped REST v3 one, and a
-        # factory is refused in production (`jira_adapter`'s own guard), so the
-        # installer names that refusal rather than writing a dead key
-        raise InstallRefused(
-            "write_config", ifc.REQUEST_INVALID,
-            "tracker_transport is refused: the tracker speaks Jira Cloud REST "
-            "v3 through the shipped transport; name tracker_site, "
-            "tracker_account and tracker_credential_profile instead")
+        # r24 (13) said the installer refuses a tracker transport because the
+        # adapter's own guard refuses a factory in production -- but that guard
+        # is **per process**, so an installer can never ask it: the answer it
+        # would get is about the installer's process, not the governor's. The
+        # key is written; the one door is the tracker adapter at the governor's
+        # start, which refuses a seam by name ("injected_transport_not_permitted
+        # _in_production") wherever no fixture has stated its own mode. A rule
+        # in the installer stricter than the adapter's own made a fixture's
+        # install impossible to start and proved nothing about production.
+        pass
     unknown = sorted(set(body) - set(allowed))
     if unknown:
         raise InstallRefused("write_config", ifc.REQUEST_INVALID,
@@ -1585,9 +1587,10 @@ def main(argv=None):
                              "{\"profile\": name, \"profiles\": {name: [argv]}}")
     parser.add_argument("--transports", default=None,
                         help="a JSON file naming this machine's transports "
-                             "(code_transport/session_transport, module:attr); a "
-                             "tracker_transport is refused -- the tracker is the "
-                             "shipped REST v3 one")
+                             "(code_transport/session_transport/tracker_transport, "
+                             "module:attr); a tracker_transport is taken only where "
+                             "the tracker adapter accepts a seam -- its start "
+                             "refuses a factory by name in production")
     parser.add_argument("--tracker", default=None,
                         help="a JSON file with the tracker's names "
                              "(tracker_site, tracker_account, "
