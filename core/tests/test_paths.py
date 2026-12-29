@@ -301,6 +301,35 @@ class CustodyManifestTest(PathsEnv):
         target = self.custody / "K" / "run" / "new.jsonl"
         self.assertEqual(self.resolve("write", target, role=self.gov), target)
 
+    def test_a_governor_overwrite_of_an_existing_file_needs_the_diff(self):
+        """r38 (STO-3#0): an overwrite of cited evidence is the delete's rule.
+
+        Creating a new file is free; writing over one that is there needs the
+        manifest's diff naming it, the same refusal a delete gets.
+        """
+        target = self.custody / "K" / "run" / "receipt.json"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("cited evidence", encoding="utf-8")
+        for op in ("write", "overwrite", "append"):
+            with self.subTest(op=op):
+                exc = self.refused(op, target, role=self.gov)
+                self.assertEqual(exc.reason, "custody_manifest_no_diff", exc)
+        # the same write named by the manifest's diff is allowed
+        self.assertEqual(self.resolve("write", target, role=self.gov,
+                                      manifest_diff=[target]), target)
+
+    def test_creating_a_new_custody_file_stays_free(self):
+        target = self.custody / "K" / "run" / "fresh.jsonl"
+        self.assertEqual(self.resolve("write", target, role=self.gov), target)
+        self.assertEqual(self.resolve("append", target, role=self.gov), target)
+
+    def test_an_agent_overwrite_is_still_the_governor_s(self):
+        target = self.fixed()["custody"] / "K" / "run" / "receipt.json"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("cited evidence", encoding="utf-8")
+        exc = self.refused("write", target, manifest_diff=[target])
+        self.assertEqual(exc.reason, "gov_only", exc)
+
 
 class DirectWriteProbeTest(PathsEnv):
     def test_every_root_recorded(self):
