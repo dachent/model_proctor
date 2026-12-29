@@ -18,6 +18,7 @@ are each a case here:
 Run: python -m unittest discover -s packages/arguspilot/tests -p "test_ops_b_owner_channel.py" -v
 """
 import json
+import os
 import sqlite3
 import sys
 import unittest
@@ -32,6 +33,7 @@ import interfaces as ifc  # noqa: E402
 from gov_kit import GovCase  # noqa: E402
 
 import grant_register  # noqa: E402
+import jira_adapter  # noqa: E402
 
 TICKET = gov_kit.adapter_doubles.TICKET
 OTHER = "PROJ-2"
@@ -924,9 +926,29 @@ class OwnerChannel(GovCase):
 class PortAccount(unittest.TestCase):
     """The Jira port states its account; a declared one may only confirm it."""
 
+    def setUp(self):
+        # r24/r29: the adapter speaks the shipped REST v3 transport, and a seam
+        # is accepted only in the fixture's selftest mode (the adapter's own
+        # guard); the account tests only need `_myself` replaced
+        import selftest_gate
+        self._saved = os.environ.get(selftest_gate.ENV)
+        os.environ[selftest_gate.ENV] = jira_adapter.selftest_token()
+
+    def tearDown(self):
+        import selftest_gate
+        if self._saved is None:
+            os.environ.pop(selftest_gate.ENV, None)
+        else:
+            os.environ[selftest_gate.ENV] = self._saved
+
     def _port(self, answer):
-        import jira_adapter
-        port = jira_adapter.JiraTrackerAdapter()
+        import jira_double
+        double = jira_double.JiraHttpDouble(
+            jira_double.condition_world(), site="acme.atlassian.net")
+        port = jira_adapter.JiraTrackerAdapter(
+            transport=double, site="https://acme.atlassian.net",
+            account="harness-bot@example.invalid", credential=lambda: "token",
+            project="PROJ", owner="agent", owner_account="agent")
         port._principal_cache = None
         port._myself = lambda: answer
         return port

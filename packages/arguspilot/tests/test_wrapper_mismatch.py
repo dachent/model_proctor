@@ -9,8 +9,16 @@ One keep-state tracker, a moved clock, and the shipped wrapper over the real
     and it is again `NOT_CONFIRMED`/`read_back_mismatch` — not doubt;
   * (c) after the window, the tracker works: one transition, one note,
     `CONFIRMED`;
-  * (d) the change lands late, by itself, before the repeat: no second
-    transition, only the note, `CONFIRMED`.
+  * (d) a person moves the ticket to the state our lost write meant: after
+    the window the intent ends settled and **not ours** — `CONFIRMED` with
+    the refusal as its outcome (O47 r31) — with no second transition and no
+    note.
+
+S6-D Q9 read (d) as "only the note"; O47 r31 ("a settled end that is not
+ours", `gov/wiring.py`) supersedes that: the note records *our* transition and
+is not written for a move that is not ours. The state alone is not proof that
+our write landed, so the answer stays short of "our write landed" even though
+the intent is settled.
 
 Every transition count is asserted, so "a repeat is never a second write" and
 "a returned call is not a transition" are measured on the shipped path with the
@@ -191,11 +199,14 @@ class Mismatch(unittest.TestCase):
 
     def test_second_send_a_landed_write_with_a_lagging_lookup_is_one_transition_one_note(self):
         # the transition landed and the note is on the ticket, but the key's
-        # search lags: the first answer is doubt. After the window the second
-        # send may not write a second transition or a second note.
+        # search lags. Since O35 r26/r28 the writer's lookup asks the ticket's
+        # own comments before it trusts the search, and the state on the row
+        # tells a landed move from a fresh one: the first answer is CONFIRMED.
+        # After the window the second send may not write a second transition or
+        # a second note.
         world = self.world(keep_state=None, extra={"lag_search": True})
         first = world.turn()
-        self.assertEqual(first.state, transition_wrapper.IN_DOUBT, first.why)
+        self.assertEqual(first.state, transition_wrapper.CONFIRMED, first.why)
         self.assertEqual(len(world.transitions()), 1)
         self.assertEqual(len(world.notes()), 1)
         world.now += 31
@@ -225,7 +236,8 @@ class Mismatch(unittest.TestCase):
             return
         except Exception as exc:                                    # noqa: BLE001
             self.fail("a raw exception left the wrapper: %r" % (exc,))
-        self.assertEqual(again.state, transition_wrapper.IN_DOUBT, again.why)
+        self.assertEqual(again.state, transition_wrapper.NOT_CONFIRMED, again.why)
+        self.assertIn("nothing was sent", again.why)
         self.assertEqual(len(world.transitions()), 1, "nothing was sent")
 
     def test_second_send_c_the_second_send_mismatches_is_not_confirmed_and_no_third(self):
@@ -244,7 +256,16 @@ class Mismatch(unittest.TestCase):
         self.assertEqual(third.state, transition_wrapper.IN_DOUBT, third.why)
         self.assertEqual(len(world.transitions()), 2)
 
-    def test_d_a_change_that_lands_late_by_itself_is_the_note_alone(self):
+    def test_d_a_persons_move_is_settled_not_ours_and_no_note(self):
+        """A person's own move to DONE is not our transition (O47 r31).
+
+        The ticket reads the state we meant, but neither the lookup nor the
+        listing shows our key. After the settle window the intent ends settled
+        and NOT ours: `CONFIRMED` with the refusal as its outcome and "nothing
+        of ours was written" in the writer's own words. The state alone is not
+        proof that our write landed, so no note — the record of *our*
+        transition — is written, and no second transition is made.
+        """
         world = self.world()
         world.turn()
         self.assertEqual(len(world.transitions()), 1)
@@ -257,9 +278,12 @@ class Mismatch(unittest.TestCase):
         world.now += 31
         again = world.turn()
         self.assertEqual(again.state, transition_wrapper.CONFIRMED, again.why)
+        self.assertFalse(again.sent, again.why)
+        self.assertIn("nothing of ours was written", again.why)
         self.assertEqual(len(world.transitions()), 1,
                          "no second transition when the change already stands")
-        self.assertEqual(len(world.notes()), 1, "only the note is written")
+        self.assertEqual(len(world.notes()), 0,
+                         "a move that is not ours writes no note")
 
 
 if __name__ == "__main__":

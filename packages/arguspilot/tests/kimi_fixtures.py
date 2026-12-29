@@ -37,8 +37,18 @@ for _path in (_CORE, _HERE, _PKG, str(_PKG / "bar")):
 
 import fake_host  # noqa: E402
 import jira_adapter  # noqa: E402
+import selftest_gate  # noqa: E402
 import session_host  # noqa: E402
 from test_bar_evidence import Recording, reply  # noqa: E402,F401  (reused)
+
+#: The fixture states its own mode to the adapters **in whichever process imports
+#: it**. A governor started from an installed config resolves `kimi_fixtures:...`
+#: in a child process of its own, where an ARGUS_SELFTEST minted by the test's
+#: process means nothing (a token is per process); importing this module is the
+#: moment the child's own token can be put where the adapter's guard reads it.
+#: This is C0's own honest residual, and it stays the fixture's: no product
+#: module sets it for another.
+os.environ[selftest_gate.ENV] = jira_adapter.selftest_token()
 
 #: The invented project: its own status words, none of them this build's `DONE`.
 PROJECT = {

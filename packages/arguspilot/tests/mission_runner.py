@@ -1149,21 +1149,18 @@ def state_renderers(world, ctx):
 def _bar_world(world, dialect):
     """One platform, one PR at the red head, and the host adapter over it.
 
-    The Bitbucket dialect is given a base ref without a slash: the recorded
-    platform parses `/src/<ref>/<path>` by the first slash, so a ref that
-    carries one is a limitation of the double, and the mission keeps to what
-    the double can state.
+    Both dialects use the sprint branch (`integration/...`): the bar judges
+    `main` and sprint branches only (r36, a named limit), and since O50 (r47) a
+    ref is resolved to its commit before a blob is read, so the double no longer
+    needs a name without a slash. The Bitbucket arm adds the repository's own
+    rule at that ref: it states the approval count as `require_approvals_to_merge`,
+    a name the GitHub seed does not need (its count rides on `pr_only`).
     """
     import platform_double
     state = platform_double.platform()
-    base_ref = (platform_double.BASE_BRANCH if dialect == "github"
-                else "release-1")
+    base_ref = platform_double.BASE_BRANCH
     if dialect != "github":
         state.branches[base_ref] = platform_double.BASE_SHA
-        # the repository's own rule at that ref: Bitbucket states the approval
-        # count as `require_approvals_to_merge`, a name the GitHub seed does not
-        # need (its count rides on `pr_only`); a rightly configured repository
-        # has it, and the double answers what the platform answers
         state.present[base_ref] = set(
             state.present[platform_double.BASE_BRANCH]) | {
                 "required_approvals"}
