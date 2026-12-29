@@ -190,20 +190,27 @@ DEFAULT_IGNORABLE = (
     (0xFFA0, 0xFFA0), (0xFFF0, 0xFFF8), (0x1BCA0, 0x1BCA3),
     (0x1D173, 0x1D17A), (0xE0000, 0xE0FFF),
 )
+#: A code point that draws nothing although its category is a symbol: U+2800
+#: BRAILLE PATTERN BLANK is the braille cell with no dot raised (category So).
+#: It is on no Z* or C* list and is not default-ignorable, so the categories
+#: alone would call it visible -- and a reader sees a blank (r48).
+BLANK_SYMBOLS = (0x2800,)
 
 
 def visible(text):
-    """Does the text hold one character a reader can see? (r45)
+    """Does the text hold one character a reader can see? (r45, r48)
 
     A field with no visible character is empty: only spaces and separators
     (Unicode category Z*), only control, format, surrogate, private or unassigned
-    code points (C*), or only default-ignorable ones (U+200B, U+FEFF, the Hangul
-    fillers). `str.strip()` sees none of the latter, so a zero-width space is not
-    empty to it and is empty here. One function, the same rule in the two count
-    scripts.
+    code points (C*), only default-ignorable ones (U+200B, U+FEFF, the Hangul
+    fillers), or only a symbol that draws nothing (U+2800, the braille blank).
+    `str.strip()` sees none of the latter, so a zero-width space is not empty to
+    it and is empty here. One function, the same rule in the two count scripts.
     """
     for char in str(text or ""):
         point = ord(char)
+        if point in BLANK_SYMBOLS:
+            continue
         if any(low <= point <= high for low, high in DEFAULT_IGNORABLE):
             continue
         if unicodedata.category(char)[0] in ("Z", "C"):
@@ -337,7 +344,8 @@ def generated_files():
     # one file for the row rule (r43, r45): a field with no visible character
     # (spaces, a no-break space, a zero-width space, a Hangul filler), an object
     # with a duplicate key, one id whose results differ only in case, a valid row
-    # carrying U+2028 inside a string, and a row stating `NaN`
+    # carrying U+2028 inside a string, a row stating `NaN`, a row of the braille
+    # blank U+2800, and a line with no visible character at all (a blank line)
     rule_classes = list(GENERATED_CLASSES[0])
     rule = [json.dumps({"id": "blank1", "class": rule_classes[0],
                         "result": "  "}, sort_keys=True),
@@ -358,7 +366,11 @@ def generated_files():
                         "result": "pass", "note": "a\u2028b"},
                        sort_keys=True, ensure_ascii=False),
             '{"id": "nan1", "class": "%s", "result": "pass", "score": NaN}'
-            % rule_classes[0]]
+            % rule_classes[0],
+            json.dumps({"id": "\u2800", "class": rule_classes[0],
+                        "result": "\u2800"}, sort_keys=True,
+                       ensure_ascii=False),
+            "\u200b"]
     listed.append((rule, rule_classes))
     return listed
 
@@ -394,7 +406,8 @@ def read_corpus(corpus):
         raise Refused("count_corpus_unfit",
                       "%s cannot be read as UTF-8: %s"
                       % (ROWS_NAME, type(exc).__name__)) from None
-    classes = [line.strip() for line in lines_of(classes_text) if line.strip()]
+    classes = [line.strip() for line in lines_of(classes_text)
+               if visible(line)]
     if not isinstance(expected, dict) or expected.get("schema") != EXPECTED_SCHEMA:
         raise Refused("count_corpus_unfit",
                       "the corpus is not a %s document" % EXPECTED_SCHEMA)
@@ -480,7 +493,7 @@ def strip_marks(lines):
     """
     out = []
     for line in lines:
-        if not line.strip():
+        if not visible(line):
             out.append(line)
             continue
         try:
@@ -506,7 +519,7 @@ def derive(lines):
     the positional rule: a corpus with blanks at every even index would otherwise
     derive an empty corpus, and the derived check would prove nothing (r28).
     """
-    rows = [line for line in lines if line.strip()]
+    rows = [line for line in lines if visible(line)]
     return [line for index, line in enumerate(rows) if index % 2 == 0]
 
 
@@ -521,7 +534,7 @@ def _unclassifiable_kinds(lines, classes):
     undeclared = 0
     ids = set()
     for line in lines:
-        if not line.strip():
+        if not visible(line):
             continue
         try:
             row = json.loads(line, object_pairs_hook=_no_duplicate_keys,
@@ -565,7 +578,7 @@ def count_rows(lines, classes):
     """
     ids, unclassifiable, duplicates, rows = {}, 0, 0, 0
     for line in lines:
-        if not line.strip():
+        if not visible(line):
             continue
         rows += 1
         try:
@@ -808,19 +821,22 @@ def _row_contents(lines):
     """
     out = []
     for line in lines:
-        if not line.strip():
+        if not visible(line):
             continue
         try:
             row = json.loads(line, object_pairs_hook=_no_duplicate_keys,
                              parse_constant=_reject_constant)
         except (ValueError, RecursionError):
-            out.append("raw:" + line.strip())
+            # a malformed line is compared with every run of white space
+            # removed (r48): a copy with one space more inside the line is the
+            # corpus's line, and the corpus-content guard sees it
+            out.append("raw:" + "".join(str(line).split()))
             continue
         if isinstance(row, dict):
             row = {key: value for key, value in row.items() if key != "mark"}
             out.append("row:" + json.dumps(row, sort_keys=True))
         else:
-            out.append("raw:" + line.strip())
+            out.append("raw:" + "".join(str(line).split()))
     return sorted(out)
 
 
@@ -864,7 +880,7 @@ def check_record(record, corpus, expected):
     except UnicodeDecodeError as exc:
         raise Refused("count_record_invalid",
                       "the record's rows are not UTF-8: %s" % exc) from None
-    if not any(line.strip() for line in lines):
+    if not any(visible(line) for line in lines):
         # 1c: a file with no non-blank line is CTL-2's empty input — the same
         # refusal as a zero-byte file, with its counts — never a count of zero
         raise gate_base.InputRefused(
