@@ -265,6 +265,9 @@ class Reading(NamedTuple):
     found: object
     compared: bool
     why: str
+    #: the ticket's own state settled the reading: absent while it stands on the
+    #: state before, or landed while it already reads the state meant (r26)
+    by_state: bool = False
 
 
 def _iso(stamp):
@@ -334,19 +337,49 @@ def _answer_of(answered):
     return text.strip() or None
 
 
-def _lookup(adapter, intent, key=None):
-    """The key's object: the intent's own ticket first, the search after (r24 11).
+#: The kinds whose object is a comment on a ticket: their intent's `target` is
+#: that ticket's key (r25 1). `ticket_key` is the *subject* the record names and
+#: may be another ticket (a page about PROJ-7 is written on the page ticket), so
+#: it is never the ticket to read the object from. The code-host kinds and
+#: `custody_export` keep the frozen `lookup_by_key`: their target is a number, a
+#: branch or a store, not a ticket.
+TICKET_TARGET_KINDS = ("comment", "plan_publish", "field_write", "status_write",
+                       "page", "prompt", "anchor_post")
 
-    The ledger knows the ticket every intent was written on, and the enhanced
-    search is documented as not read-after-write; an adapter that offers
-    `lookup_on(ticket, key)` is asked about that ticket's comments **whole**
-    before the search, so a comment written a moment ago is not missed and
-    written twice. An adapter without it answers the frozen `lookup_by_key`.
+
+def _word(adapter, state):
+    """The platform's word for a harness state, through the adapter's own map.
+
+    r25 (2): `read_ticket` answers the platform's word ("Done"); a comparison
+    with a harness state ("DONE") asks the adapter's one translator, which the
+    gate forwards. An adapter without it (a scene, a double) answers the state as
+    it came.
+    """
+    reader = getattr(adapter, "platform_word", None)
+    if callable(reader):
+        try:
+            return str(reader(state))
+        except Exception:                  # noqa: BLE001 - the word as it came
+            return str(state)
+    return str(state)
+
+
+def _lookup(adapter, intent, key=None):
+    """The key's object: the ticket it was **written on** first, the search after.
+
+    r25 (1): the ticket is the intent's `target` -- the object's own ticket -- and
+    only for a kind whose object is a comment on a ticket (`TICKET_TARGET_KINDS`)
+    and whose object stands on the tracker (`adapter_of`). `ticket_key` is the
+    subject and may be another ticket or none; asking it answered "missing" for a
+    page written on the page ticket, and the page was written again. An adapter
+    without `lookup_on`, or any other kind, keeps the frozen `lookup_by_key`.
     """
     wanted = key or getattr(intent, "key", None)
-    ticket = getattr(intent, "ticket_key", None)
     reader = getattr(adapter, "lookup_on", None)
-    if ticket and callable(reader):
+    ticket = str(getattr(intent, "target", "") or "").strip()
+    if (ticket and callable(reader)
+            and getattr(intent, "kind", None) in TICKET_TARGET_KINDS
+            and adapter_of(intent) == "tracker"):
         return reader(ticket, wanted)
     return adapter.lookup_by_key(wanted)
 
@@ -1019,13 +1052,30 @@ class RemoteWriter:
                     return Reading("doubt", None, False,
                                    "the listing shows it, the lookup does not "
                                    "yet")
-                if state is not None and reads == state:
+                if state is not None and reads == _word(adapter, state):
+                    mover = getattr(adapter, "moved_by_us", None)
+                    ours = False
+                    if callable(mover):
+                        try:
+                            ours = bool(mover(intent.target, state))
+                        except Exception:      # noqa: BLE001 - who moved it is unknown
+                            ours = False
+                    if ours:
+                        # r26: the ticket reads the state this write meant, and
+                        # the platform's own history says this harness moved it
+                        # there -- the transition landed; only its note is not
+                        # visible yet (the search lags, the state does not).
+                        return Reading("landed", None, False,
+                                       f"the ticket reads {state!r} and this "
+                                       f"harness moved it there: the write "
+                                       f"landed", True)
                     return Reading("doubt", None, False,
                                    f"the ticket already reads {state!r} while "
                                    f"neither the lookup nor the listing shows "
                                    f"the key yet: the write landed, and nothing "
                                    f"is sent again")
-                if state is not None and reads != intent.expected_version:
+                if state is not None and reads != _word(
+                        adapter, intent.expected_version):
                     # neither the state it stood on nor the one it meant: the
                     # transition may have landed and been moved on, and a resend
                     # would be a second one (review2 W4)
@@ -1034,9 +1084,19 @@ class RemoteWriter:
                                    f"state before ({intent.expected_version!r}) "
                                    f"nor the intended one ({state!r}): in doubt, "
                                    f"never absent, nothing is sent again")
-                return Reading("absent", None, False, "not found")
+                if state is not None:
+                    # r26: the ticket reads exactly the state it stood on. A
+                    # state is not lagged the way a search is, so the write did
+                    # not land -- an absence the state itself settles, and the
+                    # settle window (which covers a lagging search) is not owed.
+                    return Reading("absent", None, False,
+                                   f"not found, and the ticket still reads "
+                                   f"{reads!r}, the state it stood on", True)
+                return Reading("absent", None, False, "not found", 
+                               bool(uses_listing and listing is not None))
             return Reading("doubt", None, False,
-                           f"the lookup answered {exc.code}")
+                           f"the lookup answered {exc.code}: "
+                           f"{(exc.detail or '')[:200]}")
         except Exception as exc:
             return Reading("doubt", None, False,
                            f"the lookup failed ({type(exc).__name__})")
@@ -1090,7 +1150,7 @@ class RemoteWriter:
             ) from None
         return marker.get("state") not in (None, "none")
 
-    def settle(self, adapter, intent, lease, state=None):
+    def settle(self, adapter, intent, lease, state=None, sweep=False):
         """One intent, one lookup: LANDED/CONFIRMED, NOT_FOUND, or doubt.
 
         Two questions, not one (r8 a3): the **target** is demanded unless this
@@ -1141,10 +1201,19 @@ class RemoteWriter:
         if reading.verdict == "doubt":
             return self._doubt(stored, f"{reading.why}: in doubt, never "
                                        f"confirmed", current)
+        if reading.verdict == "landed":
+            # r26: the state is the proof (the platform's history names this
+            # harness as the mover); there is no object, so the row claims none.
+            return self._land(stored, None, current, reading.why)
         if reading.verdict == "absent":
             _kinds, uses_listing = _expected(stored.kind, adapter)
+            # r26: an absence the ticket's own state or its own listing settled
+            # is final in a **sweep** -- those reads do not lag the way the
+            # search does. Inside an act (the send that just returned) the
+            # settle window still holds, so one close never writes twice.
             return self._not_found(adapter, stored, lease, current,
-                                   uses_listing)
+                                   uses_listing,
+                                   by_state=bool(reading.by_state and sweep))
         self._ensure_note(adapter, stored)
         if not attempted and not reading.compared:
             return self._doubt(
@@ -1443,7 +1512,7 @@ class RemoteWriter:
                                     "nothing is sent again"))
 
     def _not_found(self, adapter, stored, lease, current,
-                   uses_listing=False):
+                   uses_listing=False, by_state=False):
         if self._lease_process_lives(stored):
             return self._doubt(stored, "a process of the attempt's lease lives: "
                                        "in doubt", current)
@@ -1452,12 +1521,13 @@ class RemoteWriter:
             return self._doubt(stored, "the attempt never returned, so the mark "
                                        "is set now: in doubt",
                                self.result(stored.intent_id))
-        age = self._clock() - _epoch(current.written_at)
-        if age < self.settle_seconds:
-            return self._doubt(stored, f"not found, but the call returned "
-                                       f"{age:.0f}s ago, under "
-                                       f"{self.settle_seconds:g}s: in doubt",
-                               current)
+        if not by_state:
+            age = self._clock() - _epoch(current.written_at)
+            if age < self.settle_seconds:
+                return self._doubt(stored, f"not found, but the call returned "
+                                           f"{age:.0f}s ago, under "
+                                           f"{self.settle_seconds:g}s: in doubt",
+                                   current)
         self._sleep(SETTLE_GAP_SECONDS)
         try:
             _lookup(adapter, stored)
@@ -1752,7 +1822,8 @@ class RemoteWriter:
                 with self.holding() as lease:
                     self._held_owner = lease.owner_id
                     try:
-                        outcomes.append(self.settle(adapter, intent, lease))
+                        outcomes.append(self.settle(adapter, intent, lease,
+                                                    sweep=True))
                     finally:
                         self._held_owner = None
             except RemoteWriteRefused as exc:

@@ -508,9 +508,16 @@ class JiraHttpTransport:
                 INTERFACE, call, ifc.ADAPTER_REFUSED,
                 "410: %s is an endpoint the platform has removed" % path)
         if 400 <= status < 500:
+            said = ""
+            if isinstance(payload, dict):
+                messages = payload.get("errorMessages")
+                if isinstance(messages, list):
+                    said = " ".join(str(one) for one in messages if one)
+            said = _masked(said)[:300]
             return ifc.InterfaceRefused(
                 INTERFACE, call, ifc.REQUEST_INVALID,
-                "%d: the request was refused%s" % (status, named))
+                "%d: the request was refused%s%s"
+                % (status, named, (": " + said) if said else ""))
         return ifc.InterfaceRefused(
             INTERFACE, call, ifc.ADAPTER_UNKNOWN,
             "%d: the platform answered an error%s" % (status, named))
@@ -540,13 +547,21 @@ class JiraHttpTransport:
                    ))
         fields = payload.get("fields") if isinstance(payload, dict) else None
         answered = str((payload or {}).get("key") or "") if isinstance(payload, dict) else ""
-        if not answered or answered.lower() != str(key).lower():
-            # r23 (14): the key is the platform's own answer or there is no
-            # binding -- an invented one would read another issue as this one
+        if not answered:
             raise ifc.InterfaceRefused(
                 INTERFACE, "view", ifc.ADAPTER_UNKNOWN,
-                "the issue read answered %r for %r: no binding is invented"
-                % (answered, key))
+                "the issue read answered no key for %r: no binding is invented"
+                % (key,))
+        if answered.lower() != str(key).lower():
+            # r25 (6b): the OpenAPI's own words for GET /issue/{idOrKey}: "if
+            # the identifier doesn't match an issue, a case-insensitive search
+            # and check for moved issues is performed ... The issue key returned
+            # in the response is the key of the issue found". A moved issue is
+            # that, named with both keys; nothing is written under the old one.
+            raise ifc.InterfaceRefused(
+                INTERFACE, "view", ifc.REQUEST_NOT_BOUND,
+                "issue %s is now %s: the ticket moved, and nothing is written "
+                "under the old key" % (key, answered))
         return {"key": answered,
                 "fields": fields if isinstance(fields, dict) else {},
                 "rev": str((fields or {}).get("updated") or "")}
@@ -717,9 +732,13 @@ class JiraHttpTransport:
         """Edit issue (`PUT /issue/{key}`); 409 is the concurrent edit.
 
         r23 (7): the body's shape is the field's own schema (editmeta) — ADF for
-        a rich field, the caller's string for a text field.
+        a rich field, the caller's string for a text field. r26 (a): editmeta is
+        keyed by the field's **id** (`customfield_10001`) while the config names a
+        display name, so the name is resolved to its id (`GET /field`) for that
+        read; the write itself names the field as the caller did — the endpoint
+        takes `"<id or name>"`.
         """
-        schema = self._field_schema(key, field)
+        schema = self._field_schema(key, self._field_id(field, "set_field"))
         sent = adf(str(value or "")) if self._takes_adf(schema) else value
         self._request("PUT", "/issue/%s" % urllib.parse.quote(str(key), safe=""),
                       call="set_field", body={"fields": {str(field): sent}},
@@ -730,25 +749,84 @@ class JiraHttpTransport:
         """Get issue's one field, as the adapter states it (text or empty).
 
         r23 (7): a rich field comes back in ADF; it is read as text here (the
-        adapter's own flattener), never as "".
+        adapter's own flattener), never as "". r26 (a): the issue's `fields` map
+        is keyed by the field's **id** for a custom field, so the value is read
+        under the id first and under the caller's own word after.
         """
+        field_id = self._field_id(field, "read_field")
         payload, _reply = self._request(
             "GET", "/issue/%s" % urllib.parse.quote(str(key), safe=""),
             call="read_field",
-            query=(("fields", str(field)),))
+            query=(("fields", field_id),))
         fields = payload.get("fields") if isinstance(payload, dict) else None
-        value = (fields or {}).get(str(field)) if isinstance(fields, dict) else None
+        value = None
+        if isinstance(fields, dict):
+            value = fields.get(field_id)
+            if value is None and field_id != str(field):
+                value = fields.get(str(field))
         return _field_text(value)
 
+    def _field_id(self, field, call):
+        """The field's id: an id stands, a display name resolves once (`/field`).
+
+        r26 (a): `GET /field` answers every descriptor with its `id` and `name`;
+        editmeta and the issue are keyed by the id, the config by the name. Two
+        fields with one name cannot be told apart, so that is a refusal naming
+        both ids -- never a guess. The answer is remembered per transport.
+        """
+        name = str(field or "")
+        cache = getattr(self, "_field_ids", None)
+        if cache is None:
+            cache = self._field_ids = {}
+        if name in cache:
+            return cache[name]
+        payload, _reply = self._request("GET", "/field", call=call)
+        rows = payload if isinstance(payload, list) else None
+        if rows is None:
+            raise ifc.InterfaceRefused(
+                INTERFACE, call, ifc.ADAPTER_UNKNOWN,
+                "the field list is not a listing, so %r cannot be resolved to its "
+                "id and nothing is written by name" % (name,))
+        ids = sorted({str(one.get("id")) for one in rows
+                      if isinstance(one, dict) and one.get("id")
+                      and (str(one.get("id")) == name
+                           or str(one.get("name") or "") == name)})
+        if len(ids) > 1:
+            raise ifc.InterfaceRefused(
+                INTERFACE, call, ifc.ADAPTER_REFUSED,
+                "%r names %s: two fields with one display name cannot be told "
+                "apart, and neither is written" % (name, ", ".join(ids)))
+        if not ids:
+            raise ifc.InterfaceRefused(
+                INTERFACE, call, ifc.ADAPTER_REFUSED,
+                "no field of this site is called or identified by %r" % (name,))
+        cache[name] = ids[0]
+        return ids[0]
+
     def _field_schema(self, key, field):
-        """The field's own schema from editmeta (`GET /issue/{key}/editmeta`)."""
+        """The field's own schema from editmeta (`GET /issue/{key}/editmeta`).
+
+        r26 (a): `FieldMetadata` carries `key` (the field's id) and `name`; the
+        map's own key is the id on a real site, and this reads by the entry's
+        `key` too, never by the display name alone.
+        """
         payload, _reply = self._request(
             "GET", "/issue/%s/editmeta" % urllib.parse.quote(str(key), safe=""),
             call="set_field")
         fields = payload.get("fields") if isinstance(payload, dict) else None
-        one = (fields or {}).get(str(field)) if isinstance(fields, dict) else None
-        schema = (one or {}).get("schema") if isinstance(one, dict) else None
-        return schema if isinstance(schema, dict) else {}
+        one = None
+        if isinstance(fields, dict):
+            one = fields.get(str(field))
+            if not isinstance(one, dict):
+                for entry in fields.values():
+                    if isinstance(entry, dict) \
+                            and str(entry.get("key") or "") == str(field):
+                        one = entry
+                        break
+        if not isinstance(one, dict):
+            return None
+        schema = one.get("schema")
+        return schema if isinstance(schema, dict) else None
 
     def _takes_adf(self, schema):
         """Does this field take ADF in v3? (description, environment, textarea.)
@@ -756,13 +834,11 @@ class JiraHttpTransport:
         The v3 Edit issue endpoint states the body in ADF; the OpenAPI's
         `FieldMetadata.schema` is the platform's own answer for one field: the
         `description` and `environment` system fields and a custom textarea take
-        ADF, a textfield takes a string. A field whose schema is unreadable is
-        sent as the caller's text (a string), which the platform refuses by name
-        if it wanted ADF.
+        ADF, a textfield takes a string. A field **the platform does not describe**
+        (no editmeta entry) is a refusal -- its shape is not guessed (r24 5); a
+        field it describes with an empty schema is a plain string.
         """
-        if not isinstance(schema, dict) or not (schema.get("type")
-                                                or schema.get("system")
-                                                or schema.get("custom")):
+        if not isinstance(schema, dict):
             raise ifc.InterfaceRefused(
                 INTERFACE, "set_field", ifc.ADAPTER_UNKNOWN,
                 "the field's schema cannot be read from editmeta, so its body "
@@ -1015,13 +1091,20 @@ class JiraHttpTransport:
             answers.append(self._rule_is_owner_only(rule, owner))
         for nested in group.get("conditionGroups") or ():
             answers.append(self._group_is_owner_only(nested, owner, depth + 1))
+        if operation not in ("ALL", "ANY"):
+            return None
         if not answers:
             return False
-        if any(one is None for one in answers):
-            return None
         if operation == "ANY":
-            return all(one is True for one in answers)
-        return any(one is True for one in answers)
+            # r25 (4): one open rule is another way in, whatever else is unknown
+            if any(one is False for one in answers):
+                return False
+            return True if all(one is True for one in answers) else None
+        # ALL: one owner-only rule is enough; it is only unknown when no rule
+        # excludes the others and none is owner-only
+        if any(one is True for one in answers):
+            return True
+        return False if any(one is False for one in answers) else None
 
     def _rule_is_owner_only(self, rule, owner):
         """One `system:restrict-issue-transition` rule: owner alone, or open.
@@ -1048,42 +1131,59 @@ class JiraHttpTransport:
                           if str(one).strip())
         if others or len(accounts) != 1 or accounts[0] != owner:
             return False
-        harness = ""
         try:
             harness = str(self.myself().get("accountId") or "")
         except ifc.InterfaceRefused:
-            harness = ""
-        if harness and accounts[0] == harness:
+            return None       # r25 (4): who we are is not known: no owner-only
+        if not harness:
+            return None
+        if accounts[0] == harness:
             return False
         return True
+
+    #: `https://<site>/rest/api/3`'s sibling: the automation API's own base. The
+    #: token is only ever sent here, and a page cursor is only ever read as a
+    #: **query string** -- an answer's absolute URL is never contacted (r25 3).
+    AUTOMATION_BASE = ("https://api.atlassian.com/automation/public/jira/%s/"
+                       "rest/v1/rule/summary")
 
     def _automations(self):
         """`transition_automations_off` from the automation API, or unknown.
 
-        r24 (9): read through the one exchange (the token check and the status
-        order the rest of the transport uses), every page (`nextPage`), and the
-        rules of other projects left out by their own scope. An answer that
-        cannot be read that way is `unknown`, never `present`; an enabled rule of
-        this project is `absent`.
+        r25 (3): the documented answer is `data[]` of `RuleSummary` and
+        `links.next` carrying **query parameters only** (Rule management API,
+        `https://developer.atlassian.com/cloud/automation/rest/api-group-rule-management/`);
+        a rule's project is its `ruleScopeARIs` (`ari:cloud:jira:<cloud>:
+        project/<id>`), not a `scope.project`. The cursor is appended to our own
+        base, never a URL out of an answer; a page limit with more to come, an
+        unreadable answer or a rule whose scope cannot be read is `unknown`. An
+        enabled rule of this project is `absent`.
         """
         unknown = {"name": "transition_automations_off", "state": "unknown",
                    "value": ""}
         if not self.cloud_id:
             return unknown
-        url = ("https://api.atlassian.com/automation/public/jira/%s/rest/v1/"
-               "rule/summary" % urllib.parse.quote(self.cloud_id, safe=""))
-        rules, pages = [], 0
-        while url and pages < 50:
+        base = self.AUTOMATION_BASE % urllib.parse.quote(self.cloud_id, safe="")
+        url, cursor, pages, rules = base, "", 0, []
+        while True:
             try:
                 payload, _reply = self._request_url("GET", url, call="settings")
             except ifc.InterfaceRefused:
                 return unknown
-            found = payload.get("rules") if isinstance(payload, dict) else None
+            found = payload.get("data") if isinstance(payload, dict) else None
             if not isinstance(found, list):
                 return unknown
             rules.extend(one for one in found if isinstance(one, dict))
-            url = str(payload.get("nextPage") or "")
             pages += 1
+            cursor = self._next_cursor(payload)
+            if cursor is None:
+                return unknown
+            if not cursor:
+                break
+            if pages >= 50:
+                # more pages are promised and the bound is reached: not read
+                return unknown
+            url = base + "?" + cursor
         mine = self._automation_rules_of_project(rules)
         if mine is None:
             return unknown
@@ -1095,22 +1195,51 @@ class JiraHttpTransport:
         return {"name": "transition_automations_off", "state": "present",
                 "value": "no enabled rule"}
 
+    @staticmethod
+    def _next_cursor(payload):
+        """The query string of `links.next`, "" for none, None if unreadable.
+
+        Only the query is taken: an absolute URL an answer names is not
+        contacted with the token (r25 3).
+        """
+        links = payload.get("links") if isinstance(payload, dict) else None
+        if links is None:
+            return ""
+        if not isinstance(links, dict):
+            return None
+        nxt = links.get("next")
+        if nxt in (None, ""):
+            return ""
+        if not isinstance(nxt, str):
+            return None
+        query = urllib.parse.urlsplit(nxt).query if "://" in nxt \
+            else nxt.lstrip("?")
+        return query
+
     def _automation_rules_of_project(self, rules):
-        """The rules whose own scope is this project, or None when it is unknown."""
-        ours = str(self.project or "").casefold()
+        """The rules whose own `ruleScopeARIs` are this project (or global)."""
+        try:
+            project_id = self._project_id()
+        except ifc.InterfaceRefused:
+            return None
+        marker = "project/%s" % project_id
         out = []
         for one in rules:
-            scope = one.get("scope") if isinstance(one.get("scope"), dict) else {}
-            project = one.get("project") if isinstance(one.get("project"),
-                                                       dict) else {}
-            named = str(scope.get("project") or project.get("key")
-                        or project.get("id") or "").casefold()
-            if not named:
+            aris = one.get("ruleScopeARIs")
+            if aris is None:
                 out.append(one)           # a global rule applies here
                 continue
-            if named == ours:
+            if not isinstance(aris, list):
+                return None
+            scopes = [str(entry) for entry in aris]
+            if not scopes:
+                out.append(one)
+                continue
+            if any(entry.endswith(marker) or ("/" + marker + "/") in entry + "/"
+                   for entry in scopes):
                 out.append(one)
         return out
+
     def owner_account(self):
         """The owner's accountId as the config named it, or "" (r24 1).
 
@@ -1160,6 +1289,32 @@ def _state_map(states):
                 "which one it is" % (seen[word.casefold()], harness, word))
         seen[word.casefold()] = harness
     return out
+
+
+def _masked(text):
+    """Text with anything the scanner names replaced, bounded (r25 6c).
+
+    The platform's own error message is quoted in a refusal so an archived
+    project can be told from a screen error; anything in it that the outbound
+    scanner would name is masked first, and a scan that cannot be made leaves the
+    text out entirely.
+    """
+    said = str(text or "").strip()
+    if not said:
+        return ""
+    try:
+        import scan_engine
+        result = scan_engine.scan_text(said)
+    except Exception:                      # noqa: BLE001 - no text rather than a leak
+        return ""
+    spans = sorted(((one.line, one.column, one.length)
+                    for one in getattr(result, "findings", ()) or ()),
+                   reverse=True)
+    for line, column, length in spans:
+        if line != 1:
+            continue           # bounded text: findings past line 1 leave it out
+        said = said[:max(column - 1, 0)] + "[redacted]" + said[column - 1 + (length or 0):]
+    return said
 
 
 def _as_list(value):
@@ -1440,9 +1595,26 @@ class JiraTrackerAdapter:
             if setter is not None:
                 transport._owner_account = str(owner_account).strip()
         self._states = _state_map(states)
+        #: The ticket each key of ours was written on, from this process's own
+        #: writes (r26): a search is documented as not read-after-write, and the
+        #: ticket's own comment read is -- so a lookup asks the remembered
+        #: ticket's comments before it trusts the search. The answer is always a
+        #: platform read; the memory only says where to look.
+        self._seen = {}
+        #: For a comment this process wrote from a caller's **text** (not from a
+        #: ready note), the text itself: the writer hashed `text` + its key line,
+        #: and the found object must be hashed the same way (r26) -- the adapter's
+        #: own `comment: <ticket>` marker is not part of what was meant.
+        self._raw = {}
         self._bot = (getattr(transport, "scene", {}) or {}).get("bot", "agent")
         self._blocks = blocks_link(blocks_link_config)
         self._done = _statuses(done_statuses)
+        if "DONE" not in self._states and len(self._done) == 1 \
+                and str(self._done[0]) != "DONE":
+            # r25 (2): the project states its done status in its own word
+            # ("Done"); that is the state the harness's DONE names, so the map
+            # is complete even where the project block gives no `tracker.states`.
+            self._states["DONE"] = self._done[0]
         if isinstance(plan_max_chars, bool) or not isinstance(plan_max_chars, int) \
                 or plan_max_chars < 1:
             raise ifc.InterfaceRefused(INTERFACE, "start", ifc.ARGUMENT_MISSING,
@@ -1456,13 +1628,20 @@ class JiraTrackerAdapter:
                 "field_unsupported: this transport cannot read or write a field, and "
                 "the adapter says so before any write rather than on the first one")
 
-    def _platform_word(self, state):
-        """The platform's word for a harness state (r24 10).
+    def platform_word(self, state):
+        """The platform's word for a harness state -- the one comparison door.
 
         `tracker.states` maps a harness state to the project's own word ("DONE"
-        -> "Done"); a state without an entry stands for itself.
+        -> "Done"); a state without an entry stands for itself. Every place that
+        compares a **read-back** (the platform's word) with a harness state asks
+        this (r25 2): the gate forwards it, so a caller holding the gated adapter
+        can use it too.
         """
         return self._states.get(str(state), str(state))
+
+    def _platform_word(self, state):
+        """The internal spelling of `platform_word` (kept for this module)."""
+        return self.platform_word(state)
 
     def lookup_on(self, ticket, intent_key):
         """One ticket's own comments, for this key (not the frozen interface, r24 11).
@@ -1608,6 +1787,10 @@ class JiraTrackerAdapter:
                 INTERFACE, "read_comments", ifc.ADAPTER_UNKNOWN,
                 "a comment on %s holds a node that cannot be read (%s)"
                 % (key, exc.node_type)) from None
+        # r25 (6a): a `visibility` the credential could read is not the stall -- an
+        # ask the credential cannot read at all is; the comment is kept as it
+        # came (the frozen `Comment` has no field for a restriction), and the
+        # ask text names the trap. The owner check stands on the author.
         return ifc.Comment(comment_id=_comment_id(row.get("id")),
                            author_id=_text(author_id),
                            at=_text(row.get("created") or row.get("updated")),
@@ -1695,8 +1878,16 @@ class JiraTrackerAdapter:
             answered = ""
         return answered or str(self._bot or "")
 
+    def moved_by_us(self, key, state):
+        """Did this harness's own account move `key` into `state`? (r26)
+
+        The platform's change history, read at once (no search index), answered
+        by the account this credential writes as. A refusal is not an answer: the
+        caller treats it as "not known", never as ours.
+        """
+        return self._we_moved_it(key, state)
+
     def _we_moved_it(self, key, state):
-        """Did our own account move this ticket to `state`, before a person moved it on?"""
         mover = self._mover()
         if not mover:
             return False
@@ -1728,7 +1919,26 @@ class JiraTrackerAdapter:
         return out
 
     def _row_for_key(self, intent_key, call="lookup_by_key"):
-        """The one row the search answers for this whole key, or a typed refusal."""
+        """The one row the search answers for this whole key, or a typed refusal.
+
+        r26: the search is documented as not read-after-write, while a ticket's
+        own comment read is. For a key this process wrote, the ticket it was
+        written on is remembered, and that ticket's comments are read first --
+        still a platform read, only a better place to look. A remembered ticket
+        whose comments no longer carry the key falls through to the search (the
+        object may have been deleted), and the search stays the only path for a
+        key this process did not write.
+        """
+        remembered = self._seen.get(intent_key)
+        if remembered:
+            rows = self._listing_of(remembered, call)
+            carriers = [dict(row, ticketKey=remembered) for row in rows
+                        if intent_key_in(_body_of(row)) == intent_key]
+            try:
+                return self._one_carrier(carriers, intent_key, call)
+            except ifc.InterfaceRefused as exc:
+                if exc.code != ifc.KEY_LOOKUP_MISSING:
+                    raise
         try:
             rows = _listing(self._transport.search(_jql_for(intent_key)))
         except Exception as exc:
@@ -1737,7 +1947,11 @@ class JiraTrackerAdapter:
             raise ifc.InterfaceRefused(INTERFACE, call, ifc.ADAPTER_UNKNOWN,
                                        "the search answer is not a listing, so %s "
                                        "is not known to be absent" % intent_key)
-        return self._one_carrier(rows, intent_key, call)
+        row = self._one_carrier(rows, intent_key, call)
+        on = _text(row.get("ticketKey")) or _text(row.get("ticket"))
+        if on:
+            self._seen[intent_key] = on
+        return row
 
     def _one_carrier(self, rows, intent_key, call):
         """The one row carrying this whole key, or a typed refusal."""
@@ -1782,6 +1996,13 @@ class JiraTrackerAdapter:
             current = self.read_field(key, field)
             return ifc.Found(key=intent_key, remote_id=remote_id, kind=kind,
                              body_hash=_digest(current.value or ""))
+        if kind == "comment" and intent_key in self._raw:
+            # r26: the key was written from a caller's text by this process, and
+            # the writer hashed that text with its key line -- the object's own
+            # `comment: <ticket>` marker is the adapter's, not the caller's.
+            return ifc.Found(key=intent_key, remote_id=remote_id, kind=kind,
+                             body_hash=_digest(_body_with_key(
+                                 self._raw[intent_key], intent_key)))
         return ifc.Found(key=intent_key, remote_id=remote_id, kind=kind,
                          body_hash=_digest(body))
 
@@ -1815,6 +2036,9 @@ class JiraTrackerAdapter:
             raise ifc.InterfaceRefused(INTERFACE, "comment",
                                        ifc.ARGUMENT_MISSING, "no comment body")
         note = body if kind_of_body(body) else comment_note(key, body)
+        if kind_of_body(body) is None:
+            # the caller's text, not a ready note: what the writer hashed
+            self._raw[intent_key] = body
         try:
             row = self._row_for_key(intent_key, "comment")
         except ifc.InterfaceRefused as exc:
@@ -2045,6 +2269,7 @@ class JiraTrackerAdapter:
             answer = self._transport.comment(key, body)
         except Exception as exc:
             raise _refused(kind, ifc.ADAPTER_REFUSED, exc, key) from None
+        self._seen[intent_key] = key
         return ifc.Delivery("read_back", key=intent_key,
                             remote_id=_comment_id((answer or {}).get("id")
                                                   if isinstance(answer, dict) else None),

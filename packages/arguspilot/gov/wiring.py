@@ -824,6 +824,23 @@ def settle_writes(governor, at=None):
                         "reason": str(getattr(one, "why", "") or "")[:200]})
     body = {"state": "swept", "open": len(pending), "tried": len(keys),
             "settled": settled}
+    # r25 (6b): a ticket the platform answers under another key has moved. It is
+    # paged once -- the condition's own subject is the pair of keys, so a second
+    # tick says nothing more -- and nothing is written under the old key (the
+    # send itself refuses, the GET having answered the new one).
+    import re as _re
+    for one in settled:
+        moved = _re.search(r"issue (\S+) is now (\S+?)[:,]", one.get("reason") or "")
+        if moved is None:
+            continue
+        import dispatch as _dispatch
+        _dispatch.page_condition(
+            governor, None, "ticket_moved",
+            [("from", moved.group(1)), ("to", moved.group(2))],
+            "The ticket %s is now %s: it moved, and nothing is written under "
+            "the old key. The intents written on it stay in doubt until the "
+            "ledger names the new key." % (moved.group(1), moved.group(2)),
+            at)
     if unanswered:
         # an intent whose kind writes elsewhere and no such adapter is
         # configured: named, never quietly left open

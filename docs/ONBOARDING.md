@@ -283,6 +283,7 @@ and you may edit, with these keys (the installer's `--credentials` and
   "tracker_site": "https://acme.atlassian.net",
   "tracker_account": "gov-bot@acme.example",
   "tracker_credential_profile": "acme-jira",
+  "tracker_owner_account": "5b10ac8d82e05b22cc7d4ef5",
   "tracker_cloud_id": "acme-cloud-id",
   "code_transport": "acme_hosts:code_from_profile"
 }
@@ -412,13 +413,16 @@ moment it is used, from the machine's own vault.
 
 * `--tracker <tracker-file>`: the tracker's own names — `tracker_site`,
   `tracker_account`, `tracker_credential_profile` (a profile from
-  `--credentials`), and optionally `tracker_cloud_id`:
+  `--credentials`), `tracker_owner_account` (the owner's **accountId**, the only
+  one a Done transition's condition is read against), and optionally
+  `tracker_cloud_id`:
 
 ```json
 {
   "tracker_site": "https://acme.atlassian.net",
   "tracker_account": "gov-bot@acme.example",
-  "tracker_credential_profile": "acme-jira"
+  "tracker_credential_profile": "acme-jira",
+  "tracker_owner_account": "5b10ac8d82e05b22cc7d4ef5"
 }
 ```
 
