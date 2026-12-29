@@ -217,6 +217,18 @@ class Model(unittest.TestCase):
                 if person is not None and person != world.status():
                     bad.append((order, "a person's state overwritten",
                                 (person, world.status())))
+                if world.ours() and person is None and "note" not in order:
+                    # r32 (5): our move landed and nobody else moved the ticket
+                    # -- it is CONFIRMED, with the one note the move owes
+                    confirmed = [state for state, result in states
+                                 if state == "CONFIRMED" and result is not None
+                                 and result.outcome in ("LANDED", "REFUSED")]
+                    if not confirmed:
+                        bad.append((order, "our landed move was not confirmed",
+                                    states))
+                    if len(world.comments_under_key()) != 1:
+                        bad.append((order, "our landed move has no single note",
+                                    len(world.comments_under_key())))
                 for one in last or ():
                     if one.intent.state == "OUTCOME_UNKNOWN"                             and not str(one.why or "").strip():
                         bad.append((order, "a doubt past the window with no "

@@ -623,11 +623,19 @@ class JiraHttpTransport:
                 INTERFACE, "view", ifc.ADAPTER_UNKNOWN,
                 "the issue read answered no key for %r: no binding is invented"
                 % (key,))
-        # r31: the OpenAPI's own words for GET /issue/{idOrKey}: "if the
-        # identifier doesn't match an issue, a case-insensitive search and check
-        # for moved issues is performed ... The issue key returned in the
-        # response is the key of the issue found" -- so a moved key ANSWERS the
-        # issue under its new key, and the reader sees which one it got.
+        if answered.lower() != str(key).lower():
+            # r25 (6b), restored by r32: the OpenAPI's own words for
+            # GET /issue/{idOrKey} -- "a case-insensitive search and check for
+            # moved issues is performed ... The issue key returned in the
+            # response is the key of the issue found". A moved ticket may now
+            # live in ANOTHER PROJECT, outside what this harness may touch, so
+            # it is refused with both keys and nothing is written under the old
+            # one. (E2E-A's r40 node expects the found key; ruled in E2E-A r41,
+            # and left red here.)
+            raise ifc.InterfaceRefused(
+                INTERFACE, "view", ifc.REQUEST_NOT_BOUND,
+                "issue %s is now %s: the ticket moved, and nothing is written "
+                "under the old key" % (key, answered))
         return {"key": answered,
                 "fields": fields if isinstance(fields, dict) else {},
                 "rev": str((fields or {}).get("updated") or "")}
@@ -1752,14 +1760,12 @@ class JiraTrackerAdapter:
             raise ifc.InterfaceRefused(INTERFACE, "read_ticket",
                                        ifc.ADAPTER_UNKNOWN,
                                        "the view is not an object")
-        # r31: the file's own words -- a key that moved answers the issue under
-        # its NEW key, and the reader sees which one it got
-        answered = payload.get("key")
-        if not isinstance(answered, str) or not answered.strip():
+        if payload.get("key") != key:
+            # r25 (6b), restored by r32: a read answers the key it was asked
+            # for, or it is not that ticket
             raise ifc.InterfaceRefused(
                 INTERFACE, "read_ticket", ifc.ADAPTER_UNKNOWN,
-                "the view of %s names no key" % (key,))
-        key = answered
+                "requested %s, the tracker returned %r" % (key, payload.get("key")))
         fields = payload.get("fields") if isinstance(payload.get("fields"), dict) \
             else {}
         status = fields.get("status")
@@ -1984,10 +1990,9 @@ class JiraTrackerAdapter:
             began = _moment(not_before)
             if began is None:
                 return False
-            # r31: the NEWEST change with no stated time is this attempt's --
-            # nothing after it contradicts it. A change that is not the newest
-            # cannot use this (moved_since keeps the time it needs).
-            if moved_at is not None and moved_at < began - 300:
+            # r32: a move with no stated time is not this attempt's -- Jira
+            # always states `created`, so a row without one is a wrong double
+            if moved_at is None or moved_at < began - 300:
                 return False
         return True
 
@@ -2035,29 +2040,6 @@ class JiraTrackerAdapter:
             if _text(row.get("by")) == mover:
                 return True
         return False
-
-    def _refuse_a_shared_login(self, call):
-        """The owner's account may not be this harness's own (r31, LED-4#0).
-
-        With one login two people are one account: a condition naming it cannot
-        tell the owner from the harness, a move made through it cannot be told
-        from ours, and every attribution this governor makes would be a guess.
-        Refused where the settings are read -- the start and the doctor both read
-        them -- never quietly accepted.
-        """
-        if not self._owner_account:
-            return
-        try:
-            ours = self.principal_account()
-        except ifc.InterfaceRefused:
-            return                      # unknown: the settings read says so
-        if ours and ours == self._owner_account:
-            raise ifc.InterfaceRefused(
-                INTERFACE, call, ifc.ADAPTER_REFUSED,
-                "the owner's account %r is this harness's own: a person's act "
-                "cannot be told from ours (LED-4#0). Configure "
-                "tracker_owner_account with the owner's own accountId, and give "
-                "the harness a login of its own." % (ours,))
 
     def read_settings(self):
         try:

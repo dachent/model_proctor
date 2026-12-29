@@ -1119,18 +1119,6 @@ class RemoteWriter:
                         # and the platform's own history shows THIS move: the
                         # newest status change, by our account, from the state it
                         # stood on to the one meant, not older than the attempt.
-                        if intent.expected_version is not None and reads != _word(
-                                adapter, intent.expected_version):
-                            # r31: the move landed and the state is not the one
-                            # the row stands on -- the row is not re-based by
-                            # reading again, and a repeat of it is refused by its
-                            # own version; nothing is confirmed here
-                            return Reading(
-                                "doubt", None, False,
-                                f"the move to {state!r} landed, and the ticket no "
-                                f"longer reads {intent.expected_version!r}, the "
-                                f"state the row stands on: a write is not "
-                                f"re-based by reading again, and nothing is sent")
                         return Reading("landed", None, False,
                                        f"the ticket reads {state!r} and this "
                                        f"harness moved it there: the write "
