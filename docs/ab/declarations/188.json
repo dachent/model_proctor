@@ -84,10 +84,6 @@
     "kind": "added"
   },
   {
-    "test": "core/tests/test_contract_suite.py::ReadinessSettingsAndReplayTest.test_a_replayed_field_write_that_applies_twice_fails",
-    "kind": "added"
-  },
-  {
     "test": "core/tests/test_contract_suite.py::ReadinessSettingsAndReplayTest.test_a_settings_read_that_drops_a_name_fails",
     "kind": "added"
   },
@@ -133,10 +129,6 @@
   },
   {
     "test": "core/tests/test_fake_adapters.py::FieldWrite.test_a_field_the_adapter_will_not_write_is_refused_by_name",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_fake_adapters.py::FieldWrite.test_a_replayed_assignment_is_refused_and_the_first_is_found",
     "kind": "added"
   },
   {
