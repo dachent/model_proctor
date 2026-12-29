@@ -14,8 +14,8 @@ First measured by a CI run (GitHub Actions `windows-latest`, run 44667533765) on
 | harnesses/kimi-code/runner/tests | 173 | 0 | 0 |
 | harnesses/kimi-code/wirewatch/tests | 15 | 0 | 0 |
 | packages/arguspilot/tests | 2640 | 0 | 0 |
-| scripts/tests | 254 | 2 | 0 |
-| **Total** | 7779 | **4** | **0** |
+| scripts/tests | 255 | 2 | 0 |
+| **Total** | 7780 | **4** | **0** |
 
 (The previous table printed a total of 770 with no `packages/arguspilot` row: the
 row was added by S-IMP and the total was not, which is corrected here.)
