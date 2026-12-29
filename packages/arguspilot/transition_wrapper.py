@@ -258,12 +258,40 @@ class TransitionWrapper:
         except remote_writes.RemoteWriteRefused as exc:
             # r29: the state it stood on moved (a person into a column of their
             # own) -- nothing is sent, and the caller hears the reason as an
-            # outcome, not as a crash
-            return Outcome(key=key, requested=state, state=NOT_CONFIRMED,
+            # outcome, not as a crash. If an earlier attempt of this same key is
+            # not settled, the ACT is still in doubt: no doubt disappears
+            # because a later send was refused (E2E-A r43).
+            earlier = ""
+            settled_words = ""
+            unreadable = ""
+            try:
+                row = self._writer.intent_by_key(intent_key)
+            except Exception as row_exc:        # noqa: BLE001 - named below
+                row = None
+                unreadable = "%s: %s" % (type(row_exc).__name__, row_exc)
+            if row is None and unreadable:
+                # an unreadable row is doubt, never a clean answer (r44 1)
+                earlier = (" -- the earlier attempt of this key cannot be read "
+                           "(%s): whether it is settled is unknown" % unreadable)
+            elif row is not None and row.state in remote_writes.OPEN_STATES:
+                earlier = (" -- the earlier attempt of this key stands in doubt "
+                           "(%s): nothing of it is confirmed" % (row.state,))
+            elif row is not None:
+                # a settled row (CONFIRMED or ABANDONED) keeps its own words
+                # (r44 2): it is not doubt, and its end is not this call's
+                current = self._writer.result(row.intent_id)
+                settled_words = " -- the earlier attempt ended settled (%s%s)" % (
+                    row.state, (": %s" % (getattr(current, "read_back", "")
+                                          or getattr(current, "outcome", ""))
+                                if current is not None else ""))
+            return Outcome(key=key, requested=state,
+                           state=IN_DOUBT if earlier else NOT_CONFIRMED,
                            code=exc.code, sent=False, intent_key=intent_key,
                            source_id=source, author_id=comment.author_id,
                            evidence=capture,
-                           why="nothing was sent: %s" % (exc.detail or exc.code))
+                           why="nothing was sent: %s%s%s"
+                               % (exc.detail or exc.code, earlier,
+                                  settled_words))
         intent = out.intent
         mismatch = _mismatch(collection, out, made.get("delivery"))
         if mismatch is not None:
@@ -281,6 +309,15 @@ class TransitionWrapper:
                 return mismatch
         if intent.state != "CONFIRMED":
             return Outcome(key=key, requested=state, state=IN_DOUBT,
+                           sent=out.sent, intent_key=intent.key,
+                           remote_id=(out.result.remote_id if out.result else None),
+                           source_id=source, author_id=comment.author_id,
+                           evidence=capture, why=out.why)
+        if str(getattr(out.result, "outcome", "")) == "REFUSED":
+            # O47 (2): settled and NOT ours (another account moved the ticket):
+            # the row ends the intent, and this call did not make the move
+            return Outcome(key=key, requested=state, state=NOT_CONFIRMED,
+                           observed=getattr(out.result, "read_back", None),
                            sent=out.sent, intent_key=intent.key,
                            remote_id=(out.result.remote_id if out.result else None),
                            source_id=source, author_id=comment.author_id,
