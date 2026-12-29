@@ -315,15 +315,13 @@ class AnotherColumn(Base):
             {"field": "status", "from": "In Progress",
              "to": "Waiting for Support", "by": "agent"})
         rows_before = len(double._history_rows[self.TICKET])
-        refused = None
-        try:
-            wrapper.transition(self.TICKET, "DONE", source_id="jira:comment:1000",
-                               intent_key="bvh:r29:col",
-                               record_hash="abcdef012345")
-        except Exception as exc:                # noqa: BLE001 - the refusal itself
-            refused = exc
-        self.assertIsNotNone(refused, "the repeat was not refused")
-        self.assertIn("version", str(refused).lower())
+        again = wrapper.transition(self.TICKET, "DONE",
+                                   source_id="jira:comment:1000",
+                                   intent_key="bvh:r29:col",
+                                   record_hash="abcdef012345")
+        self.assertFalse(again.confirmed, again.why)
+        self.assertEqual(again.code, ifc.DUPLICATE_EVENT, again.why)
+        self.assertFalse(again.sent, again.why)
         self.assertEqual(
             double.issues[self.TICKET]["fields"]["status"]["name"],
             "Waiting for Support", "the person's column was moved out of")

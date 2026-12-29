@@ -781,7 +781,8 @@ class RemoteWriter:
                     return held, "confirmed", result
                 if (expected_version is not None
                         and held.expected_version != stand_version
-                        and stand_version != held.intended_value):
+                        and stand_version != _word(adapter,
+                                                   held.intended_value or "")):
                     # r29: a state that is neither the one it stood on nor the
                     # one it meant is a re-base -- somebody else moved the
                     # ticket, and the act is not sent into their column
