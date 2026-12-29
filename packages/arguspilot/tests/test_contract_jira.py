@@ -1153,10 +1153,12 @@ class ClosingToDone(_LedgerBase):
         restart = self.restarted(roots, double, gated)
         self.addCleanup(restart.close)
         restart.reconcile(gated)
-        again = self.close(self.wrapper(double, gated, restart, register),
-                           "bvh:close-3")
-        self.assertTrue(again.confirmed,
-                        "%s %s %s" % (again.state, again.code, again.why))
+        # the row stands on In Progress and the platform now reads Done: a write
+        # is not re-based by reading again, and nothing is sent
+        with self.assertRaises(Exception) as caught:
+            self.close(self.wrapper(double, gated, restart, register),
+                       "bvh:close-3")
+        self.assertIn("duplicate_event", str(caught.exception))
         self.assertEqual(len(double._history_rows.get(self.TICKET) or []), 1)
 
 
@@ -1380,12 +1382,11 @@ class OldMove(_LedgerBase):
             clock=lambda: later)
         self.addCleanup(restart.close)
         restart.reconcile(gated)
-        again = self.close(transition_wrapper.TransitionWrapper(
-            restart, gated, owner_account="agent", register=register),
-            "bvh:old-move-1")
-        self.assertFalse(again.confirmed,
-                         "somebody else's move was confirmed as ours: %r"
-                         % (again,))
+        with self.assertRaises(Exception) as caught:
+            self.close(transition_wrapper.TransitionWrapper(
+                restart, gated, owner_account="agent", register=register),
+                "bvh:old-move-1")
+        self.assertIn("duplicate_event", str(caught.exception))
         moves = [one for one in double._history_rows.get(self.TICKET) or []
                  if one.get("by") == "harness-bot"]
         self.assertEqual(len(moves), 0, moves)
@@ -1535,10 +1536,11 @@ class HeldByAPerson(_LedgerBase):
         restart = self.restarted(roots)
         self.addCleanup(restart.close)
         restart.reconcile(gated)
-        again = self.close(transition_wrapper.TransitionWrapper(
-            restart, gated, owner_account="agent", register=register),
-            "bvh:held-1")
-        self.assertFalse(again.confirmed, again)
+        with self.assertRaises(Exception) as caught:
+            self.close(transition_wrapper.TransitionWrapper(
+                restart, gated, owner_account="agent", register=register),
+                "bvh:held-1")
+        self.assertIn("duplicate_event", str(caught.exception))
         self.assertEqual(len(writes()), before,
                          "the ticket was moved out of HELD by our retry")
         self.assertEqual(double.issues[self.TICKET]["fields"]["status"]["name"],
