@@ -777,7 +777,20 @@ class RemoteWriter:
                         f"sent")
                 if held.state == "CONFIRMED":
                     # r29: a settled intent answers from its row whatever the
-                    # ticket reads now; the version check is for an OPEN one
+                    # ticket reads now. r31: except a settled end that is NOT a
+                    # landing (another account's move): the row stands on the
+                    # state it meant to write from, the platform has moved, and a
+                    # repeat of it is refused by its own version
+                    if (result is not None and result.outcome == "REFUSED"
+                            and expected_version is not None
+                            and held.expected_version != stand_version):
+                        raise RemoteWriteRefused(
+                            "begin", ifc.DUPLICATE_EVENT,
+                            f"the key {key} stands on version "
+                            f"{held.expected_version!r}, settled without landing, "
+                            f"and this call hands in {stand_version!r}: a write "
+                            f"is not re-based by reading again, and nothing is "
+                            f"sent")
                     return held, "confirmed", result
                 if (expected_version is not None
                         and held.expected_version != stand_version
@@ -785,7 +798,19 @@ class RemoteWriter:
                                                    held.intended_value or "")):
                     # r29: a state that is neither the one it stood on nor the
                     # one it meant is a re-base -- somebody else moved the
-                    # ticket, and the act is not sent into their column
+                    # ticket, and the act is not sent into their column.
+                    # r31: the note a landed move of ours still owes is posted
+                    # here (the move happened; only its record was lost), then
+                    # the refusal stands
+                    if held.kind == "status_write":
+                        try:
+                            since = getattr(adapter, "moved_since", None)
+                            if callable(since) and since(
+                                    held.target, held.intended_value or "",
+                                    held.expected_version, held.created_at):
+                                self._ensure_note(adapter, held)
+                        except Exception:      # noqa: BLE001 - the refusal stands
+                            pass
                     raise RemoteWriteRefused(
                         "begin", ifc.DUPLICATE_EVENT,
                         f"the key {key} stands on version "
@@ -1094,15 +1119,38 @@ class RemoteWriter:
                         # and the platform's own history shows THIS move: the
                         # newest status change, by our account, from the state it
                         # stood on to the one meant, not older than the attempt.
+                        if intent.expected_version is not None and reads != _word(
+                                adapter, intent.expected_version):
+                            # r31: the move landed and the state is not the one
+                            # the row stands on -- the row is not re-based by
+                            # reading again, and a repeat of it is refused by its
+                            # own version; nothing is confirmed here
+                            return Reading(
+                                "doubt", None, False,
+                                f"the move to {state!r} landed, and the ticket no "
+                                f"longer reads {intent.expected_version!r}, the "
+                                f"state the row stands on: a write is not "
+                                f"re-based by reading again, and nothing is sent")
                         return Reading("landed", None, False,
                                        f"the ticket reads {state!r} and this "
                                        f"harness moved it there: the write "
                                        f"landed")
-                    return Reading("doubt", None, False,
-                                   f"the ticket already reads {state!r} while "
-                                   f"neither the lookup nor the listing shows "
-                                   f"the key yet: the write landed, and nothing "
-                                   f"is sent again")
+                    # r31 (audit-jc9 1, 2): another account moved it there and
+                    # our object is not on the ticket -- the write did NOT land.
+                    # Before the window it is doubt; after it the intent ends as
+                    # settled, not ours, and the owner hears it once.
+                    age = self._clock() - _epoch(intent.created_at)
+                    if age < self.settle_seconds:
+                        return Reading(
+                            "doubt", None, False,
+                            f"another account moved the ticket to {state!r}, the "
+                            f"state this write meant, and our object is not "
+                            f"there: the write cannot be confirmed or repeated "
+                            f"yet (the settle window has not passed)")
+                    return Reading(
+                        "elsewhere", None, False,
+                        f"another account moved the ticket to {state!r}, the "
+                        f"state this write meant: nothing of ours was written")
                 if state is not None and reads != _word(
                         adapter, intent.expected_version):
                     # neither the state it stood on nor the one it meant. r28:
@@ -1280,6 +1328,14 @@ class RemoteWriter:
                                            f"posted, so it is owed, never "
                                            f"confirmed", current)
             return self._land(stored, None, current, reading.why)
+        if reading.verdict == "elsewhere":
+            # r31: another account's move, our write never landed -- the intent
+            # ends as settled and NOT ours; no note is posted (we have none to
+            # post) and nothing is sent again. The owner hears it once (the
+            # tick's page reads the reason's words).
+            return self._settled_end(
+                stored, current, "not ours: " + reading.why,
+                f"{reading.why}: the intent ends, nothing is sent again")
         if reading.verdict == "doubt":
             return self._doubt(stored, f"{reading.why}: in doubt, never "
                                        f"confirmed", current)
@@ -1545,7 +1601,8 @@ class RemoteWriter:
         """
         outcome = ("NOT_LANDED_CONFLICT"
                    if str(read_back).startswith("not_landed_conflict")
-                   else "LANDED")
+                   else ("REFUSED" if str(read_back).startswith("not ours:")
+                         else "LANDED"))
         return self._overwritten(stored, current, read_back=read_back, why=why,
                                  outcome=outcome)
 

@@ -35,11 +35,7 @@
     "failed": 0
   },
   "packages/arguspilot/tests": {
-<<<<<<< HEAD
-    "ran": 2630,
-=======
-    "ran": 2631,
->>>>>>> origin/step/S3-O33
+    "ran": 2640,
     "skipped": 0,
     "failed": 0
   },

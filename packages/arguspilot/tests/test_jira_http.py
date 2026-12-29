@@ -192,16 +192,15 @@ class Reads(Base):
         self.refused(transport, lambda: transport.view("TEST-1"),
                      ifc.ADAPTER_UNKNOWN)
 
-    def test_a_moved_ticket_is_named_with_both_keys_and_nothing_is_written(self):
-        # r25 (6b): the OpenAPI's own words for GET /issue/{idOrKey} -- a key
-        # that moved answers 200 under its NEW key. That is a refusal, named.
+    def test_a_moved_ticket_answers_the_found_key(self):
+        # r31: the OpenAPI's own words for GET /issue/{idOrKey} -- "The issue key
+        # returned in the response is the key of the issue found", so a moved key
+        # ANSWERS the issue under its new key and the reader sees which one.
         transport = self.transport([(path_has("/issue/TEST-1"),
                                      Reply(200, {"key": "OTHER-9",
                                                  "fields": {"summary": "moved"}}))])
-        exc = self.refused(transport, lambda: transport.view("TEST-1"),
-                           ifc.REQUEST_NOT_BOUND)
-        self.assertIn("TEST-1", str(exc))
-        self.assertIn("OTHER-9", str(exc))
+        value = transport.view("TEST-1")
+        self.assertEqual(value["key"], "OTHER-9")
 
     def test_comments_are_paged_to_their_total(self):
         pages = {0: {"comments": [comment(1, "one")], "total": 2, "startAt": 0},

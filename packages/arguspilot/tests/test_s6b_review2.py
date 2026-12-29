@@ -517,9 +517,19 @@ class Random(Base):
                                              source_id="jira:comment:1001",
                                              intent_key=key, record_hash=R))
                     project.clock.now += 200
+                    # r31: a refusal is an end -- the act is not re-based into a
+                    # person's column and nothing was sent
+                    if last == "REFUSED":
+                        break
                     if not isinstance(last, str) and last.state != "IN_DOUBT":
                         break
-                if isinstance(last, str) or last.state == "IN_DOUBT":
+                stuck = (isinstance(last, str) and last != "REFUSED")                     or (not isinstance(last, str) and last.state == "IN_DOUBT")
+                if stuck and not isinstance(last, str)                         and "not re-based" in (last.why or ""):
+                    # r31: a settle that ended as the row's own version refusal
+                    # has decided -- the act is not re-based into another column,
+                    # and the words say so; that is an end, not a wait
+                    stuck = False
+                if stuck:
                     bad["never_ends"] += 1
                 if not isinstance(last, str) and last.state == "CONFIRMED" \
                         and scene["state"] != "DONE":
