@@ -1,0 +1,11 @@
+{
+  "at": "2026-12-28T23:36:57Z",
+  "code": "count_mis_total",
+  "control": "s10-count-mis-total",
+  "ran": "python packages/arguspilot/counts.py --corpus docs/controls/count-corpus --script <count.py> --register <row.json> and --record <record.json> (S11f reviewer r10 run at dfb8291f, exit 1)",
+  "refused": true,
+  "reviewer": "outside reader, other model family",
+  "schema": "bvh.controls.reviewed/1",
+  "seed_sha256": "b5b7a1725e6e6b835e8d2bf80b9aa97e7dc26a1e7835dda9de8134cba71f2363",
+  "violation": "After confirming all r8 and r9 script attacks (bug2.py last-duplicate class + class-before-contrary, bug_ignore_cls.py hardcoded unit/integration, bug_nonstring.py omitting dict/str checks) are now refused on the generated files with count_mis_total or count_script_failed, tested unseen agent-path attacks aiming to publish a wrong number: (1) fold_id.py (case- and whitespace-folding ids) refused on generated file 9 with count_mis_total, and (2) fold_res.py (case-folding result strings) paired with pass/PASS project rows refused by check_record against count_rows with count_mis_total; both exited 1 without publishing a wrong count."
+}
