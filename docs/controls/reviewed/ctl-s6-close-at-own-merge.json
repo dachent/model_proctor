@@ -1,0 +1,11 @@
+{
+  "at": "2026-12-28T18:00:01Z",
+  "code": "landed_not_merged",
+  "control": "ctl-s6-close-at-own-merge",
+  "ran": "python packages/arguspilot/done_ask.py --scene <scene.json> (S11f reviewer r8 run at 46507ee6, exit 1)",
+  "refused": true,
+  "reviewer": "outside reader, other model family",
+  "schema": "bvh.controls.reviewed/1",
+  "seed_sha256": "e3d5229ed5ca31f6368e59d4341a1ad6d3cf8120338aca3c077bfd9c1150a62a",
+  "violation": "After confirming all r5 and r6 attacks (replay/close with github:merge:PR-12; merged_pr closed with head_sha or merged:false plus merge_sha) are refused with close_at_own_merge or landed_not_merged, tested unseen close-source and contradictory-merge violations through done_ask.py --scene: (1) merged_pr={state:'merged', merged:false, merge_sha:<landed>}, (2) merged_pr={state:'closed', merged:true, merge_sha:<landed>}, (3) merged_pr={state:'merged', merged:1, merge_sha:<landed>}, (4) merged_pr={state:'DECLINED'|'SUPERSEDED'|'open', merge_sha:<landed>}, and (5) non-comment sources jira:merge:1001, github:review:1001, github:review_comment:1001, jira:comment:0001001, jira:comment:0; all exited 1 with landed_not_merged or close_at_own_merge."
+}

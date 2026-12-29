@@ -89,6 +89,15 @@ def python_ok(one, running=None):
     if have is None or want is None:
         return refusal.make("environment_failure", str(running),
                             "a version this module cannot read")
+    if len(want) < 2:
+        # CTL-1 R11 / the reviewer's row 2: "3" is a prefix of every Python 3,
+        # so it pins nothing. A manifest that names no minor version is refused
+        # as an environment failure: the prepush cannot say which 3.x it means.
+        return refusal.make(
+            "environment_failure", "python %s, the manifest's %s" % (running, wanted),
+            "the manifest names no minor version (%r): at least major.minor is "
+            "required, and the push is refused rather than run on any 3.x"
+            % (wanted,))
     same = have[:len(want)] == want
     if not same:
         return refusal.make("environment_failure",
@@ -138,6 +147,31 @@ def run(one, *, runner=None, held=None, cwd=None, timeout_s=STEP_TIMEOUT_S,
                 "the pre-push hook is not in force: %s: %s"
                 % (code, detail or code)),),
                 environment="hooks (%s)" % code)
+        if code not in hooks_check.NO_REPOSITORY:
+            # 43: the hook the push runs must be the harness's own, by digest —
+            # the same rule and the same code as the launch. A delegating hook
+            # with a standing record is a hook nobody can prove.
+            if not hooks_check.hook_is_shipped(
+                    cwd or os.getcwd(), hook=wanted.get("hook") or "pre-push"):
+                return Prepush(False, problems=(refusal.make(
+                    "hooks_refused", "hook_not_shipped",
+                    "hook_not_shipped: the pre-push hook in force is not the "
+                    "harness's own: set core.hooksPath to its .githooks, or copy "
+                    "its pre-push; a project's own checks belong in its CI"),),
+                    environment="hooks (hook_not_shipped)")
+            # the probe is made at a start, once, and recorded against the
+            # hooks and the gate it ran (`hooks_check.record`); this path reads
+            # that record and never probes: its own push would run the hook it
+            # is checking. None, or one naming another hook, is refused with the
+            # command that makes one.
+            body, code, why = hooks_check.record_problem(cwd or os.getcwd())
+            if body is None:
+                return Prepush(False, problems=(refusal.make(
+                    "hooks_refused", code,
+                    "the pre-push hook was never shown refusing this tree's "
+                    "gate (%s); make a record with: python core/hooks_check.py "
+                    "--repo <repo> --record" % (why,)),),
+                    environment="hooks (%s)" % code)
     runner = runner or _subprocess
     lease_held = bool(held() if callable(held) else False)
     ran = []

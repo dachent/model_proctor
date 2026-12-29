@@ -623,7 +623,7 @@ class NoTree(Base):
     """Point 6: a host that states no tree, with nothing to prove one from."""
 
     def test_without_a_checkout_the_stage_writes_nothing(self):
-        base = "release-1"
+        base = "integration/x"
         state, number = green_platform(branch=BRANCH, base=base)
         governor = self.governor(state, number, dialect="bitbucket", base=base)
         report = self.tick(governor)
@@ -645,7 +645,7 @@ class GitTree(Base):
 
     def bitbucket_world(self, tmp):
         """The Bitbucket double, its rule stating a count, and a real head."""
-        base = "release-1"
+        base = "integration/x"
         state, number = green_platform(branch=BRANCH, base=base)
         state.present[base] = set(state.present[BASE]) | {
             "required_approvals"}
@@ -739,7 +739,7 @@ class AtGreen(Base):
     """
 
     AT = "AT-receipt-1"
-    BASE = "release-1"
+    BASE = "integration/x"
 
     def world(self):
         state, number = green_platform(branch=BRANCH, base=self.BASE)

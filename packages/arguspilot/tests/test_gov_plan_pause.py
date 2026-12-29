@@ -140,8 +140,10 @@ class Resume(Base):
     def paused(self, governor, author=GOVERNOR):
         # the platform states the author of every comment the governor writes;
         # `owner_channel.own_account` reads the governor's account from them
-        governor._raw_tracker.author = author
         self.tick(governor)                     # starts the lane
+        # a login shared from the start opens no run at all (O47 r31, the node
+        # below); here it becomes shared under a run that is already open
+        governor._raw_tracker.author = author
         self.edit_plan(governor)
         self.tick(governor)                     # pauses it, pages the line
         self.assertEqual(self.run_row(governor)["state"], "PAUSED")
@@ -190,6 +192,15 @@ class Resume(Base):
         self.assertEqual(self.run_row(governor)["state"], "PAUSED")
         self.assertEqual(report.plan_pause["resumed"], [], report.plan_pause)
         self.assertIn("plan_paused", self.paused_codes(report), report.dispatch)
+
+    def test_a_login_shared_from_the_start_opens_no_run(self):
+        """O47 r31: one login for the owner and the harness is refused first."""
+        governor = self.governor_with_owner(mine=JIRA_OWNER)
+        report = self.tick(governor)
+        conn = governor.store().connection()
+        self.assertEqual(conn.execute("SELECT COUNT(*) FROM runs").fetchone()[0],
+                         0, report.dispatch)
+        self.assertIn("is this harness's own", str(report.dispatch))
 
 
 class PageRetried(Base):

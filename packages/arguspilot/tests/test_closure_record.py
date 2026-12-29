@@ -268,6 +268,31 @@ class Residual(Base):
                                      world.issue)
         self.assertIn("an unpushed commit", refused.detail)
 
+    def test_a_self_owner_tbd_and_a_bare_owned_flag_own_nothing(self):
+        """r31 (15): the rule is P03's `_owned` -- another ticket that exists and
+        is not DONE; self, "TBD" and a bare `owned` flag name no such ticket."""
+        for row in ({"owner": TICKET}, {"owner": "TBD"}, {"owned": True}):
+            world = self.world(residual=[dict({"ticket": TICKET,
+                                               "what": "left over"}, **row)])
+            refused = self.assertRefused(closure_record.RESIDUAL_UNOWNED,
+                                         world.issue)
+            self.assertIn("left over", refused.detail)
+
+    def test_an_owner_that_is_done_in_the_store_is_unowned(self):
+        world = self.world(residual=[{"ticket": TICKET, "what": "left over",
+                                      "owner": "PROJ-9"}])
+        world.conn.execute(
+            "INSERT INTO tickets(key, title, state, opened_at, updated_at) "
+            "VALUES('PROJ-9', 'PROJ-9', 'DONE', 't', 't')")
+        world.conn.commit()
+        self.assertRefused(closure_record.RESIDUAL_UNOWNED, world.issue)
+
+    def test_a_finding_owned_by_a_done_ticket_is_unowned(self):
+        for row in ({"owner": TICKET}, {"owner": "TBD"}, {"owned": True}):
+            world = self.world(findings=[dict({"id": "F-1",
+                                               "summary": "red"}, **row)])
+            self.assertRefused(closure_record.RESIDUAL_UNOWNED, world.issue)
+
     def test_a_source_not_given_or_unreadable_refuses_with_counts(self):
         world = self.world()
         self.assertRefused(closure_record.RESIDUAL_NOT_GIVEN, world.issue,
@@ -283,6 +308,10 @@ class Residual(Base):
         world = self.world(residual=[{"ticket": TICKET,
                                       "what": "an unpushed commit",
                                       "owner": "PROJ-9"}])
+        world.conn.execute(
+            "INSERT INTO tickets(key, title, state, opened_at, updated_at) "
+            "VALUES('PROJ-9', 'PROJ-9', 'CODING', 't', 't')")
+        world.conn.commit()
         self.assertEqual(world.issue().residual["rows"], 1)
 
 
@@ -295,8 +324,12 @@ class Findings(Base):
         self.assertIn("F-1", refused.detail)
 
     def test_a_closed_finding_does_not_hold_and_an_unreadable_one_refuses(self):
-        world = self.world(findings=[{"id": "F-1", "summary": "red"}])
-        world.store.close_finding(world.conn, "F-1", "lead", "accepted",
+        # r35: only a council finding is closed by a reason, so the one this test
+        # closes is the council's; the rest of the node is the unreadable twin
+        world = self.world(findings=[{"id": "C-1", "summary": "red",
+                                      "source": "council"}],
+                           tickets={TICKET: {"state": "INTEGRATE"}})
+        world.store.close_finding(world.conn, "C-1", "lead", "not a defect",
                                   expected_revision=1)
         self.assertEqual(world.issue().findings["open"], 0)
         # an event whose payload cannot be decoded is failed, never absent
@@ -305,8 +338,8 @@ class Findings(Base):
             "revision_before, revision_after, payload) VALUES(?, "
             "(SELECT COALESCE(MAX(seq), 0) + 1 FROM events), ?, ?, ?, ?, 2, 3, "
             "'not a payload')",
-            ("broken:F-1:3", closure_record.SCENE_NOW, "note",
-             closure_store.FINDING_ENTITY, "F-1"))
+            ("broken:C-1:3", closure_record.SCENE_NOW, "note",
+             closure_store.FINDING_ENTITY, "C-1"))
         world.conn.commit()
         refused = self.assertRefused(closure_record.FINDINGS_UNREADABLE,
                                      world.issue)
@@ -371,6 +404,55 @@ class Current(Base):
                                             conn=world.conn)
         self.assertFalse(ok)
         self.assertIn("was not read", why)
+
+    def test_a_record_naming_no_verdict_and_no_waiver_is_not_current(self):
+        """AB-1#10 (audit-ja4): `is_current`'s own no-verdict/no-waiver branch.
+
+        A record written by an older release names neither a verdict nor a
+        waiver; the Done gate and `closing._fresh` read `is_current`, and the
+        record is not the record for this ticket. The cut (`elif False:`) makes
+        that record current and this node red.
+        """
+        world = self.world()
+        issued = world.issue()
+        # a record an older release wrote: the current store refuses to create
+        # one (`record_incomplete`), so the row is the shape itself
+        import closure_store
+        legacy = closure_store.Record(
+            ticket_key=TICKET, revision=issued.record.revision,
+            action="issued", acceptance_text_hash=issued.record.acceptance_text_hash,
+            landed_commit=issued.record.landed_commit, verdict_id=None,
+            waiver_ids=(), items=(), record_hash="0" * 64,
+            issued_at="2026-12-01T00:00:00Z", issued_by="governor",
+            source_id=issued.record.source_id, reason="", serial=0)
+        ok, why = closure_record.is_current(legacy, BODY, None, RULE,
+                                            conn=world.conn)
+        self.assertFalse(ok, "a record with no verdict and no waiver is current")
+        self.assertIn("no verdict and no waiver", why)
+
+
+    def test_a_record_with_a_waiver_and_no_verdict_is_current(self):
+        """AB-1#1/#10's waiver half (audit-jc8): a waiver lets the Done through.
+
+        A record issued with no verdict but an owner's per-item waiver is current
+        -- the `elif not tuple(record.waiver_ids or ())` branch's *other* side.
+        The cut (`elif True:`) refuses it and this node reds.
+        """
+        world = self.world()
+        issued = world.issue()
+        import closure_store
+        waived = closure_store.Record(
+            ticket_key=TICKET, revision=issued.record.revision,
+            action="issued",
+            acceptance_text_hash=issued.record.acceptance_text_hash,
+            landed_commit=issued.record.landed_commit, verdict_id=None,
+            waiver_ids=("jira:comment:2002",), items=(),
+            record_hash="0" * 64, issued_at="2026-12-01T00:00:00Z",
+            issued_by="governor", source_id=issued.record.source_id, reason="",
+            serial=0)
+        ok, why = closure_record.is_current(waived, BODY, None, RULE,
+                                            conn=world.conn)
+        self.assertTrue(ok, why)
 
 
 class Mutants(Base):
@@ -572,6 +654,26 @@ class Cli(Base):
         self.assertEqual(body["record"]["record_hash"],
                          issued.record.record_hash)
         self.assertEqual(body["counts"], {"found": 1, "read": 1, "failed": 0})
+
+    def test_the_scene_issue_refuses_a_residual_owned_by_a_done_ticket(self):
+        """r31 (15) at the shipped entry point: `--scene`, a closed owner."""
+        from _support import run_module
+        scene = {"case": "issue", "description": BODY,
+                 "receipts": [{"id": "R-1", "acceptance_item": RULE},
+                              {"id": "R-2", "acceptance_item": GREEN}],
+                 "verdict": dict(VERDICT),
+                 "tickets": {TICKET: {"state": "INTEGRATE"},
+                             "PROJ-9": {"state": "DONE"}},
+                 "residual": [{"ticket": TICKET, "what": "left over",
+                               "owner": "PROJ-9"}]}
+        directory = Path(tempfile.mkdtemp(prefix="bvh-s6-p05-scene-"))
+        self.addCleanup(shutil.rmtree, directory, ignore_errors=True)
+        path = directory / "scene.json"
+        path.write_text(json.dumps(scene), encoding="utf-8")
+        done = run_module("closure_record.py", "--scene", str(path))
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        body = json.loads(done.stdout)
+        self.assertEqual(body["code"], closure_record.RESIDUAL_UNOWNED)
 
     def test_the_db_mode_names_a_ticket_with_no_record(self):
         # the read succeeded and there is no record: named as such, neither a

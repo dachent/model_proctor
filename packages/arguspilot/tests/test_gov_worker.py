@@ -226,6 +226,12 @@ class Cli(_Case):
 class Envelope(_Case):
     """What the delegate reports is checked, never assumed."""
 
+    def test_an_envelope_carrying_a_separator_is_read(self):
+        """r45 (1): the delegate's last line is one line at LF only."""
+        body = {"status": "completed", "note": "a\u2028b"}
+        self.assertEqual(worker.envelope(json.dumps(body, ensure_ascii=False)),
+                         body)
+
     def _delegate(self, body):
         path = Path(self.roots.tmp) / "other_delegate.py"
         path.write_text(body, encoding="utf-8")

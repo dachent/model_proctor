@@ -432,5 +432,15 @@ class Command(unittest.TestCase):
             self.assertTrue((out / "run.json").is_file())
 
 
+class Rows(unittest.TestCase):
+    def test_a_row_carrying_a_separator_is_one_row(self):
+        """r45 (1): U+2028 inside a fixture's row is no row end."""
+        path = Path(tempfile.mkdtemp(prefix="replay-rows-")) / "rows.jsonl"
+        path.write_text('{"_meta": {"v": 1}}\n'
+                        '{"id": "a\u2028b"}\n',
+                        encoding="utf-8", newline="\n")
+        self.assertEqual(replay_outputs._rows_of(path), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

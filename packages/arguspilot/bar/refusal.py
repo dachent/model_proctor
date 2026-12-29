@@ -56,6 +56,9 @@ MEANINGS = {
     "rulings_unread": ("read", "the owner's rulings were not read: a T3 path "
                                 "cannot be ruled"),
     "register_unread": ("read", "the ruling register could not be read"),
+    "intent_unread": ("read", "the intent store could not say which act this is "
+                              "(the act's occasion): the act is refused and "
+                              "nothing is sent"),
     "approval_unread": ("read", "the re-read after the write did not answer, or "
                                 "did not show the approval: unknown, tried again "
                                 "on the next tick"),
@@ -63,6 +66,10 @@ MEANINGS = {
                                       "the host states no head for one"),
     "revoke_failed": ("write", "the revoke was refused or did not answer: an "
                                "approval stands on a moved head until it does"),
+    "approval_superseded": ("write", "the ledger holds a withdrawal newer than "
+                                     "this approval: nothing is sent, and the "
+                                     "verdict the bar withdrew is not posted "
+                                     "again"),
     "ref_unknown": ("rule", "the ref is spelled in a way this bar cannot read"),
     "train_main_refused": ("rule", "the train's branch is main; the train merges "
                                    "into an integration branch only"),

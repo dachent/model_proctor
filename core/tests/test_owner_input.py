@@ -454,7 +454,7 @@ class SectionFive(_Base):
                 self.assertEqual(sorted(self.rows()), stored)
                 owner_count.close_session(
                     self.control, self.conn, session, self.log_path,
-                    self.custody)
+                    self.custody, screen=lambda _path: {"state": "clean"})
                 self.assertEqual(sorted(self.rows()), stored,
                                  "the close stored nothing and lost nothing")
                 self.assertEqual(closed["session"], session)

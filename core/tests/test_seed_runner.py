@@ -436,5 +436,18 @@ class Cli(Base):
         self.assertEqual(json.loads(run.stdout)["code"], "control_unknown")
 
 
+class Limits(unittest.TestCase):
+    """50: the limit is for a hang, not for a start's cost (three pushes)."""
+
+    def test_the_seed_limit_fits_a_launch(self):
+        import inspect
+        import seed_runner
+        self.assertGreaterEqual(seed_runner.SEED_TIMEOUT, 300)
+        # every message names the constant, never a literal of its own
+        source = inspect.getsource(seed_runner)
+        self.assertEqual(source.count("did not finish in {SEED_TIMEOUT}s"), 3)
+        self.assertNotIn("120s", source)
+
+
 if __name__ == "__main__":
     unittest.main()

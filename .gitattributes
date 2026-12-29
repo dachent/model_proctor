@@ -1,7 +1,16 @@
+# A file whose digest is pinned by code is checked out byte-exact: a CRLF
+# checkout would change the bytes a pinned sha256 is compared with (r41). The
+# count corpus is pinned file by file in packages/arguspilot/counts.py
+# (PINNED_CORPUS) and the replay corpus is pinned as one digest over every file
+# of the folder (replay_outputs.corpus_digest), so both trees are `eol=lf`.
+docs/controls/count-corpus/* text eol=lf
+
+# The replay corpus's own files (fixtures, expectations, sidecars, cases, README)
+# are all read as bytes by corpus_digest; nothing in it may be re-encoded.
+packages/arguspilot/replay_corpus/** text eol=lf
+
+# The A/B acceptance fixtures are read as text and their trees are hashed.
 core/tests/test_ab_acceptance.py text eol=lf
 core/tests/ab_acceptance_lib.py text eol=lf
 core/tests/test_ab_acceptance2.py text eol=lf
 core/tests/ab_acceptance2_lib.py text eol=lf
-packages/arguspilot/replay_corpus/fixtures/*.jsonl text eol=lf
-packages/arguspilot/replay_corpus/fixtures/expectations.json text eol=lf
-packages/arguspilot/replay_corpus/sidecars/*.json text eol=lf

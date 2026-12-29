@@ -22,12 +22,13 @@ for is refused **at start, by name**: a `tracker.kind` other than `jira`, a
 `code.host` outside the bar's two, a missing credential. The code host's
 transport is the one the block names, or the shipped `gov/http_transport.py`.
 
-Credentials are names here, never values: the tracker goes through
-`jira_plan._live_acli` (which admits the real `acli` and an injected one only
-under its own selftest token, and keeps its own sign-in), the session host reads
-the host's bearer from the token file beside its instance record at use time, and
-a code host takes a `credential` reader. The reader for a named profile is the
-governor's own machine-local mapping — a profile's name to an **argv list that
+Credentials are names here, never values: the tracker is Jira Cloud REST v3 over
+`gov/http_transport.py`, with its site and account as names and its API token a
+**reader** (`tracker_credential`, or a named profile's command), the session host
+reads the host's bearer from the token file beside its instance record at use
+time, and a code host takes a `credential` reader. The reader for a named profile
+is the governor's own machine-local mapping — a profile's name to an **argv list
+that
 prints the credential** — run at the moment of the call: its one line lives in
 memory for that call only, is never stored, logged, put in an environment
 variable, an error text or a record, and its stderr is never repeated. A timeout,
@@ -97,6 +98,9 @@ HOSTS = ("bitbucket", "github")
 STATUS_GROUPS = ("workable", "done", "held")
 #: Every key the `kimi-code` block reads; anything else is refused by name.
 OPTIONS = ("family", "project", "project_sha256", "tracker_transport",
+           "tracker_site", "tracker_account", "tracker_credential",
+           "tracker_credential_profile", "tracker_cloud_id",
+           "tracker_owner_account",
            "code_transport",
            "code_credential", "credential_profile", "credential_profiles",
            "session_root", "session_token", "session_transport",
@@ -203,9 +207,13 @@ def _fake(*, conn=None, leases=None, config=None, wait=None):
     * `fake_tracker`: a path to the file tracker (`tests/durable_tracker.py`),
       so comments and intent keys survive a governor's exit and a page is looked
       up before it is written twice.
+    * `fake_code_host`: a path to the platform double's state
+      (`tests/platform_double.py`), behind the bar's own GitHub class. Every
+      write is saved before its answer, so a governor killed inside a write
+      leaves the object and the restart's lookup settles it; `delay_path` beside
+      the file arms the hold a test kills in.
 
-    The code host is the strict fake in this process; a mission that needs a host
-    across exits runs on the platform double the E2E lane owns.
+    The code host is otherwise the strict fake in this process.
 
     `host_ttl_seconds` (optional) is the session lease a start takes; a smoke
     that suspends a governor for longer than its lease sets it short. With the
@@ -261,6 +269,20 @@ def _fake(*, conn=None, leases=None, config=None, wait=None):
         tracker = adapter_doubles.StrictTracker()
     host = adapter_doubles.StrictCodeHost()
     _point_fake_host(host, config.get("repo_checkout"))
+    code_path = config.get("fake_code_host")
+    if code_path:
+        # the platform double's state in one file, behind the bar's own GitHub
+        # class: a write is saved before its answer, so a governor killed inside
+        # it leaves the object behind and the restart's lookup can settle it
+        import platform_double
+        bar_dir = os.path.join(_PKG, "bar")
+        if bar_dir not in sys.path:
+            sys.path.insert(0, bar_dir)
+        import hosts as hosts_module
+        transport = platform_double.github_in_file(
+            os.path.abspath(str(code_path)))
+        host = hosts_module.GitHubHost(transport, platform_double.REPO,
+                                       principal=platform_double.APP)
     return Adapters("fake", tracker, host, adapter)
 
 
@@ -482,7 +504,17 @@ def _accepted(config, options, mine):
 
 
 def _tracker(project, words, options):
-    """`JiraTrackerAdapter`: the port's live calls, the project's own link and words."""
+    """`JiraTrackerAdapter`: the REST v3 transport, the project's own link and words.
+
+    r23: the site, the account and the token are **named, never inferred**. The
+    site is `tracker_site` (only `https://<label>.atlassian.net` passes the
+    transport's own rule); the account is `tracker_account`, the API account's
+    e-mail, and never the project's `tracker.owner` (that is the person, not the
+    API account); the token is a reader -- `tracker_credential`, or a profile's
+    command named by `tracker_credential_profile` in the machine's own map. There
+    is no fallback to the code host's profile and no request without a token: a
+    missing reader or account is a refusal here, at start.
+    """
     import jira_adapter
     import project_config
     kind = project_config.kind_of(project)
@@ -491,11 +523,46 @@ def _tracker(project, words, options):
             "build", ifc.NOT_IMPLEMENTED,
             "tracker.kind %r has no adapter in this build; kinds it has: %s"
             % (kind, list(KINDS)))
-    transport = _resolve(options.get("tracker_transport"), "tracker_transport")
+    declared = project.get("tracker") if isinstance(project, dict) else None
+    declared = declared if isinstance(declared, dict) else {}
+    injected = _resolve(options.get("tracker_transport"), "tracker_transport")
+    site = str(options.get("tracker_site") or "").strip()
+    account = str(options.get("tracker_account") or "").strip()
+    credential = None
+    if injected is None:
+        # the shipped path: names and a reader are required, and there is no
+        # default for any of them (r23 1-3)
+        if not site:
+            raise AdapterRefused(
+                "build", ifc.ARGUMENT_MISSING,
+                "the tracker names no site: tracker_site is "
+                "https://<label>.atlassian.net (no default is invented)")
+        if not account:
+            raise AdapterRefused(
+                "build", ifc.ARGUMENT_MISSING,
+                "the tracker names no account: tracker_account is the API "
+                "account's e-mail (never the project's tracker.owner, a person)")
+        credential = _tracker_credential(options)
+        if credential is None:
+            raise AdapterRefused(
+                "build", ifc.ARGUMENT_MISSING,
+                "the tracker names no credential: tracker_credential (a reader) or "
+                "tracker_credential_profile (a name in the machine's map); the "
+                "code host's profile is not used for the tracker")
+    project_key = str(declared.get("project") or "").strip()
     try:
         # the raw adapter; the tick hands it out via gate.gated_tracker(...)
         return jira_adapter.JiraTrackerAdapter(  # tick: gate.gated_tracker
-            transport=transport,
+            transport=injected,
+            site=site,
+            account=account,
+            credential=credential,
+            project=project_key,
+            owner=str(declared.get("owner") or "").strip(),
+            owner_account=str(options.get("tracker_owner_account")
+                              or "").strip(),
+            cloud_id=str(options.get("tracker_cloud_id") or "").strip(),
+            states=declared.get("states") or None,
             blocks_link_config=project_config.adapter_link(project),
             done_statuses=words["done"])
     except RuntimeError as exc:
@@ -504,6 +571,29 @@ def _tracker(project, words, options):
         raise AdapterRefused("build", ifc.ADAPTER_REFUSED, str(exc)) from None
     except ifc.InterfaceRefused as exc:
         raise AdapterRefused("build", exc.code, exc.detail) from None
+
+
+def _tracker_credential(options):
+    """A reader for the tracker's API token: its own key or profile, never the
+    code host's (r23 1)."""
+    given = options.get("tracker_credential")
+    if given is not None:
+        reader = _resolve(given, "tracker_credential")
+        if not callable(reader):
+            raise AdapterRefused("build", ifc.ARGUMENT_MISSING,
+                                 "tracker_credential is a reader, not a value")
+        return reader
+    profile = options.get("tracker_credential_profile")
+    if not profile or not isinstance(profile, str):
+        return None
+    profiles = _profiles(options.get("credential_profiles"))
+    if profile not in profiles:
+        raise AdapterRefused(
+            "build", ifc.ADAPTER_REFUSED,
+            "tracker credential profile %r is named and the machine's mapping "
+            "holds no command for it (profiles it holds: %s)"
+            % (profile, sorted(profiles)))
+    return _reader(profile, profiles[profile])
 
 
 def _code_host(project, options):

@@ -385,6 +385,9 @@ class Answer:
     """One command's answer: exit code, JSON, and the fields the tests read."""
     def __init__(self, done, written=None):
         (self.exit, stdout, stderr), self.data = done, {}
+        #: The compare's brief, as the shipped command prints it (its
+        #: Declarations section names each declared change).
+        self.stdout = stdout
         if written is not None:
             self.data = json.loads(written.read_text(encoding="utf-8"))
         elif self.exit == 2 and stderr.strip():

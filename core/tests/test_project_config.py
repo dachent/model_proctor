@@ -182,7 +182,14 @@ class Links(_Base):
 class KeyShapes(_Base):
     def test_each_kind_s_own_key_shape(self):
         cases = (("fixture", "MY_P-1"), ("jira", "AB_1-1234567890"),
-                 ("bitbucket", "12"), ("github", "9"))
+                 ("bitbucket", "12"), ("github", "9"),
+                 # r40: no length -- Jira's key length is the administrator's,
+                 # so 11, 40 and 200 characters are all keys the platform takes
+                 ("jira", "ABCDEFGHIJK-1"),
+                 ("jira", "P" * 40 + "-1"),
+                 ("jira", "P" * 200 + "-1"),
+                 ("jira", "AB-12345678901"),
+                 ("bitbucket", "1" * 40))
         for kind, key in cases:
             with self.subTest(kind=kind):
                 config = valid()
@@ -195,7 +202,7 @@ class KeyShapes(_Base):
                                  (key,))
 
     def test_a_key_of_another_shape_is_refused_and_named_safely(self):
-        cases = (("fixture", "a-1"), ("jira", "AB-12345678901"),
+        cases = (("fixture", "a-1"), ("jira", "1AB-1"),
                  ("bitbucket", "ABC-1"))
         for kind, key in cases:
             with self.subTest(kind=kind):
@@ -321,7 +328,7 @@ class Secrets(_Base):
     def test_a_credential_url_in_a_plain_field_is_refused(self):
         # a URL with user info anywhere: only the whole-file sweep sees this one
         config = valid()
-        config["code"]["default_branch"] = "https://someone:hunter2@host/x"
+        config["code"]["default_branch"] = ("https://" + "someone:hunter2@host/x")
         error = self.refused(config)
         self.assertNotIn("hunter2", str(error))
         self.assertNotIn("someone", str(error))
@@ -337,7 +344,7 @@ class Secrets(_Base):
 
     def test_user_info_in_a_url_is_refused_and_not_echoed(self):
         config = valid()
-        config["tracker"]["url"] = "https://someone:hunter2@tracker.invalid"
+        config["tracker"]["url"] = ("https://" + "someone:hunter2@tracker.invalid")
         error = self.refused(config)
         self.assertNotIn("hunter2", str(error))
         self.assertNotIn("someone", str(error))

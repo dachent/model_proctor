@@ -44,6 +44,11 @@ a refusal:
     deleted from a tree whose base carried it is `records_none`. A tree that
     ships no record, and had none at its base, carries no gate this check could
     calibrate and is silent.
+  * a control may carry a **`delta`** (CTL-1[6], R11): what changes when the
+    module runs — `{"module": ..., "ab": <case> | "reason": <why no A/B
+    applies>, "text": ...}`. The shipped-callers guard refuses a module whose
+    every caller throws its answer away unless a delta names it; the field is
+    read by that guard, and this check requires nothing of it.
 
 The files are read through `core/gate_base.py`, so an empty, missing, unreadable
 or wrongly shaped one fails with the counts.
@@ -93,8 +98,9 @@ MARKER = "CONTROLS"
 STATES = ("live", "deferred")
 ENTRY_FIELDS = ("id", "requirement", "owner_step", "module", "state",
                 "entry_point", "seed", "twin", "acceptance_test")
-SEED_FIELDS = ("files", "files_bytes", "dirs", "git_init", "args", "paths",
-               "expect_exit", "expect_code", "expect_text")
+SEED_FIELDS = ("files", "files_bytes", "files_from", "files_from_digest",
+               "dirs", "git_init", "args", "paths", "expect_exit",
+               "expect_code", "expect_text")
 ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9-]{2,63}$")
 TEST_PATTERN = re.compile(r"^(?P<path>[^:]+\.py)::(?P<cls>[A-Za-z_][\w.]*)::"
                           r"(?P<method>test_[A-Za-z0-9_]+)$")
@@ -295,7 +301,75 @@ def markers(root):
     return found
 
 
-def _seed_problems(entry_id, spec, label, require_expectation=True, is_twin=False):
+def lf_bytes(data):
+    """A file's bytes with CRLF made LF — the one spelling a digest is over.
+
+    git checks a file out with the line endings the workstation asks for, so
+    the same blob is CRLF here and LF on a runner; the writer and the checker
+    both use this, and a hook written from it runs on Linux too (49).
+    """
+    return data.replace(b"\r\n", b"\n")
+
+
+def source_digest(data):
+    """The sha256 a row's `files_from_digest` must hold for these bytes."""
+    import hashlib
+    return hashlib.sha256(lf_bytes(data)).hexdigest()
+
+
+def _files_from_problems(entry_id, spec, label, root, name, source):
+    """47: a file a seed names is repository-relative, tracked, and pinned.
+
+    A seed cannot spell a repository file's bytes twice, so `files_from` names
+    one; the name is refused by code if it is absolute, carries a drive, a
+    backslash or a `..`, names no file, or names one the repository does not
+    track. `files_from_digest` must hold the sha256 of the bytes the name
+    resolves to — else a changed file would leave a checked row standing.
+    """
+    import hashlib
+    rows = []
+    text = source if isinstance(source, str) else ""
+
+    def refuse(code, detail):
+        rows.append({"id": entry_id, "code": code,
+                     "detail": f"{label}.files_from[{name!r}] {detail}"})
+
+    if not text:
+        refuse("files_from_path", "must be a string naming a repository file")
+        return rows
+    if "\\" in text:
+        refuse("files_from_path", "must use forward slashes, not a backslash")
+        return rows
+    if text.startswith("/") or ":" in text.split("/")[0]:
+        refuse("files_from_path", "must be relative to the repository root")
+        return rows
+    if ".." in text.split("/"):
+        refuse("files_from_path", "must not climb out of the repository")
+        return rows
+    if root is None:
+        refuse("files_from_no_root",
+               "the registry was checked without a repository root")
+        return rows
+    path = os.path.join(repo_root(root), *text.split("/"))
+    if not os.path.isfile(path):
+        refuse("files_from_missing", f"{text} is not a file in this repository")
+        return rows
+    tracked = subprocess.run(
+        ["git", "-C", repo_root(root), "ls-files", "--error-unmatch", "--", text],
+        capture_output=True, text=True)
+    if tracked.returncode != 0:
+        refuse("files_from_untracked", f"{text} is not tracked by git")
+    recorded = (spec.get("files_from_digest") or {}).get(text)
+    with open(path, "rb") as handle:
+        actual = source_digest(handle.read())
+    if recorded != actual:
+        refuse("files_from_changed",
+               f"{text} is {actual}, the row names {recorded!r}")
+    return rows
+
+
+def _seed_problems(entry_id, spec, label, root=None, require_expectation=True,
+                  is_twin=False):
     problems = []
     if not isinstance(spec, dict):
         return [{"id": entry_id, "code": "control_registry_shape",
@@ -310,10 +384,13 @@ def _seed_problems(entry_id, spec, label, require_expectation=True, is_twin=Fals
     if unknown:
         problems.append({"id": entry_id, "code": "control_registry_shape",
                          "detail": f"{label} has unknown field(s) {unknown}"})
-    for key in ("files", "files_bytes"):
+    for key in ("files", "files_bytes", "files_from"):
         if key in spec and not isinstance(spec[key], dict):
             problems.append({"id": entry_id, "code": "control_registry_shape",
                              "detail": f"{label}.{key} must be an object"})
+    for name, source in (spec.get("files_from") or {}).items():
+        problems.extend(_files_from_problems(entry_id, spec, label, root,
+                                             name, source))
     if "args" in spec and (not isinstance(spec["args"], list)
                            or not all(isinstance(item, str) for item in spec["args"])):
         problems.append({"id": entry_id, "code": "control_registry_shape",
@@ -440,9 +517,10 @@ def validate_entry(entry, root, marked):
                          f"{module} does not declare {entry_id!r} in its "
                          f"{MARKER} tuple", False))
     problems.extend((row["code"], row["detail"]) for row in
-                    _seed_problems(entry_id, entry["seed"], "seed"))
+                    _seed_problems(entry_id, entry["seed"], "seed", root))
     problems.extend((row["code"], row["detail"]) for row in
-                    _seed_problems(entry_id, entry["twin"], "twin", is_twin=True))
+                    _seed_problems(entry_id, entry["twin"], "twin", root,
+                                   is_twin=True))
     if not _twin_distinct(entry):
         problems.append(("twin_not_distinct",
                          "the seed and the twin carry the same inputs"))

@@ -17,8 +17,11 @@ The file is reusable: `platform()` gives the state, `github(state)` and
 adapter wraps the same state.
 """
 import json
+import base64
+import os
 import re
-from urllib.parse import unquote, urlparse
+import time
+from urllib.parse import parse_qs, parse_qsl, unquote, urlencode, urlparse
 
 BASE_BRANCH = "integration/s1"
 REPO = "example/repo"
@@ -27,7 +30,18 @@ HEAD_SHA = "b" * 40
 RUN_ONE = "run-1"
 RUN_TWO = "run-2"
 APP = "svc-bvh-gov"
+#: GitHub's numeric app id, as a check run and a bound required check state it.
+APP_ID = 4711
+#: Another app that can post a check of the same name, and its own id.
+OTHER_APP = "other-ci"
+OTHER_APP_ID = 4712
 PATTERN = "release/*"
+#: The platforms' own text limits, enforced so a silent cut cannot come back
+#: (r18): a Bitbucket status's description, a Bitbucket commit comment's raw
+#: text, and a GitHub check run's summary.
+BITBUCKET_STATUS_TEXT = 255
+BITBUCKET_COMMENT_TEXT = 65535
+GITHUB_SUMMARY_TEXT = 65535
 #: When the double's clock says a PR was created and merged (after a ticket
 #: opened on the fixtures' NOW), so a merge is never older than its ticket.
 CREATED_AT = "2026-12-25T00:00:00Z"
@@ -59,6 +73,38 @@ SETTING_NAMES = ("pr_only", "no_direct_push", "owner_only_merge",
                  "required_checks", "governor_approval",
                  "no_force_push", "no_deletion")
 GOVERNOR_CHECK = "governor-bar"
+#: GitHub's own default page size for these listings, and the cap it states.
+PAGE_DEFAULT = 30
+PAGE_MAX = 100
+
+
+def page_of(rows, parsed):
+    """One page of a listing, and the `Link` header that names the next.
+
+    GitHub wraps a listing in an object (`check_runs`, `workflow_runs`, `jobs`)
+    and states the next page in the **header**, never in the body; a listing
+    long enough for two pages is how our own reader lost one (finding 1). The
+    `total_count` a wrapped answer states is the whole listing's, so a reader
+    that stops early can see it read less than the platform holds.
+    """
+    query = parse_qs(parsed.query)
+    try:
+        per = int((query.get("per_page") or [PAGE_DEFAULT])[0])
+        page = int((query.get("page") or ["1"])[0])
+    except ValueError:
+        per, page = PAGE_DEFAULT, 1
+    per = max(1, min(per, PAGE_MAX))
+    page = max(1, page)
+    start = (page - 1) * per
+    here = list(rows[start:start + per])
+    headers = ()
+    if start + per < len(rows):
+        rest = dict(parse_qsl(parsed.query, keep_blank_values=True))
+        rest["per_page"] = str(per)
+        rest["page"] = str(page + 1)
+        target = "%s://%s%s" % (parsed.scheme, parsed.netloc, parsed.path)
+        headers = (("Link", '<%s?%s>; rel="next"' % (target, urlencode(rest))),)
+    return here, headers
 
 
 class Platform:
@@ -81,6 +127,7 @@ class Platform:
         self.prs = {}
         self.reviews = {}
         self.comments = {}
+        self.commit_comments = {}
         self.checks = {}
         self.statuses = {}
         # A rightly configured repository: every CFG-2 name present on main and
@@ -102,11 +149,42 @@ class Platform:
         self.next_comment = 90
         self.next_ruleset = 100
         self.rulesets = {}
+        #: The instants this platform's **own** writes state, in order, when a
+        #: test needs a shape GitHub really sends and the fixture's plain `Z`
+        #: omits: fractional seconds (`.500Z`) and an offset (`-05:00`). Each
+        #: write takes the next one; an empty list keeps the fixture's stamps.
+        self.stamps = []
+        #: Bitbucket states a **shortened** commit hash on a pull request (12
+        #: characters). A test that needs the real shape sets this; the full
+        #: hash is still on `GET /commit/{short}`, as the platform states it.
+        self.short_hashes = False
+        #: The answer `DELETE /pullrequests/{id}/approve` gives. A test that
+        #: needs a withdrawal the platform **refused** sets 500: the approval
+        #: stays live, as it does when the service is down.
+        self.delete_status = 204
+        #: What `/compare` lists, when a test needs a diff wider than one page
+        #: of the platform's answer (its cap is 300 files, and it states no
+        #: count -- there is no `files_count` field in the real shape).
+        self.compare_files = None
+        #: The poster a GitHub commit status states, when a test seeds one under
+        #: a name a check run already carries.
+        self.status_creator = {"id": 999, "login": "ci-bot"}
+        #: The app a required check is bound to on this repository, as a ruleset
+        #: states it (`app_id`). None: the rule names the context alone, and any
+        #: app's green check of that name satisfies it. The harness repository
+        #: binds it, so a test that seeds that rule sets this.
+        self.required_app = None
+        #: The app the caller posts as: a token belongs to one app on GitHub.
+        self.posting_app = APP
+        self.app_ids = {APP: APP_ID, OTHER_APP: OTHER_APP_ID}
         #: Whether the caller may see a ruleset's bypass list (GitHub states it
         #: only to a caller allowed to see it; a test can hide it).
         self.bypass_visible = True
         #: Bitbucket's default reviewers, as the platform names them.
         self.owner = "owner"
+        #: The display name beside the owner's stable id, as a restriction states
+        #: both: the id is the account, the nickname is only what a person sees.
+        self.owner_nickname = "owner-nick"
         self.default_reviewers = [{"account_id": APP, "nickname": "gov"}]
         self.calls = []
 
@@ -142,7 +220,13 @@ class Platform:
             if "required_checks" in here:
                 contexts.append({"context": "suites"})
             if "governor_approval" in here:
-                contexts.append({"context": GOVERNOR_CHECK})
+                context = {"context": GOVERNOR_CHECK}
+                if self.required_app is not None:
+                    # the harness repository binds this context to the App that
+                    # writes it: another app's green check of the same name is
+                    # not the required check
+                    context["app_id"] = self.required_app
+                contexts.append(context)
             rules.append({"type": "required_status_checks", "source": "repo",
                           "parameters": {"required_status_checks": contexts}})
         if "no_deletion" in here:
@@ -167,7 +251,11 @@ class Platform:
         elif "pr_only" in here:
             add("push", users=[{"nickname": "agent"}, {"nickname": "owner"}])
         if "owner_only_merge" in here:
-            add("restrict_merges", users=[{"nickname": self.owner}])
+            # the platform names an account by its stable id **beside** the
+            # nickname it shows; a reader that matches the nickname is reading
+            # the display name, not the account (finding 17)
+            add("restrict_merges", users=[{"account_id": self.owner,
+                                           "nickname": self.owner_nickname}])
         if "required_checks" in here:
             add("require_passing_builds_to_merge", value=1)
         if "required_approvals" in here:
@@ -203,9 +291,54 @@ class Platform:
                 "settle_seconds": 0}
 
     # -- the state's own moves ---------------------------------------------
+    def stamp_of(self, fallback):
+        """The instant this write states: a recorded one, else the fixture's."""
+        return self.stamps.pop(0) if self.stamps else fallback
+
+    def required_checks_unsatisfied(self, number):
+        """The required contexts the head does not satisfy, as GitHub merges.
+
+        Only a context **bound to an app** (`app_id` on the rule) is judged here:
+        then a completed green check run **of that app** is the only thing that
+        satisfies it, which is the harness repository's rule and the one this
+        double answers for. An unbound context is left to the state's own answer
+        (`mergeable`): the frozen contract suite merges a pull request of a
+        repository whose rules name contexts with no app, and re-deriving that
+        answer would make this double refuse a merge the fixture itself states.
+        """
+        pr = self.prs[int(number)]
+        contexts = []
+        for rule in self.rules_for(pr["base_ref"]):
+            if rule.get("type") != "required_status_checks":
+                continue
+            contexts.extend((rule.get("parameters") or {}).get(
+                "required_status_checks") or ())
+        head = pr["head"]
+        runs = [one for one in self.checks.get(head, [])
+                if one.get("status") == "completed"
+                and str(one.get("conclusion")) in ("success", "neutral",
+                                                   "skipped")]
+        missing = []
+        for context in contexts:
+            name = str(context.get("context") or "")
+            bound = context.get("app_id")
+            if bound is None:
+                continue
+            if not any(one.get("name") == name
+                       and (one.get("app") or {}).get("id") == bound
+                       for one in runs):
+                missing.append(name)
+        return missing
+
+    def mergeable_of(self, number):
+        """What GitHub's `mergeable` says: the flag and the branch's rule."""
+        pr = self.prs[int(number)]
+        return bool(pr["mergeable"]
+                    and not self.required_checks_unsatisfied(number))
+
     def merges_cleanly(self, number):
         pr = self.prs[int(number)]
-        return (pr["state"] == "open" and pr["mergeable"]
+        return (pr["state"] == "open" and self.mergeable_of(number)
                 and pr["head"] in self.commits and pr["base"] in self.commits)
 
     def merge_now(self, number, merged_at=MERGED_AT):
@@ -359,7 +492,7 @@ class GitHub:
                 "title": one["title"], "body": one["body"],
                 "merged": merged,
                 "merged_at": "2026-12-24T12:00:00Z" if merged else None,
-                "mergeable": one["mergeable"],
+                "mergeable": s.mergeable_of(int(tail.split("/")[-1])),
                 "head": {"ref": one["head_ref"], "sha": one["head"]},
                 "base": {"ref": one["base_ref"], "sha": one["base"]},
                 "user": one["author"],
@@ -376,20 +509,34 @@ class GitHub:
                 return Answer(409, {"message": "Head branch was modified"})
             if one["state"] != "open":
                 return Answer(405, {"message": "Pull Request is not mergeable"})
+            unsatisfied = s.required_checks_unsatisfied(number)
+            if unsatisfied:
+                return Answer(405, {"message": "Required status check %r is "
+                                               "expected" % unsatisfied[0]})
             sha = s.merge_now(number)
             return Answer(200, {"merged": True, "sha": sha})
         if method == "GET" and re.fullmatch(r"/pulls/\d+/reviews", tail):
             number = int(tail.split("/")[2])
             return Answer(200, s.reviews.get(number, []))
         if method == "POST" and tail == "/check-runs":
+            summary = str((body.get("output") or {}).get("summary") or "")
+            if len(summary) > GITHUB_SUMMARY_TEXT:
+                # the real limit, enforced here: a run's summary takes 65535
+                # characters, and a text that does not fit is fitted, never cut
+                # (r18)
+                return Answer(422, {"message": "summary is longer than %d "
+                                               "characters"
+                                               % GITHUB_SUMMARY_TEXT})
             sha = str(body.get("head_sha") or "")
             s.next_check += 1
             run = {"id": s.next_check, "name": body.get("name"),
                    "head_sha": sha, "status": "completed",
                    "conclusion": body.get("conclusion"),
                    "output": body.get("output") or {},
-                   "app": {"slug": APP},
-                   "started_at": "2026-12-24T10:00:0%dZ" % (s.next_check % 10)}
+                   "app": {"slug": s.posting_app,
+                           "id": s.app_ids.get(s.posting_app, 0)},
+                   "started_at": s.stamp_of("2026-12-24T10:00:0%dZ"
+                                            % (s.next_check % 10))}
             s.checks.setdefault(sha, []).append(run)
             return Answer(201, run)
         if method == "GET" and re.fullmatch(r"/commits/[^/]+/check-runs", tail):
@@ -398,10 +545,15 @@ class GitHub:
             name = re.search(r"check_name=([^&]+)", query)
             if name:
                 rows = [one for one in rows if one["name"] == unquote(name.group(1))]
-            return Answer(200, {"total_count": len(rows), "check_runs": rows})
+            here, headers = page_of(rows, urlparse(url))
+            return Answer(200, {"total_count": len(rows), "check_runs": here},
+                          headers)
         if method == "GET" and re.fullmatch(r"/commits/[^/]+/statuses", tail):
             sha = tail.split("/")[2]
-            return Answer(200, list(s.statuses.get(sha, [])))
+            # the platform's own order for a commit's statuses: newest first
+            here, headers = page_of(list(reversed(s.statuses.get(sha, []))),
+                                    urlparse(url))
+            return Answer(200, here, headers)
         if method == "GET" and tail == "/search/issues":
             return Answer(200, {"items": []})
         if method == "GET" and re.fullmatch(r"/issues/\d+/comments", tail):
@@ -437,7 +589,9 @@ class GitHub:
                      "status": one["status"], "conclusion": one["conclusion"],
                      "run_started_at": one["started_at"]}
                     for rid, one in s.runs.items() if one["sha"] == sha]
-            return Answer(200, {"total_count": len(rows), "workflow_runs": rows})
+            here, headers = page_of(rows, urlparse(url))
+            return Answer(200, {"total_count": len(rows), "workflow_runs": here},
+                          headers)
         if method == "GET" and re.fullmatch(r"/actions/runs/[^/]+", tail):
             rid = tail.split("/")[3]
             one = s.runs.get(rid)
@@ -452,8 +606,9 @@ class GitHub:
             one = s.runs.get(rid)
             if one is None:
                 return Answer(404, {"message": "Not Found"})
-            return Answer(200, {"total_count": len(one["jobs"]),
-                                "jobs": one["jobs"]})
+            here, headers = page_of(list(one["jobs"]), urlparse(url))
+            return Answer(200, {"total_count": len(one["jobs"]), "jobs": here},
+                          headers)
         if method == "GET" and tail.startswith("/contents/"):
             rel = tail[len("/contents/"):]
             rev = re.search(r"ref=([^&]+)", query)
@@ -469,11 +624,17 @@ class GitHub:
             left_sha = s.branches.get(left, left)
             right_sha = s.branches.get(right, right)
             ahead, behind = _distance(s.commits, left_sha, right_sha)
-            files = _changed(s.commits, s.trees, left_sha, right_sha)
+            if s.compare_files is not None:
+                files = [{"filename": rel, "status": "modified",
+                          "additions": 1, "deletions": 0}
+                         for rel in s.compare_files]
+            else:
+                files = _changed(s.commits, s.trees, left_sha, right_sha)
+            # no `files_count`: the real answer states none, and a reader that
+            # needs one is reading a field the platform does not send
             return Answer(200, {"status": "ahead" if ahead else "identical",
                                 "ahead_by": ahead, "behind_by": behind,
-                                "files": files, "files_count": len(files),
-                                "commits": []})
+                                "files": files, "commits": []})
         raise Unrecorded("%s %s" % (method, url))
 
 
@@ -494,7 +655,9 @@ class Bitbucket:
         path = unquote(parsed.path)
         s = self.state
         api = "/2.0/repositories/%s" % s.repo
-        if path == "/user":
+        if path == "/2.0/user":
+            # the account endpoint is the API's own root (documented path), not
+            # the repository's: `hosts.BitbucketHost.identity` reads it there
             return Answer(200, {"uuid": "{me}", "account_id": "acc-gov",
                                 "nickname": "gov"})
         if not path.startswith(api):
@@ -531,15 +694,15 @@ class Bitbucket:
             return Answer(200, {"hash": sha, "message": one["message"],
                                 "date": one.get("date") or CREATED_AT})
         if method == "GET" and tail.startswith("/src/"):
+            # Bitbucket documents `/src/{commit}/{path}`: the first segment is a
+            # commit (or a branch/tag whose name has no slash), and nothing
+            # else. A ref carrying a slash cannot travel here — `/src/
+            # integration/s2/README.md` names the commit `integration` — so a
+            # client that holds a ref resolves it first (`/refs/branches/…`,
+            # r47). The double states what the platform states, no more.
             rest = tail[len("/src/"):]
-            rel, sha = "", ""
-            for name in sorted(s.branches, key=len, reverse=True):
-                if rest.startswith(name + "/"):
-                    sha, rel = s.branches[name], rest[len(name) + 1:]
-                    break
-            else:
-                rev, _, rel = rest.partition("/")
-                sha = s.branches.get(rev) or resolve(s, rev)
+            rev, _, rel = rest.partition("/")
+            sha = s.branches.get(rev) or resolve(s, rev)
             tree = s.commits.get(sha, {}).get("tree")
             blob = s.trees.get(tree, {}).get(rel)
             if blob is None:
@@ -641,21 +804,27 @@ class Bitbucket:
                                      "changes_requested"})
             words = {"open": "OPEN", "merged": "MERGED",
                      "closed": "DECLINED", "superseded": "SUPERSEDED"}
+            # the platform states a shortened hash here (12 characters) when a
+            # test asks for its real shape; the full one is on the commit
+            def named(sha):
+                if not sha:
+                    return sha
+                return sha[:12] if s.short_hashes else sha
             return Answer(200, {
                 "id": one["number"],
                 "state": words.get(one["state"], one["state"].upper()),
                 "author": {"account_id": "acc-agent"},
                 "source": {"branch": {"name": one["head_ref"]},
-                           "commit": {"hash": one["head"]}},
+                           "commit": {"hash": named(one["head"])}},
                 "destination": {"branch": {"name": one["base_ref"]},
-                                "commit": {"hash": one["base"]}},
+                                "commit": {"hash": named(one["base"])}},
                 "participants": participants,
                 "created_on": one.get("created_on"),
                 "updated_on": (one.get("updated_at")
                                or one.get("touched_on")
                                or one.get("merged_at")
                                or one.get("created_on")),
-                "merge_commit": ({"hash": one["merge_sha"][:12]}
+                "merge_commit": ({"hash": named(one["merge_sha"])}
                                  if one["merge_sha"] else None)})
         if method == "GET" and re.fullmatch(r"/pullrequests/\d+/merge", tail):
             one = s.prs.get(int(tail.split("/")[2]))
@@ -677,6 +846,10 @@ class Bitbucket:
             return Answer(200, {})
         if method == "DELETE" and re.fullmatch(r"/pullrequests/\d+/approve", tail):
             number = int(tail.split("/")[2])
+            if s.delete_status >= 400:
+                # the platform refused the call: our approval stays live
+                return Answer(s.delete_status, {"type": "error", "error": {
+                    "message": "the service could not answer"}})
             s.reviews[number] = [one for one in s.reviews.get(number, [])
                                  if one["state"] != "APPROVED"]
             return Answer(204)
@@ -685,16 +858,44 @@ class Bitbucket:
                 int(tail.split("/")[2]), [])})
         if method == "POST" and re.fullmatch(r"/commit/[^/]+/statuses", tail):
             sha = tail.split("/")[2]
+            description = str(body.get("description") or "")
+            if len(description) > BITBUCKET_STATUS_TEXT:
+                # the real limit, enforced here: a status takes 255 characters,
+                # and a longer text goes to a commit comment (r18)
+                return Answer(400, {"type": "error", "error": {
+                    "message": "description is longer than %d characters"
+                               % BITBUCKET_STATUS_TEXT}})
             s.next_comment += 1
             row = {"key": body.get("key"), "state": body.get("state"),
                    "name": body.get("name"),
-                   "description": body.get("description"),
+                   "description": description,
+                   "created_on": s.stamp_of("2026-12-24T10:00:%02dZ"
+                                            % (s.next_comment % 60)),
                    "creator": {"account_id": "acc-gov"}}
             s.statuses.setdefault(sha, []).append(row)
             return Answer(201, row)
         if method == "GET" and re.fullmatch(r"/commit/[^/]+/statuses", tail):
             sha = tail.split("/")[2]
-            return Answer(200, {"values": list(s.statuses.get(sha, []))})
+            # newest first, as the platform lists them
+            return Answer(200, {"values": list(reversed(s.statuses.get(sha, [])))})
+        if method == "POST" and re.fullmatch(r"/commit/[^/]+/comments", tail):
+            sha = tail.split("/")[2]
+            content = body.get("content") or {}
+            raw = str(content.get("raw") or "")
+            if len(raw) > BITBUCKET_COMMENT_TEXT:
+                # the real limit, enforced here: a comment takes 65535 characters
+                return Answer(400, {"type": "error", "error": {
+                    "message": "content is longer than %d characters"
+                               % BITBUCKET_COMMENT_TEXT}})
+            s.next_comment += 1
+            row = {"id": s.next_comment, "content": {"raw": raw},
+                   "user": {"account_id": "acc-gov", "nickname": "gov"},
+                   "created_on": "2026-12-24T10:00:%02dZ" % (s.next_comment % 60)}
+            s.commit_comments.setdefault(sha, []).append(row)
+            return Answer(201, row)
+        if method == "GET" and re.fullmatch(r"/commit/[^/]+/comments", tail):
+            sha = tail.split("/")[2]
+            return Answer(200, {"values": list(s.commit_comments.get(sha, []))})
         if method == "GET" and tail == "/branch-restrictions":
             rows = []
             for ref in s.present:
@@ -835,3 +1036,173 @@ def bitbucket_treeful(state, *, principal="", owner=""):
 
     return Treeful(bitbucket(state), state.repo, principal=principal,
                    owner=owner)
+
+
+# ---------------------------------------------------------------------------
+# the state in a file: a governor process of its own reads and writes it
+#
+# S3-O10's first missing fact: the fake family built its code host in the
+# process, so a killed governor left no object behind. The state is written
+# *before* the answer is returned and held for the delay a test arms, so a
+# governor killed inside a write leaves the object the platform holds while its
+# reply was never read -- the case the settle exists for.
+# ---------------------------------------------------------------------------
+_DELAY_SUFFIX = ".delay.json"
+
+
+def delay_path(path):
+    """The file a test arms with `{"seconds": n}`: the host holds each answer."""
+    return str(path) + _DELAY_SUFFIX
+
+
+def _delay_seconds(path):
+    try:
+        with open(delay_path(path), encoding="utf-8") as handle:
+            body = json.load(handle) or {}
+        return float(body.get("seconds") or 0.0)
+    except (OSError, ValueError, TypeError):
+        return 0.0
+
+
+def to_dict(state):
+    """The state as JSON: blobs base64, sets as sorted lists, PR keys as text."""
+    return {
+        "repo": state.repo,
+        "branches": dict(state.branches),
+        "commits": dict(state.commits),
+        "trees": dict(state.trees),
+        "blobs": {key: base64.b64encode(value).decode("ascii")
+                  for key, value in state.blobs.items()},
+        "prs": {str(key): value for key, value in state.prs.items()},
+        "reviews": {str(key): value for key, value in state.reviews.items()},
+        "comments": {str(key): value for key, value in state.comments.items()},
+        "checks": dict(state.checks),
+        "statuses": dict(state.statuses),
+        "present": {ref: sorted(names) for ref, names in state.present.items()},
+        "runs": dict(state.runs),
+        "next_pr": state.next_pr, "next_check": state.next_check,
+        "next_comment": state.next_comment, "next_ruleset": state.next_ruleset,
+        "rulesets": dict(state.rulesets), "required_app": state.required_app,
+        "posting_app": state.posting_app, "app_ids": dict(state.app_ids),
+        "bypass_visible": state.bypass_visible, "owner": state.owner,
+        "default_reviewers": list(state.default_reviewers),
+        "stamps": list(state.stamps), "short_hashes": state.short_hashes,
+        "delete_status": state.delete_status,
+        "compare_files": (None if state.compare_files is None
+                          else list(state.compare_files)),
+        "status_creator": dict(state.status_creator),
+        "calls": [list(one) for one in state.calls],
+    }
+
+
+def from_dict(data):
+    """A state from `to_dict`'s text; absent keys keep the fixture's defaults."""
+    state = Platform(present={})
+    state.repo = str(data.get("repo") or state.repo)
+    state.branches = dict(data.get("branches") or {})
+    state.commits = dict(data.get("commits") or {})
+    state.trees = dict(data.get("trees") or {})
+    state.blobs = {key: base64.b64decode(value)
+                   for key, value in (data.get("blobs") or {}).items()}
+    state.prs = {int(key): value for key, value in (data.get("prs") or {}).items()}
+    state.reviews = {int(key): value
+                     for key, value in (data.get("reviews") or {}).items()}
+    state.comments = {int(key): value
+                      for key, value in (data.get("comments") or {}).items()}
+    state.checks = dict(data.get("checks") or {})
+    state.statuses = dict(data.get("statuses") or {})
+    state.present = {ref: set(names)
+                     for ref, names in (data.get("present") or {}).items()}
+    state.runs = dict(data.get("runs") or {})
+    state.next_pr = int(data.get("next_pr") or 1)
+    state.next_check = int(data.get("next_check") or 900)
+    state.next_comment = int(data.get("next_comment") or 90)
+    state.next_ruleset = int(data.get("next_ruleset") or 100)
+    state.rulesets = {int(key): value
+                      for key, value in (data.get("rulesets") or {}).items()}
+    state.required_app = data.get("required_app")
+    state.posting_app = str(data.get("posting_app") or APP)
+    state.app_ids = {str(key): value
+                     for key, value in (data.get("app_ids") or {}).items()}
+    state.bypass_visible = bool(data.get("bypass_visible", True))
+    state.owner = str(data.get("owner") or "owner")
+    state.default_reviewers = list(data.get("default_reviewers") or [])
+    state.stamps = list(data.get("stamps") or [])
+    state.short_hashes = bool(data.get("short_hashes"))
+    state.delete_status = int(data.get("delete_status") or 204)
+    files = data.get("compare_files")
+    state.compare_files = None if files is None else list(files)
+    state.status_creator = dict(data.get("status_creator") or {
+        "id": 999, "login": "ci-bot"})
+    state.calls = [tuple(one) for one in (data.get("calls") or [])]
+    return state
+
+
+def save(state, path):
+    """Write the state atomically: a process killed mid-write leaves a whole file."""
+    text = json.dumps(to_dict(state), indent=1, sort_keys=True) + "\n"
+    temporary = str(path) + ".tmp"
+    with open(temporary, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write(text)
+    os.replace(temporary, path)
+
+
+def load(path):
+    with open(path, encoding="utf-8") as handle:
+        return from_dict(json.load(handle))
+
+
+class FileGitHub(GitHub):
+    """GitHub's dialect over one file: the write is saved, then the answer held.
+
+    The save lands before the answer, so a governor killed while it waits leaves
+    the object the platform holds and its intent `OUTCOME_UNKNOWN` -- the state
+    the restart's lookup settles. The delay is read from `delay_path` on every
+    write, so a test arms it from outside the process.
+    """
+
+    def __init__(self, path):
+        self.path = str(path)
+        super().__init__(load(self.path))
+
+    def __call__(self, method, url, headers, payload):
+        answer = super().__call__(method, url, headers, payload)
+        if method != "GET":
+            save(self.state, self.path)
+            seconds = _delay_seconds(self.path)
+            if seconds:
+                time.sleep(seconds)
+        return answer
+
+
+class FileBitbucket(Bitbucket):
+    """Bitbucket's dialect over one file: the write is saved, then held.
+
+    The same two facts as `FileGitHub`, in this dialect's own shapes: a build
+    status and a commit comment are the objects a findings list or a withdrawal
+    is, and a test that kills the writer between one of them and its answer
+    needs the platform to hold what the kill left behind.
+    """
+
+    def __init__(self, path):
+        self.path = str(path)
+        super().__init__(load(self.path))
+
+    def __call__(self, method, url, headers, payload):
+        answer = super().__call__(method, url, headers, payload)
+        if method != "GET":
+            save(self.state, self.path)
+            seconds = _delay_seconds(self.path)
+            if seconds:
+                time.sleep(seconds)
+        return answer
+
+
+def github_in_file(path):
+    """The GitHub dialect whose state is the file at `path` (read, saved, held)."""
+    return FileGitHub(path)
+
+
+def bitbucket_in_file(path):
+    """The Bitbucket dialect over the same file (read, saved, held)."""
+    return FileBitbucket(path)

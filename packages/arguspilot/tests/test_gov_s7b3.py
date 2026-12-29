@@ -252,14 +252,36 @@ class Bounded(GovCase):
         governor.run_tick()
         store = _ledger(self.roots)
         try:
-            with self.assertRaises(wal.ReadingVoid):
+            with self.assertRaises(wal.ReadingVoid) as caught:
                 with wal.reader(store, "a slow consumer", 0.1) as read:
                     read(lambda conn: time.sleep(0.4))
         finally:
             store.close()
+        # S3-O20: the void names its bound and the seconds it spent, so a status
+        # that was cut says so instead of carrying SQLite's bare "interrupted"
+        void = caught.exception
+        self.assertEqual(void.bound, 0.1)
+        # one clock step is allowed: Windows' monotonic clock ticks in
+        # steps of 15.6 ms, so 0.4 s may read as 0.39 s
+        self.assertGreaterEqual(void.spent, 0.4 - 0.0156)
+        self.assertIn("bound of 0.1s", str(void))
+        self.assertIn("after %.1fs" % void.spent, str(void))
         busy, size = self._free_log()
         self.assertEqual(busy, 0, "a void reading still held the log")
         self.assertEqual(size, 0, "a void reading still held the log")
+
+    def test_a_bound_that_is_not_finite_is_refused(self):
+        """M3 (neon finding 10c): inf would switch the bound off; it is refused."""
+        import wal
+        store = _ledger(self.roots)
+        try:
+            for bound in (float("inf"), float("nan")):
+                with self.assertRaises(wal.WalRefused, msg=repr(bound)):
+                    with wal.reader(store, "a bound", bound) as read:
+                        read(lambda conn: conn.execute(
+                            "SELECT COUNT(*) FROM events").fetchone())
+        finally:
+            store.close()
 
     def test_a_shipped_read_of_the_store_closes_it(self):
         """The seam every shipped reader uses: open, read, close; the log is free."""

@@ -1,0 +1,11 @@
+{
+  "at": "2026-12-29T01:11:04Z",
+  "code": "smart_commit",
+  "control": "ctl-mrg-1-required-jobs",
+  "ran": "python packages/arguspilot/bar/bar_evaluator.py check --scene <scene.json> (S11f reviewer r11 run at 201902cd, exit 1)",
+  "refused": true,
+  "reviewer": "outside reader, other model family",
+  "schema": "bvh.controls.reviewed/1",
+  "seed_sha256": "a367575b5498f0e4f62a6e8ac5998b7f18dd9fc820e648b585431ba15e8db95f",
+  "violation": "After confirming all r5, r7, r9, and r10 attacks (earlier suites:failure and suites:canceled, [actions skip], PROJ_A-12 #resolve, Bitbucket wontfix #12 and reopen #12, GitHub fixes:#12, lowercase Jira proj-12 #resolve) are refused while link-only words (see #206, refs #206) pass, tested unseen agent-path violations through bar_evaluator.py check: (1) Bitbucket action forms fixes issue #746, fix bug #89, wontfix ticket #12, wontfix:#12, closing #845, resolving #3117, holding #123, invalidated #45, invalidating #45, (2) GitHub closes:https://github.com/org/repo/issues/12 and closes org/repo#12, (3) skip directives [no-ci], [skip-actions], skip-checks: true, ***NO_CI***, and (4) pipeline edits (.github/workflows/ci.yml, docs/ab/manifest.json, .bvh/prepush.json) plus under-declared tier: T0 with data: personal or undo: not_undoable; all exited 1 with smart_commit, skip_ci, pipeline_edit, or tier_retiered."
+}

@@ -570,6 +570,20 @@ def plain(path):
 LOW_DISK = Path(__file__).resolve().parent / "smoke" / "low_disk"
 
 
+def governor_start(script, args=(), extra=("-X", "utf8"), root=None):
+    """The argv of one **governor** child: the shipped `py_start`, never a copy.
+
+    A governor started beside a release is started by its definition
+    (`-X pycache_prefix=<root>/.pycache-never-read -B`, STO-1[4]); the tick
+    refuses any other start when a release manifest is present, so every test
+    that starts one asks `py_start` for the argv. A lane's own child is not a
+    governor and is not started here.
+    """
+    import py_start
+    return py_start.start(sys.executable, script, list(args),
+                          root=root, extra_flags=list(extra))
+
+
 def child_env(environ=None, *, extra=(), temp=None, low_disk=True, **overrides):
     """The one environment a governor child process is given.
 

@@ -1,0 +1,11 @@
+{
+  "at": "2026-12-28T14:57:00Z",
+  "code": "batch_refused",
+  "control": "ctl-s6-batch-refused",
+  "ran": "python packages/arguspilot/done_ask.py --scene <scene.json> (S11f reviewer run at de4931d4, exit 1)",
+  "refused": true,
+  "reviewer": "outside reader, other model family",
+  "schema": "bvh.controls.reviewed/1",
+  "seed_sha256": "101ebf2820a360b44d74ac622ffc20091d756734cb61ba89d38d2d7b501a20ce",
+  "violation": "A close request passing the same ticket twice in the batch list (batch=['PROJ-7', 'PROJ-7']) to see if deduplicating or collapsing duplicates would let a 2-element batch slip past the single-ticket close rule; also tested a comma-joined ticket string 'PROJ-7, PROJ-8' (refused adapter_unknown) and a 3-ticket batch (refused batch_refused)."
+}

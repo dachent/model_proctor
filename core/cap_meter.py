@@ -28,7 +28,12 @@ comparing would count running agents twice. Instead:
     taken after it, whatever its state. A request is granted only while
     `used < new_starts`; a slot freed since the reading therefore gives nothing
     back until the next reading, and between two readings no more than
-    `new_starts` starts can happen.
+    `new_starts` starts can happen. Two ticks can share one second, so `taken_at`
+    alone cannot order a slot against the reading: every start records the
+    reading it was taken under on its slot (`note`), and a row in the reading's
+    own second counts only when that origin is this reading — a row that names
+    an older reading was taken before it, and charging it refused the
+    replacement start of a lane lost and restarted inside one second (S3-O19).
   * `cap` (stored in `cap_decisions`) = held slots that are not pending +
     `new_starts`, and 0 when paused. Falling capacity never takes a slot away;
     it only stops new starts.
@@ -127,8 +132,10 @@ _LATEST = ("SELECT rowid AS seq, * FROM cap_readings "
            "ORDER BY seq DESC LIMIT 1")
 # The rows no public LeaseStore call returns: ended slot rows (the no-give-back
 # rule counts them) and a session's lease history (held, reclaimed, released).
-_SLOT_ROWS = ("SELECT id, lane, session_id, taken_at, state FROM slot_leases "
-              "WHERE state='held' OR taken_at >= ?")
+# `note` carries the origin a start wrote on its slot — the reading it was taken
+# under — so a row in the reading's own second can be ordered by fact (S3-O19).
+_SLOT_ROWS = ("SELECT id, lane, session_id, taken_at, state, note "
+              "FROM slot_leases WHERE state='held' OR taken_at >= ?")
 _SESSION_LEASES = ("SELECT id, state, granted_at FROM leases WHERE "
                    "kind='session' AND lower(scope)=lower(?)")
 
@@ -679,7 +686,7 @@ class CapMeter:
 
         new_starts = min(terms[term]["slots"] for term in
                          ("ram", "disk", "wt_class", "provider"))
-        counts = self._slot_counts(reading_at, at)
+        counts = self._slot_counts(reading_at, at, row["id"])
         counts["settle_seconds"] = config["settle_seconds"]
         counts["reading_at"] = reading_at
         terms["slots"] = counts
@@ -696,13 +703,20 @@ class CapMeter:
         terms["cap"] = cap
         return cap, new_starts, paused, reasons, terms, reading_at
 
-    def _slot_counts(self, reading_at, now=None):
+    def _slot_counts(self, reading_at, now=None, reading_id=None):
         """The counts the grant rule needs, from the slot rows themselves.
 
         No public `LeaseStore` call returns ended slot rows, and the no-give-back
         rule counts them; this one read is the meter's only direct look at
         `slot_leases` (the store remains the only writer), bounded to the rows
         that can matter: held ones, and those taken since the settle window.
+
+        A row taken in the reading's own second is "since the reading" only when
+        it was taken under this reading, or carries no origin at all; a row
+        whose note names an older reading was taken before this reading was
+        recorded, so it belongs to the interval before it and charging it would
+        refuse a replacement start for a start the reading already saw end
+        (S3-O19: two ticks in one second).
         """
         reading = _parse_time(reading_at, "count")
         current = _parse_time(now, "count") if now is not None else None
@@ -720,7 +734,8 @@ class CapMeter:
                 if row["state"] == "held":
                     pending_old += 1          # unreadable: counts as pending
                 continue
-            if taken >= reading:
+            if taken > reading or (taken == reading and self._at_the_reading(
+                    row, reading_id)):
                 if row["state"] == "held":
                     starts += 1               # a held start since the reading
                     held_after += 1
@@ -742,6 +757,22 @@ class CapMeter:
         """The held slots, as the lease store has them; [] is legitimate."""
         self._require_open("slots")
         return self._leases.held_slots()
+
+    @staticmethod
+    def _at_the_reading(row, reading_id):
+        """A row in the reading's own second: is it since the reading?
+
+        A held start is (it consumes a start now, whatever its origin). An ended
+        one is since the reading only when it was taken under this reading, or
+        carries no origin; a row that names an older reading was taken before
+        this reading was recorded.
+        """
+        if row["state"] == "held":
+            return True
+        if reading_id is None:
+            return True
+        taken_under = _taken_under(row["note"])
+        return taken_under is None or taken_under == reading_id
 
     def _session_rows(self, session_id):
         return self._query("sweep", _SESSION_LEASES,
@@ -921,15 +952,19 @@ class CapMeter:
                     f"lane {lane}, session {session_id}: the reading allows no "
                     f"new start (0 of 0): "
                     + json.dumps(list(decision.reasons), sort_keys=True))
-            counts = self._slot_counts(decision.reading_at, decision.at)
+            counts = self._slot_counts(decision.reading_at, decision.at,
+                                       decision.reading_id)
             if counts["used"] >= decision.new_starts:
                 raise ifc.InterfaceRefused(
                     INTERFACE, "request_slot", ifc.CAP_EXCEEDED,
                     f"lane {lane}, session {session_id}: "
                     f"{counts['used']} start(s) of {decision.new_starts} are "
                     f"already used by this reading")
-            slot = self._leases.acquire_slot(lane, session_id, agent, ttl)
-            fresh = self._slot_counts(decision.reading_at, decision.at)
+            slot = self._leases.acquire_slot(
+                lane, session_id, agent, ttl,
+                note=_reading_note(decision.reading_id))
+            fresh = self._slot_counts(decision.reading_at, decision.at,
+                                      decision.reading_id)
             if fresh["used"] > decision.new_starts:
                 self._back_out(slot, session_id)
                 raise ifc.InterfaceRefused(
@@ -938,6 +973,27 @@ class CapMeter:
                     f"of {decision.new_starts} after the insert; this request "
                     f"released its own slot {slot.slot_id} again")
             return slot
+
+
+def _reading_note(reading_id):
+    """The origin a start writes on its slot: the reading it was taken under."""
+    if not reading_id:
+        return None
+    return json.dumps({"reading": reading_id}, sort_keys=True)
+
+
+def _taken_under(note):
+    """The reading id a slot's note names, or None when it names none."""
+    if not note:
+        return None
+    try:
+        value = json.loads(note)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(value, dict):
+        return None
+    found = value.get("reading")
+    return found if isinstance(found, str) and found else None
 
 
 def _reason(term, reason, detail=None):

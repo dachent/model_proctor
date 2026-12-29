@@ -690,6 +690,16 @@ class StrictTracker:
                                        ifc.ADAPTER_UNKNOWN, key)
         return expected
 
+    def principal_account(self):
+        """The account this fake's own writes go as: `author`, as the real one answers.
+
+        The shipped adapter answers the platform's "myself" call; the fake's own
+        posts carry `author` as their author id, so that is what it is
+        authenticated as. `""` is "the platform cannot state it" — the drift
+        then names the identity as not checked (LED-4#0), never a silent pass.
+        """
+        return str(getattr(self, "author", "author") or "")
+
 
 _TICKET_STATES = ("PLAN_DRAFT", "PLAN_PUBLISHED", "PLAN_VERIFIED", "CODING",
                   "VERIFY", "REVIEW", "INTEGRATE", "DONE")

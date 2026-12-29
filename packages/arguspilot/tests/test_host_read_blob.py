@@ -74,6 +74,35 @@ class Bitbucket(unittest.TestCase):
     def setUp(self):
         self.state = platform_double.platform()
 
+    def test_a_branch_with_a_slash_is_read_at_its_commit(self):
+        """r47: `/src/{commit}/{path}` takes no ref that carries a slash.
+
+        Bitbucket documents the first path segment as a commit, so
+        `/src/integration/s2/README.md` would name the commit `integration`. The
+        adapter resolves the ref through `/refs/branches/` once and reads the
+        blob at the commit it named — one state for the read.
+        """
+        branch = "integration/s2"
+        self.state.branches[branch] = platform_double.BASE_SHA
+        inner = platform_double.bitbucket(self.state)
+        asked = []
+
+        def transport(method, url, headers, body):
+            asked.append((method, url))
+            return inner(method, url, headers, body)
+
+        host = hosts.BitbucketHost(transport, REPO, principal="gov-bot")
+        self.assertEqual(host.read_blob(branch, "README.md"), b"the base\n")
+        urls = [url for _method, url in asked]
+        self.assertTrue([one for one in urls
+                         if one.endswith("/refs/branches/integration%2Fs2")],
+                        urls)
+        self.assertTrue([one for one in urls
+                         if one.endswith("/src/%s/README.md"
+                                         % platform_double.BASE_SHA)], urls)
+        self.assertFalse([one for one in urls if "/src/integration/s2/" in one],
+                         "the ref travelled where the platform cannot read it")
+
     def test_a_404_is_the_platform_stating_the_absence(self):
         host = hosts.BitbucketHost(platform_double.bitbucket(self.state), REPO,
                                    principal="gov-bot")

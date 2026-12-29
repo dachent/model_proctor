@@ -9,8 +9,23 @@ takes it.
 Run: python -m unittest discover -s packages/arguspilot/tests -v
 """
 import json
+import os
 import sys
 import unittest
+
+
+#: The `BVH_PATH_STATE` this file found, so a test's state never leaks into the
+#: next file: a helper sets the environment to its own temp state, and n49 shows
+#: what a leak costs (a later file's doctor reads a state nobody named).
+_STATE_AT_IMPORT = os.environ.get("BVH_PATH_STATE")
+
+
+def tearDownModule():
+    """Put `BVH_PATH_STATE` back after this file's tests."""
+    if _STATE_AT_IMPORT is None:
+        os.environ.pop("BVH_PATH_STATE", None)
+    else:
+        os.environ["BVH_PATH_STATE"] = _STATE_AT_IMPORT
 from pathlib import Path
 
 from _support import PKG, REPO_ROOT
@@ -19,6 +34,7 @@ sys.path.insert(0, str(REPO_ROOT / "core"))
 sys.path.insert(0, str(PKG))
 sys.path.insert(0, str(PKG / "bar"))
 
+import hooks_check  # noqa: E402
 import inventory  # noqa: E402
 import manifest  # noqa: E402
 import suite  # noqa: E402
@@ -143,18 +159,35 @@ class Environment(unittest.TestCase):
 class Hooks(unittest.TestCase):
     """CTL-4 before a push: the hook the file names, or a refusal with its code."""
 
-    def repo(self, folder, hooks_path=None, hook=False):
+    #: The harness's own hook, byte for byte (43): `hook_is_shipped` compares its
+    #: digest, and `GATE_HOOK_SH` is a copy that has drifted from the file.
+    HONEST = (REPO_ROOT / ".githooks" / "pre-push").read_text(encoding="utf-8")
+
+    def repo(self, folder, hooks_path=None, hook=False, text=None, commit=False):
         import subprocess
         subprocess.run(["git", "init", "-q", str(folder)], check=True,
                        capture_output=True, timeout=120)
+        subprocess.run(["git", "config", "bvh.harness", str(REPO_ROOT)],
+                       cwd=str(folder), check=True, capture_output=True,
+                       timeout=120)
+
+        def git(*argv):
+            subprocess.run(["git", *argv], cwd=str(folder), check=True,
+                           capture_output=True, timeout=120)
+        if commit:
+            (Path(folder) / "README.md").write_text("a fixture\n",
+                                                    encoding="utf-8")
+            git("-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                "add", "README.md")
+            git("-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                "commit", "-qm", "the base")
         if hooks_path is not None:
-            subprocess.run(["git", "config", "core.hooksPath", hooks_path],
-                           cwd=str(folder), check=True, capture_output=True,
-                           timeout=120)
+            git("config", "core.hooksPath", hooks_path)
         if hook:
-            target = Path(folder) / ".git" / "hooks" / "pre-push"
+            target = Path(folder) / hooks_path / "pre-push" \
+                if hooks_path else Path(folder) / ".git" / "hooks" / "pre-push"
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8",
+            target.write_text(text or self.HONEST, encoding="utf-8",
                               newline="")
         return folder
 
@@ -179,10 +212,65 @@ class Hooks(unittest.TestCase):
             self.assertEqual(answer.ran, (), "a step ran before the hook was read")
             self.assertEqual(runner.order, [])
 
-            # the clean twin: a hooks path with the hook on disk passes
-            tree = self.repo(P(tmp) / "twin", hooks_path=".git/hooks", hook=True)
+            # the clean twin: a hooks path, the hook on disk and the probe
+            # record made on exactly that folder — the push goes on
+            import hooks_check
+            state = P(tmp) / "state"
+            state.mkdir()
+            os.environ["BVH_PATH_STATE"] = str(state)
+            self.addCleanup(os.environ.pop, "BVH_PATH_STATE", None)
+            tree = self.repo(P(tmp) / "twin", hooks_path=".git/hooks",
+                             hook=True, commit=True)
+            body = hooks_check.record(str(tree))
+            self.assertIsNone(body["code"], body)
             twin = manifest.run(self.asked(), runner=Runner(), cwd=str(tree))
             self.assertTrue(twin.ok, twin.as_dict())
+
+    def test_a_hook_nobody_has_shown_refusing_stops_the_push(self):
+        """The pair to the twin: the shipped hook with no passing record is
+        stopped, and a record made on it lets the push go on."""
+        import tempfile
+        from pathlib import Path as P
+        with tempfile.TemporaryDirectory(prefix="prepush-unproven-") as tmp:
+            import hooks_check
+            state = P(tmp) / "state"
+            state.mkdir()
+            os.environ["BVH_PATH_STATE"] = str(state)
+            self.addCleanup(os.environ.pop, "BVH_PATH_STATE", None)
+            tree = self.repo(P(tmp) / "tree", hooks_path=".git/hooks",
+                             hook=True, commit=True)
+            answer = manifest.run(self.asked(), runner=Runner(), cwd=str(tree))
+            self.assertFalse(answer.ok, answer.as_dict())
+            self.assertEqual(answer.codes, ["hooks_refused"])
+            self.assertIn("was never shown refusing", answer.problems[0].detail)
+            self.assertIn("--record", answer.problems[0].detail)
+            body = hooks_check.record(str(tree))
+            self.assertIsNone(body["code"], body)
+            again = manifest.run(self.asked(), runner=Runner(), cwd=str(tree))
+            self.assertTrue(again.ok, again.as_dict())
+
+    def test_a_delegating_hook_with_a_working_helper_is_not_the_hook(self):
+        """43 (red first): the push check read the record only, so a delegating
+        hook with a working helper and a standing record passed."""
+        import tempfile
+        from pathlib import Path as P
+        with tempfile.TemporaryDirectory(prefix="prepush-delegating-") as tmp:
+            import hooks_check
+            state = P(tmp) / "state"
+            state.mkdir()
+            os.environ["BVH_PATH_STATE"] = str(state)
+            self.addCleanup(os.environ.pop, "BVH_PATH_STATE", None)
+            hook = ("#!/bin/sh\nHARNESS=$(git config --get bvh.harness)\n"
+                    "exec python \"$HARNESS/core/hooks_check.py\" --pre-push "
+                    "--remote \"${1:-}\" --url \"${2:-}\" --repo .\n")
+            tree = self.repo(P(tmp) / "tree", hooks_path=".git/hooks",
+                             hook=True, commit=True, text=hook)
+            body = hooks_check.record(str(tree))
+            self.assertIsNone(body["code"], body)          # a standing record
+            answer = manifest.run(self.asked(), runner=Runner(), cwd=str(tree))
+            self.assertFalse(answer.ok, answer.as_dict())
+            self.assertEqual(answer.codes, ["hooks_refused"])
+            self.assertIn("hook_not_shipped", answer.problems[0].detail)
 
     def test_a_file_that_does_not_ask_checks_no_hook(self):
         body = json.loads(prepush())

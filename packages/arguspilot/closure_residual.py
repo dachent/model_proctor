@@ -253,8 +253,13 @@ def ticket_of(conn, ticket):
                   lane=lane, session_id=session_id)
 
 
-def _owned(conn, owner, ticket):
-    """Another ticket that exists and is not DONE owns the residual."""
+def owned_by(conn, owner, ticket):
+    """Another ticket that exists and is not DONE owns the residual.
+
+    One rule for residuals and findings (CLO-3, r33). The named limit: the owner
+    is looked up in **this project's own store**, so a ticket of another project
+    or another tracker is no owner here, and the row is refused.
+    """
     if not isinstance(owner, str) or not owner.strip():
         return False
     if owner == ticket:
@@ -333,7 +338,7 @@ def _remote_writes(path, conn, ticket, sources, residuals, own_intents):
         residuals.append(Residual(
             "remote_write", intent.intent_id,
             owner if isinstance(owner, str) else None,
-            _owned(conn, owner, ticket.key),
+            owned_by(conn, owner, ticket.key),
             f"{intent.kind} for {intent.target!r} is {intent.state} (LED-4)"))
     return settling
 
@@ -414,11 +419,15 @@ def _findings(conn, ticket, sources, residuals):
     sources.append(Source("findings", "read", f"{len(open_findings)} open",
                           len(open_findings)))
     for finding in open_findings:
+        if finding.source == "council":
+            # CLO-3 R24 (COU-4, r33/r35): a council finding neither holds nor
+            # needs a ticket -- it is listed in the Done ask, never a residual
+            continue
         owner = finding.owner_ticket
         residuals.append(Residual(
             "findings", finding.finding_id,
             owner if isinstance(owner, str) else None,
-            _owned(conn, owner, ticket.key),
+            owned_by(conn, owner, ticket.key),
             f"{finding.source} finding still open: {finding.summary}"))
 
 

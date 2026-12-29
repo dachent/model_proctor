@@ -381,7 +381,10 @@ def cmd_drift(args):
                        for one in entries or ()]
     reader = drift.Reader(read=lambda ref: stated.get(ref, ()),
                           expected=body.get("expected") or {})
-    one = reader.tick(now=body.get("now") or 1000.0, refs=tuple(refs),
+    # MRG-4: every onboarded ref is read, even one this file does not list
+    one = reader.tick(now=body.get("now") or 1000.0,
+                      refs=drift.with_expected(tuple(refs),
+                                               body.get("expected") or {}),
                       tags=tuple(body.get("tags") or ()),
                       recorded_tags=tuple(body.get("recorded_tags") or ()))
     document = one.as_dict()

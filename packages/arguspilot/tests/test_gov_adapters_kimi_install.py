@@ -20,6 +20,8 @@ import time
 import unittest
 from pathlib import Path
 
+import gov_kit  # noqa: E402
+
 _HERE = Path(__file__).resolve().parent
 _PKG = _HERE.parent
 _REPO = _PKG.parents[1]
@@ -130,18 +132,29 @@ class Installed(unittest.TestCase):
         self.host.stdin.flush()
         return json.loads(self.host.stdout.readline())
 
-    def credentials(self, argv):
+    def credentials(self, argv, tracker_argv=None):
         path = self.tmp / "credentials.json"
+        profiles = {"code-host": argv,
+                    "jira": tracker_argv or [sys.executable, "-c", "print()"]}
         path.write_text(json.dumps({"profile": "code-host",
-                                    "profiles": {"code-host": argv}}),
-                        encoding="utf-8")
+                                    "profiles": profiles}), encoding="utf-8")
         return path
 
     def transports(self):
+        # r24 (13)/r33: the tracker's transport is the shipped REST v3 one; the
+        # installer refuses `tracker_transport`, and the code host keeps its own
         path = self.tmp / "transports.json"
         path.write_text(json.dumps({
-            "tracker_transport": "kimi_fixtures:tracker_transport",
             "code_transport": "kimi_fixtures:code_transport"}), encoding="utf-8")
+        return path
+
+    def tracker(self):
+        """The tracker's own names, as the owner sets them for a Jira site."""
+        path = self.tmp / "tracker.json"
+        path.write_text(json.dumps({
+            "tracker_site": "https://bvh-install-selftest.atlassian.net",
+            "tracker_account": "selftest@example.invalid",
+            "tracker_credential_profile": "jira"}), encoding="utf-8")
         return path
 
     def settings(self):
@@ -184,27 +197,31 @@ class Installed(unittest.TestCase):
              "--project", str(self.project),
              "--credentials", str(self.credentials(argv)),
              "--transports", str(self.transports()),
+             "--tracker", str(self.tracker()),
              "--settings", str(self.settings())],
             capture_output=True, text=True, encoding="utf-8", timeout=420,
             cwd=str(_REPO), env=self.env())
         return done
 
     def config(self):
-        path = self.root / "releases" / REVISION / "config.json"
+        # the owner's file beside the releases, not inside the locked release
+        path = self.root / "config.json"
         self.assertTrue(path.is_file(), "the installer wrote no config")
         return json.loads(path.read_text(encoding="utf-8")), path
 
     def first_tick(self, config_path):
         """The release's own config, its own entry point, as a process."""
         done = subprocess.run(
-            [sys.executable, "-X", "utf8", str(_HERE / "kimi_fixtures.py"),
-             "--config", str(config_path), "--once"],
+            gov_kit.governor_start(_HERE / "kimi_fixtures.py",
+                                   ["--config", config_path, "--once"]),
             capture_output=True, text=True, encoding="utf-8", timeout=300,
             cwd=str(_REPO), env=self.env())
-        try:
-            return done, json.loads(done.stdout)
-        except ValueError:
-            self.fail("no JSON report: %r" % (done.stderr[-800:],))
+        for stream in (done.stdout, done.stderr):
+            try:
+                return done, json.loads(stream)
+            except ValueError:
+                continue
+        self.fail("no JSON report: %r" % (done.stderr[-800:],))
 
     # -- the proof ---------------------------------------------------------
     def test_the_installed_form_starts_and_ticks(self):
@@ -225,21 +242,23 @@ class Installed(unittest.TestCase):
                          "argv only: no value is written")
         self.assertTrue(body["project_sha256"])
         done, report = self.first_tick(path)
-        self.assertEqual(done.returncode, 0,
-                         (done.stderr[-800:], json.dumps(report)[:1200]))
-        self.assertEqual(report["adapters"]["family"], "kimi-code")
-        self.assertEqual(report["adapters"]["tracker"], "JiraTrackerAdapter")
-        # the installed config pages once through the tracker: the whole path —
-        # family, gate, remote-write intents, the recorded platform
-        paged = [one for one in report["pages"]
-                 if one.get("code") == "release_changed"]
-        self.assertEqual(len(paged), 1, report["pages"])
+        # r33: the tracker is the shipped REST v3 one, so the release reaches the
+        # network and is refused before any request -- the credential profile the
+        # owner's mapping holds answers nothing, and the refusal names it. That is
+        # the furthest honest point offline: the site rule is https://<label>
+        # .atlassian.net, and no switch in the product points it at 127.0.0.1
+        # (the injected seam is refused outside the selftest token).
+        self.assertNotEqual(done.returncode, 0)
+        self.assertEqual(report.get("state"), "refused", report)
+        self.assertEqual(report.get("code"), "adapter_refused", report)
+        self.assertIn("credential profile 'jira' answered nothing",
+                      report.get("detail") or "", report)
+        # the stand-in's scene was never touched: nothing was written
         body_scene = json.loads(self.scene_path.read_text(encoding="utf-8"))
         comments = [row for ticket in body_scene["tickets"].values()
                     for row in ticket.get("comments") or ()
                     if "bvh:page:" in row["body"]]
-        self.assertEqual(len(comments), 1,
-                         "one page, written once: %s %s" % (comments, paged))
+        self.assertEqual(comments, [])
         # and the hash the installer wrote is the rule: a changed file is refused
         import adapters
         import interfaces as ifc
@@ -256,6 +275,55 @@ class Installed(unittest.TestCase):
             self.assertIn("not the one accepted", exc.detail)
         else:
             self.fail("a project config the installer did not accept was built")
+
+
+class TrackerTransportRefused(unittest.TestCase):
+    """r34: the shipped installer refuses a tracker transport, by name.
+
+    The tracker speaks Jira Cloud REST v3 through the shipped transport (r24 13);
+    a `tracker_transport` factory is not written and the install refuses. This
+    holds the refusal itself: a lane that loosens it makes this node red.
+    """
+
+    def test_the_shipped_installer_refuses_a_tracker_transport(self):
+        tmp = Path(tempfile.mkdtemp(prefix="wire-c-transport-"))
+        self.addCleanup(__import__("shutil").rmtree, str(tmp), True)
+        transports = tmp / "transports.json"
+        transports.write_text(json.dumps({
+            "tracker_transport": "kimi_fixtures:tracker_transport",
+            "code_transport": "kimi_fixtures:code_transport"}), encoding="utf-8")
+        runtime = tmp / "runtime"
+        runtime.mkdir(exist_ok=True)
+        (runtime / "python.exe").write_bytes(b"MZ")
+        # the governor's roots move with BVH_ROOT: the release is only written
+        # inside the tree the lock may name
+        harness = tmp / "harness"
+        root = harness / "gov"
+        root.mkdir(parents=True)
+        for name in ("wt", "cache", "sessions"):
+            (harness / name).mkdir(parents=True, exist_ok=True)
+        env = dict(os.environ)
+        env["BVH_ROOT"] = str(harness)
+        env[selftest_gate.ENV] = jira_adapter.selftest_token()
+        done = subprocess.run(
+            [sys.executable, "-X", "utf8", str(_REPO / "scripts" / "install.py"),
+             "--governor-release", REVISION, "--gov-root", str(root),
+             "--repo-root", str(_REPO), "--no-first-tick",
+             "--runtime", str(runtime),
+             "--project", str(fx.project_file(tmp)),
+             "--transports", str(transports)],
+            capture_output=True, text=True, encoding="utf-8", timeout=300,
+            cwd=str(_REPO), env=env)
+        self.assertNotEqual(done.returncode, 0,
+                            (done.stdout[-600:], done.stderr[-600:]))
+        said = (done.stdout or "") + (done.stderr or "")
+        self.assertIn("tracker_transport", said)
+        # the refusal's OWN reason, not the generic unknown-key one: the tracker
+        # speaks Jira Cloud REST v3 through the shipped transport
+        self.assertIn("speaks Jira Cloud REST", said)
+        # and nothing was written: no config, no release
+        self.assertFalse((root / "config.json").exists(),
+                         "the refused install wrote a config")
 
 
 class Upgrade(unittest.TestCase):
@@ -278,14 +346,22 @@ class Upgrade(unittest.TestCase):
 
     def test_a_second_release_over_one_store_records_its_import_once(self):
         import incidents_store
+        import install_release
         import state_schema
         root = self.tmp / "gov1"
         root.mkdir()
         first = self.write(root, "aaa")
         second = self.write(root, "bbb")
-        self.assertTrue(Path(first).is_file() and Path(second).is_file(),
-                        "an upgrade installs: %s" % ([first, second],))
-        conn = state_schema.open_control(root / "control.db", create=False)
+        # one config, the owner's file beside the releases: the second release
+        # rewrites it rather than leaving a copy inside the first's locked folder
+        self.assertEqual(first, second, "an upgrade keeps one config: %s"
+                         % ([first, second],))
+        self.assertEqual(Path(first), install_release.config_path(root))
+        body = json.loads(Path(second).read_text(encoding="utf-8"))
+        self.assertEqual(body["manifest"], str(root / "releases" / "bbb"
+                                               / "release-manifest.json"))
+        conn = state_schema.open_control(root / "state" / "control.db",
+                                        create=False)
         try:
             self.assertEqual(incidents_store.source(conn), "control.db",
                              "one store, one import record")
@@ -300,7 +376,9 @@ class Upgrade(unittest.TestCase):
         import state_schema
         root = self.tmp / "gov2"
         root.mkdir()
-        store = state_schema.open_control(root / "control.db", create=True)
+        (root / "state").mkdir()
+        store = state_schema.open_control(root / "state" / "control.db",
+                                         create=True)
         try:
             where = incidents_migrate.store_path(store)
         finally:

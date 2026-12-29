@@ -1,0 +1,31 @@
+{
+  "entries": [
+    {
+      "digest": "09e2763f9d50caba033b1d5c6df758544a23504f33d92dd1e7ebd6dc16cfa2f3",
+      "path": "docs/controls/calibration-corpus/cases/secret-assignment.txt",
+      "rule": "provider-key-assignment"
+    },
+    {
+      "digest": "9c4ee608b5b4518b77bd7f32bd3e1d84b9c36c418cc48da2a91787765c944b3b",
+      "path": "docs/controls/calibration-corpus/cases/secret-aws.txt",
+      "rule": "aws-access-key-id"
+    },
+    {
+      "digest": "f56bae0723ef93a6432a65b5ac659bcf291e5db235c0afb2efc1c0008f7daef9",
+      "path": "docs/controls/calibration-corpus/cases/secret-bearer.txt",
+      "rule": "bearer-token"
+    },
+    {
+      "digest": "4b82f7466cc183e24dffcc235b8622f6795176c22f72aedf45584003e440f78f",
+      "path": "docs/controls/registry/core__outbound_gate.json",
+      "rule": "aws-access-key-id"
+    },
+    {
+      "digest": "ba94fef946060f5e556722d1f1f4e5e6de65a57de8a3f830c8f130b58031e523",
+      "path": "docs/controls/registry/core__outbound_gate.json",
+      "rule": "github-token"
+    }
+  ],
+  "note": "known fixtures in this tree, reviewed by hand; a hit matches on path, rule and digest",
+  "schema": "bvh.scan-reviewed/1"
+}

@@ -1,0 +1,5 @@
+{
+  "schema": "bvh.controls.exempt/1",
+  "module": "core/serial_run.py",
+  "reason": "the serial CI leg: it runs the reviewed list alone and writes the record the flip rules read; its refusals (serial_repo_unreadable, serial_commit_missing, serial_archive_failed, serial_command_invalid) are shown by core/tests/test_serial_run.py, and the gate's own decisions are the ctl-5 rows; a seed would need a second repository and a real commit per entry"
+}

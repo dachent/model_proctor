@@ -337,6 +337,35 @@ class Scan(unittest.TestCase):
         self.assertEqual(answer.keys(), ["A-1"])
         self.assertEqual(answer.blocked[0]["key"], "A-2")
 
+    def test_a_forbidden_and_a_missing_blocker_are_named_apart(self):
+        """TRK-1#1 (audit-jb8): a 403 and a 404 both block, each by its own name.
+
+        The sentence names two protocol answers -- a read the tracker forbids
+        (403) and a ticket it does not have (404). Both block the dependent; the
+        product carries the distinction in the blocker's cause (a refusal's own
+        words vs "no such ticket"), and a selected key's absence by its own name
+        (`selected_key_missing`).
+        """
+        adapter = FakeTracker(
+            [ticket("A-1", dependencies=("OLD-1", "OLD-2"))],
+            offboard={"OLD-1": ifc.InterfaceRefused(
+                "TrackerAdapter", "read_ticket", ifc.ADAPTER_REFUSED,
+                "403 Forbidden")})
+        answer = readiness.judge(readiness.scan(adapter, config()))
+        rows = {one.get("key"): one for one in answer.blocked}
+        self.assertEqual(rows["A-1"]["reason"], "blocker_unknown", rows["A-1"])
+        self.assertEqual(rows["A-1"]["blocker"], "OLD-1", rows["A-1"])
+        self.assertEqual(rows["OLD-1"]["reason"], "read_fault", rows["OLD-1"])
+        self.assertEqual(rows["OLD-2"]["reason"], "unreadable", rows["OLD-2"])
+        self.assertIn("no such ticket", str(rows["OLD-2"].get("cause")),
+                      rows["OLD-2"])
+        self.assertNotEqual(rows["OLD-1"]["reason"], rows["OLD-2"]["reason"],
+                            "a forbidden read and a missing ticket get one name")
+        selected = readiness.judge(readiness.scan(
+            FakeTracker([ticket("A-1")], single={"A-2": None}), config()))
+        self.assertEqual(selected.blocked[0]["reason"], "selected_key_missing",
+                         selected.blocked)
+
     def test_every_page_is_read_and_two_reads_agree(self):
         adapter = FakeTracker([ticket("A-1"), ticket("A-2")], cap=1)
         body = readiness.scan(adapter, config())

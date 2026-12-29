@@ -31,6 +31,7 @@ for _path in (_CORE, _PKG):
 
 import interfaces as ifc  # noqa: E402
 import bar_evaluator as evaluator  # noqa: E402
+import refs  # noqa: E402
 import refusal  # noqa: E402
 
 INTERFACE = "Admission"
@@ -146,7 +147,21 @@ def check(read, record, cfg=None, *, waivers=None):
                          tested_tree=tested, tested_head=head,
                          sprint=str(cfg.get("sprint") or ""), read=read)
     pr = read.pr
-    if str(pr.base_ref) != MAIN:
+    # MRG-5 (reviewer's rows 4 and r34): the base is compared with the names the
+    # project declares -- here `main` -- after removing ONE known prefix
+    # (`refs/heads/`, `refs/remotes/<declared remote>/`, `<declared remote>/`).
+    # Anything else, other letter case included, is an unknown base: refused by
+    # name, never "not main" (which would let it pass as a step PR).
+    try:
+        into_main = refs.declared(pr.base_ref, names=(MAIN,),
+                              call="admission") == MAIN
+    except Exception as exc:                       # noqa: BLE001 - named
+        log.add("ref_unknown", pr.base_ref,
+                "the base cannot be read as a declared name (%s): %s"
+                % (getattr(exc, "code", None) or type(exc).__name__,
+                   getattr(exc, "detail", "") or ""))
+        into_main = False
+    if not into_main:
         log.add("verdict_missing", pr.base_ref,
                 "an admission PR's base is %r, not %r" % (pr.base_ref, MAIN))
     registered = cfg.get("registered_branch")

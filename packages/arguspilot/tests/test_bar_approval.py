@@ -30,6 +30,7 @@ import remote_writes  # noqa: E402
 import state_schema as schema  # noqa: E402
 import lease_store as leases_module  # noqa: E402
 import approval  # noqa: E402
+import refusal  # noqa: E402
 import bar_evaluator as evaluator  # noqa: E402
 import evidence  # noqa: E402
 import inventory  # noqa: E402
@@ -270,6 +271,8 @@ class Once(unittest.TestCase):
 
 class Windows(unittest.TestCase):
     def test_a_push_between_the_read_and_the_approval_leaves_no_approval(self):
+        """r20 (4): the write ends in doubt and the head has moved -- the re-read
+        sees it and the approval is withdrawn, the safe side; nothing stands."""
         bed = Bed(self)
         read = bed.read()
         verdict = bed.verdict(read)
@@ -280,7 +283,8 @@ class Windows(unittest.TestCase):
         bed.host.refs["topic"] = moved
         one = approval.approve_one(bed.gated, read, verdict, writer=bed.writer,
                                    outcome_path=bed.outcome, settle=30)
-        self.assertEqual(one.state, "unknown", one.as_dict())
+        self.assertEqual(one.state, "revoked", one.as_dict())
+        self.assertIn("push_in_window", one.codes, one.as_dict())
         self.assertNotIn("approved", [a for values in bed.host.approvals.values()
                                       for a in values])
 
@@ -331,24 +335,258 @@ class Findings(unittest.TestCase):
         self.assertEqual(listed.state, "approved", listed.as_dict())
         one = approval.approve_one(bed.gated, read, verdict, writer=bed.writer,
                                    outcome_path=bed.outcome, settle=30)
-        self.assertTrue(one.state, "approved")
+        self.assertEqual(one.state, "approved")
         names = [entry[1] for entry in bed.host.checks]
         self.assertIn(approval.FINDINGS_CHECK, names)
 
-    def test_a_council_pass_on_a_red_pr_gives_nothing(self):
-        # There is no input a council verdict could arrive through: the verdict
-        # is computed from the read alone, and the read is red.
+    def test_the_same_finding_as_a_failing_test_turns_required_ci_red(self):
+        """COU-4 R12, plan line 430's third clause: the finding blocks as CI, not
+        as a council row.
+
+        A green head with the finding open and no failing test is approved and
+        the finding is listed; once the finding's own case exists as a test that
+        fails in required CI on the head, the run is red and no approval stands
+        (the finding is still listed for the owner's merge decision).
+        """
         bed = Bed(self)
+        finding = "the finding's case added as a failing test"
+        listed = approval.post_findings(bed.gated, bed.read().pr, [finding],
+                                        writer=bed.writer)
+        self.assertEqual(listed.state, "approved", listed.as_dict())
+        self.assertIn(approval.FINDINGS_CHECK,
+                      [entry[1] for entry in bed.host.checks])
+        # the same head, the run CI makes of it once the case is a test: red
+        bed.host.runs = {"run-c": ifc.RunView(
+            "run-c", HEAD, "failure",
+            jobs=("suites:failure", "registry:success"),
+            started_at="2026-12-24T11:30:00Z")}
+        verdict = bed.verdict()
+        self.assertFalse(verdict.approved, verdict.text())
+        codes = sorted({one.code for one in verdict.reasons})
+        self.assertEqual(codes, ["job_not_success", "run_not_success"],
+                         "the refusal is not the red run's own: %r" % (codes,))
+        one = approval.approve_one(bed.gated, bed.read(), verdict,
+                                   writer=bed.writer,
+                                   outcome_path=bed.outcome, settle=30)
+        self.assertEqual(one.state, "refused")
+        self.assertEqual(bed.host.approvals, {})
+
+    def test_a_council_pass_on_a_red_pr_gives_nothing(self):
+        """The council's PASS is recorded evidence beside the run; the read decides.
+
+        The bed differs from an approved one in nothing but the run — its status
+        and its jobs — so the refusal's own code is the rule tried, never a
+        neighbouring failure. With `run_not_success` and `job_not_success` both
+        off the verdict is approved and this node goes red.
+        """
+        bed = Bed(self)
+        twin = bed.verdict()
+        self.assertTrue(twin.approved, twin.text())
+        import ledger as ledger_module
+        round_id = "round:plan-red:1:%s" % HEAD[:8]
+        engine = ledger_module.Ledger(conn=bed.conn)
+        ticket = "OPS-1"
+        engine.create_ticket(bed.conn, ticket, "the red read's ticket")
+        engine.record_plan(bed.conn, "plan-red", ticket, "comment:red",
+                           "d" * 64)
+        engine.record_plan_round(bed.conn, round_id, "plan-red", 1, HEAD,
+                                 "PASS", 1)
+        row = bed.conn.execute(
+            "SELECT verdict FROM plan_rounds WHERE id=?", (round_id,)).fetchone()
+        self.assertIsNotNone(row, "the council's PASS is not recorded")
+        self.assertEqual(row[0], "PASS", row)
         bed.host.runs = {"run-b": ifc.RunView(
-            "run-b", HEAD, "failure", jobs=("suites:failure",),
+            "run-b", HEAD, "failure",
+            jobs=("suites:failure", "registry:failure"),
             started_at="2026-12-24T11:00:00Z")}
         verdict = bed.verdict()
-        self.assertFalse(verdict.approved)
+        self.assertFalse(verdict.approved, verdict.text())
+        codes = sorted({one.code for one in verdict.reasons})
+        self.assertEqual(codes, ["job_not_success", "run_not_success"],
+                         "the refusal is not the red run's own: %r" % (codes,))
         one = approval.approve_one(bed.gated, bed.read(), verdict,
                                    writer=bed.writer, outcome_path=bed.outcome,
                                    settle=30)
         self.assertEqual(one.state, "refused")
         self.assertEqual(bed.host.approvals, {})
+
+
+class Revoked(unittest.TestCase):
+    """LED-4: the withdrawal is a remote write with its own intent row.
+
+    The approval went through the writer; the revoke did not, so a kill between
+    the host's withdrawal and the ledger left nothing to settle. It has its own
+    key now (`approval.revoke_key_for` -- never the approval's, which would
+    settle as the approval), its row is written before the call, and a reply
+    lost to a kill is settled by the look-up of that key.
+    """
+
+    def test_the_withdrawal_has_its_own_intent_row(self):
+        bed = Bed(self)
+        approve(bed)
+        key = approval.revoke_key_for(1, HEAD) + ":2"   # one withdrawal so far
+        one = approval.revoke(bed.gated, 1, HEAD,
+                              reason=refusal.make("grant_expired", "1", ""),
+                              writer=bed.writer, settle=30)
+        self.assertEqual(one.state, "revoked", one.as_dict())
+        self.assertEqual(one.key, key)
+        row = bed.conn.execute(
+            "SELECT key, kind, state FROM remote_write_intents WHERE key=?",
+            (key,)).fetchone()
+        self.assertIsNotNone(row, "the revoke wrote no intent row")
+        # r16: the withdrawal is the approval's **other state**, so its content is
+        # the same fact text and the object its key answers is the approval kind
+        # (a `status_write` would read back as a `check`, another object)
+        self.assertEqual(row["kind"], "approval", dict(row))
+        self.assertEqual(row["state"], "CONFIRMED", dict(row))
+        # the approval's own row is untouched: one key per write
+        approval_row = bed.conn.execute(
+            "SELECT kind FROM remote_write_intents WHERE key=?",
+            (approval.key_for(1, HEAD) + ":1",)).fetchone()
+        self.assertEqual(approval_row["kind"], "approval", dict(approval_row))
+
+    def test_a_lost_reply_is_settled_by_the_look_up_never_guessed(self):
+        bed = Bed(self)
+        approve(bed)
+        key = approval.revoke_key_for(1, HEAD)
+        real = bed.host.revoke_approval
+
+        def lost(number, intent_key):
+            real(number, intent_key)        # the host did withdraw it
+            raise ifc.InterfaceRefused("CodeHost", "revoke_approval",
+                                       ifc.ADAPTER_UNKNOWN, "the reply was lost")
+
+        bed.host.revoke_approval = lost
+        one = approval.revoke(bed.gated, 1, HEAD,
+                              reason=refusal.make("base_moved", "1", ""),
+                              writer=bed.writer, settle=30)
+        # the reply was lost and the writer settled it from the host's own
+        # object under the revoke's key, not from the silence
+        self.assertEqual(one.state, "revoked", one.as_dict())
+        row = bed.conn.execute(
+            "SELECT state FROM remote_write_intents WHERE key=?",
+            (key + ":2",)).fetchone()
+        self.assertEqual(row["state"], "CONFIRMED", dict(row))
+
+    def test_a_lost_reply_with_nothing_under_the_key_is_not_a_withdrawal(self):
+        bed = Bed(self)
+        approve(bed)
+
+        def lost(number, intent_key):
+            raise ifc.InterfaceRefused("CodeHost", "revoke_approval",
+                                       ifc.ADAPTER_UNKNOWN, "the reply was lost")
+
+        bed.host.revoke_approval = lost
+        one = approval.revoke(bed.gated, 1, HEAD,
+                              reason=refusal.make("base_moved", "1", ""),
+                              writer=bed.writer, settle=30)
+        self.assertEqual(one.state, "revoke_failed", one.as_dict())
+        self.assertTrue(bed.host.approvals, "an unproven revoke was called done")
+
+
+class TwoTurns(unittest.TestCase):
+    """LED-4 on the conformance fake: two full turns of one head's vote.
+
+    The acts are the hook's own two calls (`approval.approve_one`,
+    `approval.revoke`) with the real writer: approve, a repeat that sends
+    nothing, withdraw, approve again under a new grant's occasion, withdraw
+    again -- and after each step the platform's state is the record's.
+    """
+
+    def state(self, bed):
+        return {number: tuple(sorted(heads)) for number, heads in
+                bed.host.approvals.items() if heads}
+
+    def test_each_act_is_sent_once_and_the_platform_follows(self):
+        bed = Bed(self)
+        verdict = bed.verdict()
+        first = approve(bed, verdict=verdict)
+        self.assertEqual(first.state, "approved", first.as_dict())
+        self.assertEqual(len(bed.host.writes), 1, bed.host.writes)
+        self.assertTrue(self.state(bed), "the platform has no approval")
+
+        again = approve(bed, verdict=verdict)
+        self.assertEqual(again.state, "already", again.as_dict())
+        self.assertEqual(len(bed.host.writes), 1, "a repeat wrote again")
+
+        one = approval.revoke(bed.gated, 1, HEAD,
+                              reason=refusal.make("grant_expired", "1", ""),
+                              writer=bed.writer, settle=30)
+        self.assertEqual(one.state, "revoked", one.as_dict())
+        self.assertEqual(self.state(bed), {}, "the platform kept the approval")
+
+        second = approve(bed, verdict=verdict)
+        self.assertEqual(second.state, "approved", second.as_dict())
+        self.assertTrue(self.state(bed), "the platform took no second approval")
+        two = approval.revoke(bed.gated, 1, HEAD,
+                              reason=refusal.make("grant_expired", "1", ""),
+                              writer=bed.writer, settle=30)
+        self.assertEqual(two.state, "revoked", two.as_dict())
+        self.assertEqual(self.state(bed), {})
+
+        # four acts, four keys; a second tick of the same act is the same key
+        keys = sorted(one.key for one in bed.writer.intents("CONFIRMED"))
+        self.assertEqual(len(keys), 4, keys)
+        self.assertNotEqual(first.key, second.key, "the second approval reused "
+                                                   "the withdrawn one's key")
+        self.assertNotEqual(one.key, two.key)
+
+
+class Unreadable(unittest.TestCase):
+    """A store that cannot name the act refuses it: nothing is sent, nothing guessed."""
+
+    def broken(self, bed, error=None):
+        def intents(state=None):
+            raise error or ifc.InterfaceRefused(
+                "RemoteWriter", "intents", ifc.LOCK_HELD, "the store is busy")
+        bed.writer.intents = intents
+
+    def test_an_unreadable_intent_store_refuses_the_approval(self):
+        bed = Bed(self)
+        self.broken(bed)
+        one = approval.approve_one(bed.gated, bed.read(), bed.verdict(),
+                                   writer=bed.writer, outcome_path=bed.outcome,
+                                   settle=30)
+        self.assertEqual(one.state, "refused", one.as_dict())
+        self.assertEqual(one.codes, ["intent_unread"], one.as_dict())
+        self.assertEqual(bed.host.writes, [], "an act was sent on a guess")
+
+    def test_an_unreadable_intent_store_refuses_the_withdrawal(self):
+        bed = Bed(self)
+        approve(bed)
+        sent = len(bed.host.writes)
+        self.broken(bed)
+        one = approval.revoke(bed.gated, 1, HEAD,
+                              reason=refusal.make("grant_expired", "1", ""),
+                              writer=bed.writer, settle=30)
+        self.assertEqual(one.state, "revoke_failed", one.as_dict())
+        self.assertIn("intent_unread", one.codes, one.as_dict())
+        self.assertEqual(len(bed.host.writes), sent,
+                         "a withdrawal was sent on a guess")
+
+
+class FindingsText(unittest.TestCase):
+    def test_a_finding_carrying_a_separator_is_one_item(self):
+        """r45 (1): a posted list is read at LF only, so one finding stays one."""
+        text = approval.findings_text(["a\u2028b", "c"])
+        self.assertEqual(approval.findings_lines(text), ["a\u2028b", "c"])
+
+    def test_three_line_ends_state_the_same_findings_and_digest(self):
+        """r46: a host answering CRLF states the same list as one answering LF.
+
+        The CR before the LF belongs to the end, so neither the items nor the
+        digest move; U+2028 inside a finding is a character on every line end.
+        """
+        lines = ["a\u2028b", "c", "d\r"]
+        lf = approval.findings_text(lines)
+        crlf = lf.replace("\n", "\r\n")
+        self.assertEqual(approval.findings_digest(crlf),
+                         approval.findings_digest(lf),
+                         "one list, two digests: the approval would never "
+                         "confirm")
+        self.assertEqual(approval.findings_lines(crlf), lines,
+                         "a CRLF host gave every finding a trailing CR")
+        self.assertEqual(approval.findings_lines(lf), lines)
 
 
 if __name__ == "__main__":

@@ -1181,8 +1181,18 @@ class Ci(unittest.TestCase):
         block = lines[start:upload[0] + 1]
         self.assertRegex(block[-1], r"^        uses: actions/upload-artifact@[0-9a-f]{40} # v4\.")
         self.assertIn("        if: always()", block)
-        self.assertFalse([line for line in lines[upload[0] + 1:]
-                          if line.lstrip().startswith("- ")], "the upload is the last step")
+        # The suites job alone: another job may follow it (the smoke job does),
+        # and its steps are its own. The upload is the last step of THIS job.
+        rest, job_done = [], False
+        for line in lines[upload[0] + 1:]:
+            if not job_done and re.match(r"^  [A-Za-z0-9_-]+:\s*$", line):
+                job_done = True
+                continue
+            if job_done:
+                break
+            rest.append(line)
+        self.assertFalse([line for line in rest if line.lstrip().startswith("- ")],
+                         "the upload is the last step of the suites job")
         sys.path.insert(0, str(ROOT / "core"))
         import rule_register
         _values, problems = rule_register.evaluate_ci(rule_register.parse_ci(text))

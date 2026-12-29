@@ -40,6 +40,12 @@ import math
 import os
 import re
 import sys
+
+# 54: a command run inside a project writes nothing into it — set before the
+# first harness module is imported, or the import itself leaves __pycache__.
+if __name__ == "__main__":
+    sys.dont_write_bytecode = True
+
 import types
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -69,7 +75,7 @@ TOP_KEYS = ("schema", "project_id", "tracker", "code", "selection", "plan_home",
 #: What the ask filter (S9) reads: the shell the owner types in, what the agent
 #: can do itself, and the steps only the owner can take. All optional.
 OWNER_SHELLS = ("powershell", "cmd")
-TRACKER_KEYS = ("kind", "url", "project", "owner", "statuses",
+TRACKER_KEYS = ("kind", "url", "project", "owner", "statuses", "states",
                 "blocks_link", "blocker_wait")
 CODE_KEYS = ("host", "repo", "default_branch", "owner")
 SELECTION_KEYS = ("keys", "epic", "milestone")
@@ -85,16 +91,28 @@ STATUS_KEYS = ("workable", "done", "held")
 TRACKER_KINDS = ("jira", "bitbucket", "github", "fixture")
 
 # R5: the key's shape per tracker kind, in one closed table, matched with
-# fullmatch. Jira allows an underscore and digits in the project part and up to
-# ten digits; Bitbucket and GitHub number their issues plainly.
+# fullmatch. The **alphabet** is the one source (r40): a Jira (and fixture) key is
+# an uppercase letter followed by letters, digits and underscores; Bitbucket and
+# GitHub number their issues plainly. **No length**: Jira's own key length is the
+# administrator's (2-10 by default, longer when a project declares it), and every
+# reader here either refuses something (a smart commit, a foreign key, a config
+# row) or validates a key -- both must be at least as wide as the platform, so a
+# bound in this table would refuse a key the platform processes.
 #: The kinds whose keys carry their project's own prefix (`PROJ-1`, `DEMO-7`).
 PREFIXED_KINDS = ("jira", "fixture")
 
+KEY_ALPHABET = {
+    "jira": r"[A-Z][A-Z0-9_]*",
+    "fixture": r"[A-Z][A-Z0-9_]*",
+    "bitbucket": r"[0-9]+",
+    "github": r"[0-9]+",
+}
+
 KEY_PATTERNS = {
-    "jira": r"[A-Z][A-Z0-9_]{0,9}-[0-9]{1,10}",
-    "fixture": r"[A-Z][A-Z0-9_]{0,9}-[0-9]{1,10}",
-    "bitbucket": r"[0-9]{1,10}",
-    "github": r"[0-9]{1,10}",
+    "jira": KEY_ALPHABET["jira"] + r"-[0-9]+",
+    "fixture": KEY_ALPHABET["fixture"] + r"-[0-9]+",
+    "bitbucket": KEY_ALPHABET["bitbucket"],
+    "github": KEY_ALPHABET["github"],
 }
 
 NAME_PATTERN = re.compile(r"[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*")
@@ -455,7 +473,42 @@ def _tracker(config):
     tracker["blocker_wait"] = _whole(wait, "tracker.blocker_wait", low=1,
                                      high=MAX_BLOCKER_WAIT)
     tracker["statuses"] = statuses
+    if "states" in tracker:
+        tracker["states"] = _states(tracker["states"], statuses)
     return tracker
+
+
+def _states(value, statuses):
+    """`tracker.states`: {harness state: the platform's word} (r24 10).
+
+    Optional. A harness state without an entry stands for itself; one word for
+    two harness states is refused (the ticket's own word could not say which it
+    is), and the word `DONE` stands on must be one of the project's done
+    statuses -- a Done the board does not call done is not a Done.
+    """
+    if not isinstance(value, dict) or not value:
+        _shape("tracker.states", "is an object of harness state -> platform word")
+    import state_schema
+    out, by_word = {}, {}
+    for state, word in value.items():
+        if state not in state_schema.TICKET_STATES:
+            _shape("tracker.states", "%r is not a harness state %s"
+                   % (state, list(state_schema.TICKET_STATES)))
+        _text(word, "tracker.states[%r]" % (state,))
+        if word.strip().casefold() in by_word:
+            _shape("tracker.states", "%r and %r both stand on %r"
+                   % (by_word[word.strip().casefold()], state, word))
+        by_word[word.strip().casefold()] = state
+        out[str(state)] = word.strip()
+    done_word = out.get("DONE", "DONE")
+    done = {str(one).strip().casefold()
+            for one in (statuses or {}).get("done") or ()}
+    if done and done_word.casefold() not in done:
+        _shape("tracker.states",
+               "DONE stands on %r, which is not one of the project's done "
+               "statuses %s" % (done_word, sorted((statuses or {}).get("done")
+                                                  or ())))
+    return out
 
 
 def _url(value, where):

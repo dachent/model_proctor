@@ -317,13 +317,26 @@ class Others(Generated):
         planner = self.scripts(modes=[{"mode": "findings",
                                        "text": "the plan names no test"}])
         governor = self.governor(planner=planner)
-        self.run_until(governor, "held")
+        report = self.run_until(governor, "held")
         facts = self.facts()
         self.assertEqual(facts[-1].get("state"), "held")
         self.assertEqual(facts[-1].get("code"), "planner_not_converged")
         self.assertTrue(any("the plan names no test" in one
                             for one in facts[-1].get("findings") or ()),
                         facts[-1])
+        # the page is read, not just composed: one comment on the page ticket
+        # carrying the finding, and the next tick is the same page (J-b's
+        # finding: the held fact alone passed while `_page` wrote nothing)
+        pages = [one for one in self.tracker(governor).read_comments(TICKET)
+                 if "bvh:page:" in str(getattr(one, "body", "") or "")]
+        self.assertEqual(len(pages), 1, [str(one) for one in pages])
+        self.assertIn("the plan names no test", str(pages[0].body))
+        self.assertIn("planner_not_converged",
+                      str(pages[0].body) + str(getattr(pages[0], "key", "")))
+        self.tick(governor)
+        again = [one for one in self.tracker(governor).read_comments(TICKET)
+                 if "bvh:page:" in str(getattr(one, "body", "") or "")]
+        self.assertEqual(len(again), 1, [str(one) for one in again])
         self.assertEqual(self.tick(governor).dispatch.get("started"), [])
 
     def test_a_round_that_is_not_clean_makes_one_more_draft_inside_the_cap(self):
@@ -576,7 +589,7 @@ class NoScan(Generated):
 
 class Refused(Generated):
     def test_a_draft_with_a_secret_in_it_is_refused(self):
-        planner = self.scripts(draft=DRAFT + "\napi_key = aaaaaaaaaaaaaaaaaaaaaa\n")
+        planner = self.scripts(draft=DRAFT + "\napi_key = " + "a" * 22 + "\n")
         governor = self.governor(planner=planner)
         report = self.run_until(governor, "refused")
         self.assertEqual(self.facts()[-1]["code"], "planner_draft_refused")

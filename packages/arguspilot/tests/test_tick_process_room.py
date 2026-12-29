@@ -35,8 +35,8 @@ class Room(GovCase):
         path = self.roots.tmp / "governor-room.json"
         path.write_text(json.dumps(governor_config), encoding="utf-8")
         done = subprocess.run(
-            [sys.executable, "-X", "utf8", str(gov_kit.GOV / "tick.py"),
-             "--config", str(path), "--once"],
+            gov_kit.governor_start(gov_kit.GOV / "tick.py",
+                                   ["--config", path, "--once"]),
             capture_output=True, text=True, timeout=180,
             env=gov_kit.child_env(), cwd=str(gov_kit.REPO))
         self.assertEqual(done.returncode, 0,

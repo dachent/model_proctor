@@ -39,6 +39,7 @@ for _path in (os.path.join(_REPO, "core"), _HERE):
         sys.path.insert(0, _path)
 
 import interfaces as ifc  # noqa: E402
+import remote_writes  # noqa: E402
 
 INTERFACE = "Wiring"
 #: One readiness answer per project, per distinct board (the entity a view reads).
@@ -55,6 +56,38 @@ PROJECT_MISSING = "project_missing"
 #: and a read that could not be made is retried once a minute until it answers.
 SETTINGS_INTERVAL_S = 600
 SETTINGS_RETRY_S = 60
+#: How far a reading's stamp may sit "after" the tick that asks, in seconds,
+#: and still be the same instant: the tick's stamp is taken when its work starts
+#: and the reading is written a moment later. Anything further ahead is a clock
+#: that is not this tick's, and is not a reading to go on.
+SETTINGS_JITTER_S = 5.0
+#: MRG-4 R24: a setting that cannot be read is tried **three times inside the
+#: tick** (`SETTINGS_TRIES`, `SETTINGS_WAIT_S` apart), and after a refusal the
+#: cadence's own bound makes the next reading **one try a minute**
+#: (`SETTINGS_RETRY_S`), exactly as the row says. The waits are not the cost of
+#: a dead host, though: every exchange has the shipped transport's own budget
+#: (`gov/http_transport.py`, 30 s), so three tries on a host that never answers
+#: cost 3 x 30 s = 90 s **per governed read** -- a project with an integration
+#: branch and a release ref reads 4 of them (main, integration, release,
+#: tracker), 6 minutes in one tick against a 30 s cadence. So one reading is
+#: bounded by `settings_preflight.READING_DEADLINE_S` (60 s, tries and waits
+#: together), what was not read is UNKNOWN, and after the code host has spent
+#: the deadline once its other refs are not tried in that tick: a dead code host
+#: and a dead tracker cost the tick at most 60 s + 60 s = 120 s **plus the
+#: exchange in flight** (the deadline bounds the tries started, never a call
+#: already sent: 90 s + 90 s at worst with the shipped 30 s transport), measured
+#: over the real tick at 122 s with the waits (`test_gov_settings_gate.Hung`),
+#: and the stale-tick alarm (900 s) stays far away. Without the deadline the
+#: same tick costs 4 readings x 3 tries x 30 s = 360 s, and twice that when the
+#: cadence's own stamp could not be read (see `settings_clock` below).
+#: Only a reading that **could not be made** is retried once a minute; one that
+#: answered (drifted, absent, not_wanted) keeps the ten-minute interval.
+SETTINGS_TRIES = 3
+SETTINGS_WAIT_S = 1.0
+#: The wall clock a settings reading measures its deadline by (`gov/wiring.py`'s
+#: one seam): None is `time.monotonic`, and a test that must not wait 30 s per
+#: hung exchange hands in its own.
+SETTINGS_NOW = None
 #: LED-4/PLN-3: every open remote-write intent is looked up each tick, oldest
 #: first, a bounded number of them, so a condition that has gone away never
 #: leaves a row open for ever and one slow intent never starves the rest.
@@ -191,9 +224,16 @@ class Project(object):
 
         CFG-2 says the reading happens before a project is dispatched to and
         again on MRG-4's ten-minute cadence, and that an UNKNOWN refuses
-        dispatch: so a refusal is retried once a minute (MRG-4's own retry
-        sentence) and everything else waits out the interval. The module records
-        its own verdict; this call only decides *when* and reports what it got.
+        dispatch. MRG-4 R24 says how a failed read is tried: **three times inside
+        the minute** before the setting counts as UNKNOWN -- so a first reading
+        gets `SETTINGS_TRIES` tries, `SETTINGS_WAIT_S` apart, and **then once a
+        minute**, which is the cadence's own retry bound (`SETTINGS_RETRY_S`)
+        with a single try. The reads themselves are bounded by
+        `settings_preflight.READING_DEADLINE_S` per governed read (a host that
+        never answers spends its own transport's budget, not the wait), and the
+        wall clock is this module's one seam (`SETTINGS_NOW`). The module records
+        its own verdict; this call only decides *when*, with how many tries, and
+        reports what it got (the per-read counts travel in `tries`).
         """
         import settings_preflight as settings
         store = self.governor.store()
@@ -202,13 +242,19 @@ class Project(object):
         due, why = self._settings_due(last, at)
         if not due:
             return self._settings_body(last, "not_due", why)
+        payload = (last or {}).get("payload") or {}
+        again = _unread_refusal(payload)
+        tries = 1 if again else SETTINGS_TRIES
+        wait = 0.0 if again else SETTINGS_WAIT_S
         try:
             report = settings.refuse_or_run(
                 store, self.governor.code_host, self.governor.tracker,
-                self.config, integration=tuple(integration), tries=1, wait=0.0)
+                self.config, integration=tuple(integration), tries=tries,
+                wait=wait, now=SETTINGS_NOW)
             body = {"state": "ok", "recorded": report.recorded,
                     "counted": report.counted,
                     "refs": [list(one) for one in report.refs],
+                    "tries": dict(report.tries),
                     "optional": [one.setting for one in report.optional]}
         except ifc.InterfaceRefused as exc:
             report = getattr(exc, "report", None)
@@ -219,10 +265,12 @@ class Project(object):
                     "setting": getattr(first, "setting", None),
                     "reason": getattr(first, "reason", None),
                     "ref": getattr(first, "ref", None),
+                    "tries": dict(getattr(report, "tries", {}) or {}),
                     "recorded": getattr(report, "recorded", "")}
         except Exception as exc:               # noqa: BLE001 - one named refusal
             body = {"state": "refused", "code": getattr(exc, "code", None)
                     or ifc.ADAPTER_UNKNOWN,
+                    "tries": {},
                     "detail": "%s: %s" % (type(exc).__name__, str(exc)[:300])}
         body["at"] = settings_clock(self.governor, at)
         return body
@@ -235,14 +283,26 @@ class Project(object):
         if not isinstance(stamp, str) or not stamp.strip():
             return True, "the last reading names no time, so it is not a reading"
         try:
-            import clock
             age = (self._epoch(settings_clock(self.governor, at))
                    - self._epoch(stamp))
         except Exception:                      # noqa: BLE001 - unreadable time
             return True, "the last reading's time cannot be read"
+        # a tick's stamp is taken at the start of its work and the reading is
+        # written a moment later, so the last reading can be a second "after"
+        # the tick that asks -- the same instant, not a future one. A stamp
+        # genuinely ahead of the clock is still no reading to go on.
+        if -SETTINGS_JITTER_S <= age < 0:
+            age = 0.0
         payload = last.get("payload") or {}
-        retry = str(payload.get("state") or "") == "refused" and str(
-            payload.get("reason") or "") in ("unreadable", "unknown")
+        # MRG-4 R24: a setting that **could not be read** is retried once a
+        # minute; a reading that answered stands on the ten-minute interval.
+        # `drifted`, `absent` and `not_wanted` are answers -- re-reading them
+        # each minute is a healthy host read every minute, and it re-judges a
+        # drift's grants against a cadence the plan does not set. The record is
+        # `settings_preflight`'s report: the reasons live in `refused`, and any
+        # entry of it that is unreadable/unknown makes the whole reading one
+        # that did not happen.
+        retry = _unread_refusal(payload)
         bound = SETTINGS_RETRY_S if retry else SETTINGS_INTERVAL_S
         if age < 0 or age >= bound:
             return True, "the last reading is %ss old (bound %ss)" % (
@@ -275,6 +335,17 @@ class Project(object):
 
     def _settings_body(self, last, state, why):
         payload = (last or {}).get("payload") or {}
+        if state == "not_due" and payload.get("ok") is True:
+            # a reading not yet due answers what the last good reading said: the
+            # dispatch goes on from the last GOOD reading until the reading that
+            # refuses it is made. A "not_due" state here would stop every start
+            # for the ten minutes after a reading that found nothing wrong.
+            return {"state": "ok", "why": why, "at": (last or {}).get("at"),
+                    "recorded": (last or {}).get("id"),
+                    "counted": payload.get("counted") or {},
+                    "refs": payload.get("refs") or [],
+                    "tries": payload.get("tries") or {},
+                    "optional": payload.get("optional") or []}
         body = {"state": state, "why": why, "at": (last or {}).get("at"),
                 "recorded": (last or {}).get("id")}
         if payload.get("ok") is False:
@@ -358,13 +429,38 @@ def _plain(value):
     return value
 
 
+def _unread_refusal(payload):
+    """Is this recorded reading one that **could not be read**? (MRG-4 R24)
+
+    The record is `settings_preflight`'s report: its refusals are under
+    `refused`, each with a `reason`. `unreadable` and `unknown` mean the read did
+    not happen, and only those are retried once a minute; `drifted`, `absent` and
+    `not_wanted` are readings that answered, on the ten-minute interval. Any
+    entry makes the reading one that did not happen, not only the first: a run
+    can refuse `drifted` on one setting and `unreadable` on another.
+    """
+    for one in (payload.get("refused") or ()):
+        if isinstance(one, dict) and str(one.get("reason") or "") in (
+                "unreadable", "unknown"):
+            return True
+    return False
+
+
 def settings_clock(governor, at=None):
-    """The same instant in the form the settings reader writes it."""
+    """The same instant in the form the settings reader writes it.
+
+    **With its offset**: `settings_preflight`'s own stamp is an ISO time with
+    `+00:00`, and `gov/wiring.py` reads both back with `host_log.parse_time`,
+    which answers None for a naive stamp. The naive form this function used to
+    return made every age unreadable, so every reading was due -- the
+    once-a-minute retry and the ten-minute interval never engaged, and a tick
+    read the settings twice.
+    """
     import datetime
     stamp = store_clock(governor, at)
     moment = datetime.datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ").replace(
         tzinfo=datetime.timezone.utc)
-    return moment.strftime("%Y-%m-%dT%H:%M:%S")
+    return moment.isoformat(timespec="seconds")
 
 
 def integration_refs(governor):
@@ -385,7 +481,41 @@ def settings_verdict(governor, at=None):
     wired = project_of(governor)
     if wired is None:
         return None
+    shared = shared_login(governor)
+    if shared is not None:
+        # r31 (audit-jc9 3): one login for the owner and the harness is refused
+        # at the start, before any dispatch -- the reading is not taken at all
+        return shared
     return wired.settings(at, integration_refs(governor))
+
+
+def shared_login(governor):
+    """The refusal for an owner account that is the harness's own, or None.
+
+    With one login two people are one account: no condition can name the owner
+    alone, a person's move cannot be told from ours (`moved_by_us`), and every
+    attribution the governor makes would be a guess (LED-4#0). The platform's own
+    answer is the harness's account; the project block's `tracker.owner` is the
+    owner's. Equality, both known, is a refusal -- never a silent acceptance.
+    """
+    import owner_channel
+    tracker_owner, _code, _kind, _host = owner_channel.accounts(governor)
+    if not tracker_owner:
+        return None
+    ask = getattr(governor.tracker, "principal_account", None)
+    if not callable(ask):
+        return None
+    try:
+        ours = str(ask() or "").strip()
+    except Exception:                          # noqa: BLE001 - unknown, no refusal
+        return None
+    if not ours or ours != tracker_owner:
+        return None
+    return {"state": "refused", "code": ifc.ADAPTER_REFUSED,
+            "detail": "the owner's account %r is this harness's own: a person's "
+                      "act cannot be told from ours (LED-4#0); configure "
+                      "tracker.owner with the owner's own accountId and give the "
+                      "harness a login of its own" % (ours,)}
 
 
 def settings_gate(governor, settings):
@@ -601,6 +731,8 @@ def closure_drift(governor, report=None, at=None):
         if ticket and ticket not in routes:
             routes.append(ticket)
     answer = drift.check(governor.store().connection(), governor.tracker, words,
+                         tickets=drift.held_keys(governor.store().connection(),
+                                                 governor.targets),
                          routes=routes)
     body = answer.as_dict()
     body["at"] = store_clock(governor, at)
@@ -672,23 +804,44 @@ def settle_writes(governor, at=None):
     if writer is None:
         return {"state": "not_configured"}
     try:
-        pending = list(writer.pending())
+        # One order for the sweep, and it is the writer's own (r20 (12)): the
+        # rows that ended NOT_FOUND go last, so they cannot take every slot of
+        # every tick and starve the newer intents behind them.
+        pending = writer.sweep_order()
     except Exception as exc:                   # noqa: BLE001 - an unreadable queue
         return {"state": "refused", "code": getattr(exc, "code", None)
                 or ifc.SCHEMA_REFUSED,
                 "detail": "%s: %s" % (type(exc).__name__, str(exc)[:300])}
-    order = sorted(pending, key=lambda one: (str(getattr(one, "created_at", "")),
-                                             str(getattr(one, "intent_id", ""))))
-    keys = [one.key for one in order[:SETTLE_PER_TICK]
-            if getattr(one, "key", None)]
+    chosen = pending[:SETTLE_PER_TICK]
+    keys = [one.key for one in chosen if getattr(one, "key", None)]
     if not keys:
         return {"state": "nothing_open", "open": 0}
-    try:
-        outcomes = writer.reconcile(governor.tracker, keys=keys)
-    except Exception as exc:                   # noqa: BLE001 - one named refusal
-        return {"state": "refused", "keys": keys,
-                "code": getattr(exc, "code", None) or ifc.ADAPTER_UNKNOWN,
-                "detail": "%s: %s" % (type(exc).__name__, str(exc)[:300])}
+    # Each intent's object stands where it was written: the bar's own keys (an
+    # approval, its withdrawal, the findings check) on the code host, the rest on
+    # the tracker. Asking the other adapter is a look-up that can never see the
+    # object, and the row would stay open for ever (r16, r17). `adapter_of` is
+    # the one place that decides, from the intent's own key before its kind.
+    groups = {}
+    for one in chosen:
+        if not getattr(one, "key", None):
+            continue
+        groups.setdefault(remote_writes.adapter_of(one), []).append(one.key)
+    outcomes = []
+    unanswered = []
+    for side, adapter in (("code_host", governor.code_host),
+                          ("tracker", governor.tracker)):
+        subset = groups.get(side) or []
+        if not subset:
+            continue
+        if adapter is None:
+            unanswered.extend(subset)
+            continue
+        try:
+            outcomes.extend(writer.reconcile(adapter, keys=subset) or ())
+        except Exception as exc:               # noqa: BLE001 - one named refusal
+            return {"state": "refused", "keys": subset,
+                    "code": getattr(exc, "code", None) or ifc.ADAPTER_UNKNOWN,
+                    "detail": "%s: %s" % (type(exc).__name__, str(exc)[:300])}
     settled = []
     for one in outcomes or ():
         intent = getattr(one, "intent", None)
@@ -703,8 +856,54 @@ def settle_writes(governor, at=None):
                         "sent": bool(getattr(one, "sent", False)),
                         "outcome": getattr(result, "outcome", None),
                         "reason": str(getattr(one, "why", "") or "")[:200]})
-    return {"state": "swept", "open": len(pending), "tried": len(keys),
+    body = {"state": "swept", "open": len(pending), "tried": len(keys),
             "settled": settled}
+    # r25 (6b): a ticket the platform answers under another key has moved. It is
+    # paged once -- the condition's own subject is the pair of keys, so a second
+    # tick says nothing more -- and nothing is written under the old key (the
+    # send itself refuses, the GET having answered the new one).
+    import re as _re
+    for one in settled:
+        moved = _re.search(r"issue (\S+) is now (\S+?)[:,]", one.get("reason") or "")
+        if moved is not None:
+            import dispatch as _dispatch
+            _dispatch.page_condition(
+                governor, None, "ticket_moved",
+                [("from", moved.group(1)), ("to", moved.group(2))],
+                "The ticket %s is now %s: it moved, and nothing is written under "
+                "the old key. The intents written on it stay in doubt until the "
+                "ledger names the new key." % (moved.group(1), moved.group(2)),
+                at)
+            continue
+        # r31: a settled end that is not ours -- another account moved the ticket
+        # to the state our lost write meant's -- is the owner's to hear once; the
+        # condition's subject is the pair (ticket, state), so a second tick says
+        # nothing more.
+        if "nothing of ours was written" in (one.get("reason") or ""):
+            import dispatch as _dispatch
+            _dispatch.page_condition(
+                governor, None, "moved_by_another",
+                [("ticket", one.get("key") or "")],
+                "Another account moved the ticket to the state this harness's "
+                "lost write meant, and nothing of ours was written: the act was "
+                "not made, and it is not sent again.", at)
+            continue
+        # r30: the platform's per-issue limit is final -- nothing is retried, and
+        # the owner hears it once (the condition's subject is the ticket)
+        if "413:" in (one.get("reason") or "") \
+                and "per-issue limit" in (one.get("reason") or ""):
+            import dispatch as _dispatch
+            _dispatch.page_condition(
+                governor, None, "comment_limit", [("ticket", one.get("key") or "")],
+                "The platform will take no more on this ticket: its per-issue "
+                "limit is reached, so the comment this act needs cannot be "
+                "written. Nothing is retried; the owner clears comments on the "
+                "ticket and the act is made again.", at)
+    if unanswered:
+        # an intent whose kind writes elsewhere and no such adapter is
+        # configured: named, never quietly left open
+        body["unanswered"] = unanswered
+    return body
 
 
 def no_ready_work(board):

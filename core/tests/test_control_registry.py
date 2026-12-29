@@ -208,12 +208,20 @@ class EntryPoint(Base):
         self.assertEqual(report["code"], "entry_point_not_shipped")
 
     def test_a_module_argument_is_not_a_shipped_entry_point(self):
+        """A seed enters through the shipped CLI: the reason says so, not only the code."""
         self.write_registry([entry(entry_point=["python", "-m", "core.tool"])])
-        self.assertEqual(self.check()["code"], "entry_point_not_shipped")
+        report = self.check()
+        self.assertEqual(report["code"], "entry_point_not_shipped")
+        self.assertIn("a seed enters through the shipped CLI",
+                      report["problems"][0]["detail"], report["problems"][0])
 
     def test_an_entry_point_under_the_seed_tree_is_refused(self):
+        """A path under the seed's own tree is repository code: the reason says so."""
         self.write_registry([entry(entry_point=["python", "{tree}/tool.py"])])
-        self.assertEqual(self.check()["code"], "entry_point_not_shipped")
+        report = self.check()
+        self.assertEqual(report["code"], "entry_point_not_shipped")
+        self.assertIn("a path under the seed's own tree is not it",
+                      report["problems"][0]["detail"], report["problems"][0])
 
     def test_the_entry_point_must_be_the_declared_module(self):
         self.module("other.py", 'CONTROLS = ()\n\n\nif __name__ == "__main__":\n'
@@ -834,6 +842,84 @@ class Pending(Base):
         subprocess.run(["git", "-C", str(self.tmp), "-c", "user.name=t", "-c",
                         "user.email=t@e", "commit", "-qm", message],
                        check=True, capture_output=True)
+
+
+class FilesFrom(unittest.TestCase):
+    """47: a file a seed names is repo-relative, tracked and pinned by digest."""
+
+    def setUp(self):
+        import tempfile
+        self.tmp = Path(tempfile.mkdtemp(prefix="files-from-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        (self.tmp / "hook.sh").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        (self.tmp / "stray.sh").write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        for args in (["init", "-q"], ["add", "hook.sh"],
+                     ["-c", "user.name=t", "-c", "user.email=t@e", "commit",
+                      "-qm", "one"]):
+            subprocess.run(["git", "-C", str(self.tmp), *args], check=True,
+                           capture_output=True)
+
+    def codes(self, spec, root=None):
+        mod = load()
+        return [row["code"] for row in mod._seed_problems(
+            "ctl-x", spec, "seed", str(self.tmp) if root is None else root)
+            if row["code"].startswith("files_from")]
+
+    def good(self):
+        mod = load()
+        digest = mod.source_digest((self.tmp / "hook.sh").read_bytes())
+        return {"files_from": {".git/hooks/pre-push": "hook.sh"},
+                "files_from_digest": {"hook.sh": digest}}
+
+    def test_a_named_file_is_repo_relative_and_tracked(self):
+        self.assertEqual(self.codes(self.good()), [])
+        for source, code in (("/etc/hook.sh", "files_from_path"),
+                             ("C:/hook.sh", "files_from_path"),
+                             ("a\\hook.sh", "files_from_path"),
+                             ("../hook.sh", "files_from_path"),
+                             ("absent.sh", "files_from_missing"),
+                             ("stray.sh", "files_from_untracked")):
+            spec = self.good()
+            spec["files_from"] = {".git/hooks/pre-push": source}
+            self.assertIn(code, self.codes(spec), source)
+
+    def test_one_digest_whatever_the_line_endings(self):
+        """49: the digest is over CRLF-made-LF, or a checkout's spelling decides."""
+        mod = load()
+        lf = b"#!/bin/sh\nexit 0\n"
+        crlf = b"#!/bin/sh\r\nexit 0\r\n"
+        self.assertEqual(mod.source_digest(lf), mod.source_digest(crlf))
+        self.assertNotEqual(mod.source_digest(lf),
+                            mod.source_digest(b"#!/bin/sh\nexit 1\n"))
+
+    def test_a_named_file_is_written_with_lf(self):
+        """49: a hook written from a CRLF checkout still runs on Linux."""
+        import hashlib
+        (self.tmp / "crlf.sh").write_bytes(b"#!/bin/sh\r\nexit 0\r\n")
+        for args in (["add", "crlf.sh"],
+                     ["-c", "user.name=t", "-c", "user.email=t@e", "commit",
+                      "-qm", "crlf"]):
+            subprocess.run(["git", "-C", str(self.tmp), *args], check=True,
+                           capture_output=True)
+        mod = load()
+        spec = {"files_from": {".git/hooks/pre-push": "crlf.sh"},
+                "files_from_digest": {"crlf.sh": hashlib.sha256(
+                    b"#!/bin/sh\nexit 0\n").hexdigest()}}
+        import seed_runner
+        tree = seed_runner.build_tree(str(self.tmp / "tree"), spec, str(self.tmp))
+        with open(os.path.join(tree, ".git", "hooks", "pre-push"), "rb") as fh:
+            self.assertEqual(fh.read(), b"#!/bin/sh\nexit 0\n")
+
+    def test_a_changed_named_file_does_not_leave_the_row_standing(self):
+        spec = self.good()
+        (self.tmp / "hook.sh").write_text("#!/bin/sh\nexit 1\n",
+                                          encoding="utf-8")
+        self.assertIn("files_from_changed", self.codes(spec))
+
+    def test_no_root_no_files_from(self):
+        mod = load()
+        rows = mod._seed_problems("ctl-x", self.good(), "seed", None)
+        self.assertIn("files_from_no_root", [row["code"] for row in rows])
 
 
 class RealRegistry(unittest.TestCase):

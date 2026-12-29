@@ -240,5 +240,47 @@ class Scope(Base):
         self.assertEqual([row["key"] for row in held], ["A-1"])
 
 
+class Dispatched(Base):
+    """AUT-1#4: a hold gates its own scope and nothing else, in the real tick.
+
+    The audit's cut (neon row 10): make `hold_eval.gating` answer every target
+    while any hold is active, and lead-owned work outside the hold stops being
+    dispatched. The cited `test_resume.py::Hold` and `test_gov_holds.py::Scope`
+    stayed green under that cut -- they never enter `tick.Governor`.
+    """
+
+    def target(self, key, lane, ticket="PROJ-1"):
+        body = dict(gov_kit.TARGET)
+        body.update(key=key, lane=lane, tracker_ticket=ticket,
+                    selection={"keys": [ticket]})
+        return body
+
+    def hold(self, governor, scope):
+        return governor.register().place_hold(
+            scope, "an unmet release predicate", "github:comment:1",
+            (ifc.HoldPredicate("time", due_at="2030-01-01T00:00:00"),))
+
+    def test_a_hold_on_another_ticket_does_not_stop_the_dispatch(self):
+        """Non-gated lead-owned work runs while a hold stands somewhere else."""
+        governor = self.governor(targets=[self.target("t-free", "s7b/a")])
+        held = self.hold(governor, "PROJ-2")
+        report = self.tick(governor)
+        self.assertEqual([one["target"] for one in report.dispatch["started"]],
+                         ["t-free"], report.dispatch)
+        self.assertEqual([one.hold_id
+                          for one in hold_eval.active(governor.register())],
+                         [held.hold_id], "the hold did not stand")
+
+    def test_a_hold_on_the_target_s_own_ticket_gates_it(self):
+        governor = self.governor(targets=[self.target("t-held", "s7b/b")])
+        held = self.hold(governor, "PROJ-1")
+        report = self.tick(governor)
+        self.assertEqual(report.dispatch["started"], [], report.dispatch)
+        ready = [one for one in report.dispatch["ready"]
+                 if one["target"] == "t-held"]
+        self.assertTrue(ready, report.dispatch)
+        self.assertEqual(ready[0].get("gated_by"), held.hold_id, report.dispatch)
+
+
 if __name__ == "__main__":
     unittest.main()

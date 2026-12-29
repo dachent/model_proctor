@@ -64,7 +64,11 @@ CONTROLS = (
 
 FREEZE_SCHEMA = "bvh.inert-freeze/1"
 FREEZE_PATH = "docs/controls/inert.json"
-SEED_TIMEOUT = 120
+# A seed's start makes three real pushes (the probe: a bad commit under a
+# clean tip, the second family, the clean twin), so a launcher seed costs
+# 80-95 s on a loaded workstation and a fraction of that on a runner. The
+# limit is here for a hang, not for a cost (r50).
+SEED_TIMEOUT = 300
 ACTIVE_ENV = "BVH_SEED_RUNNER_ACTIVE"
 LONG_PREFIX = "\\\\?\\"
 TRACEBACK = "Traceback (most recent call last)"
@@ -181,7 +185,7 @@ def write_file(path, data):
             handle.write(data)
 
 
-def build_tree(workdir, spec):
+def build_tree(workdir, spec, root=None):
     """One temporary tree holding the seeded input; returns its path."""
     tree = os.path.abspath(str(workdir))
     if os.path.exists(tree):
@@ -199,6 +203,19 @@ def build_tree(workdir, spec):
         write_file(os.path.join(tree, name, ".keep"), "")
     for name, text in (spec.get("files") or {}).items():
         write_file(os.path.join(tree, name), text)
+    # A seed cannot spell a repository file's bytes a second time: `files_from`
+    # names one, repo-relative, and the tree gets its bytes as they are (46).
+    # 47: no repository root, no `files_from` — there is no "." to fall back to.
+    if spec.get("files_from") and not root:
+        raise SeedRefused("files_from_no_root",
+                          "a seed that names repository files needs the "
+                          "repository root; none was given")
+    for name, source in (spec.get("files_from") or {}).items():
+        with open(os.path.join(root, *str(source).split("/")), "rb") as fh:
+            # 49: one spelling, LF: the same bytes the row's digest is over, and
+            # a sh script that runs on Linux
+            write_file(os.path.join(tree, name),
+                       control_registry.lf_bytes(fh.read()))
     for name, data in (spec.get("files_bytes") or {}).items():
         write_file(os.path.join(tree, name), bytes(data))
     return tree
@@ -344,7 +361,7 @@ def run_control(entry, root, workdir, run_at_tests=True):
         return result
     base = os.path.join(os.path.abspath(workdir), entry.id)
     seed = entry.seed
-    tree = build_tree(os.path.join(base, "seed"), seed)
+    tree = build_tree(os.path.join(base, "seed"), seed, root)
     argv = substitute(command(entry, root, tree, seed.get("args") or ()), root, tree)
     exit_code, stdout, stderr, problem = _run(
         argv, tree, SEED_TIMEOUT, entry.seed.get("paths"))
@@ -356,7 +373,7 @@ def run_control(entry, root, workdir, run_at_tests=True):
     result.seed = "ok"
 
     twin = entry.twin
-    twin_tree = build_tree(os.path.join(base, "twin"), twin)
+    twin_tree = build_tree(os.path.join(base, "twin"), twin, root)
     twin_argv = substitute(command(entry, root, twin_tree, twin.get("args") or ()),
                            root, twin_tree)
     exit_code, stdout, stderr, problem = _run(

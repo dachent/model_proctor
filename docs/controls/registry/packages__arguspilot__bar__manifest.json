@@ -113,16 +113,15 @@
         "git_init": true,
         "files": {
           ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n",
-          ".git/hooks/pre-push": "#!/bin/sh\nexit 0\n",
           "docs/ab/manifest.json": "{\"schema\": \"bvh.ab.manifest/1\", \"workflows\": [\"CI\"]}",
           ".github/workflows/ci.yml": "name: CI\non:\n  pull_request:\njobs:\n  suites:\n    runs-on: x\n",
-          ".bvh/prepush.json": "{\"schema\": \"bvh.prepush/1\", \"python\": \"3.10\", \"workflows\": {\"CI\": [\".github/workflows/ci.yml\"]}, \"hooks\": {\"hook\": \"pre-push\"}, \"jobs\": [{\"job\": \"CI\", \"name\": \"scope\", \"cost_s\": 1, \"command\": [\"python\", \"-c\", \"pass\"]}]}",
+          ".bvh/prepush.json": "{\"schema\": \"bvh.prepush/1\",\n  \"python\": \"3.10\",\n  \"workflows\": {\"CI\": [\".github/workflows/ci.yml\"]}, \"jobs\": [{\"job\": \"CI\",\n  \"name\": \"scope\",\n  \"cost_s\": 1, \"command\": [\"python\",\n  \"-c\",\n  \"pass\"]}]}\n",
           "paths.json": "[]"
         },
         "expect_exit": 0
       },
       "acceptance_test": "packages/arguspilot/tests/test_bar_manifest.py::Hooks::test_an_unset_hooks_path_stops_the_push_before_a_step",
-      "note": "CTL-4 before a push: the file names the hook a push must have in force, and an unset hooksPath refuses the push with hooks_path_unset before any step runs; the twin with the hook on disk passes"
+      "note": "a project that names no hook is not stopped by the path check; that a NAMED, PROVEN hook lets the push through is packages/arguspilot/tests/test_bar_manifest.py::Hooks::test_an_unset_hooks_path_stops_the_push_before_a_step (its twin makes a real record with hooks_check.record), and that an unproven one is stopped is ::Hooks::test_a_hook_nobody_has_shown_refusing_stops_the_push"
     }
   ]
 }

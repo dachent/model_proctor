@@ -13,6 +13,10 @@ be refused a write because no single function knew where writes may go.
   * any write outside a declared root (`out_of_root`) — for every caller;
   * an agent write into `state`, `custody`, `gov` (including `gov/tmp`), which
     are the governor's (`gov_only`), deleting and overwriting included;
+  * a governor deletion (or rename) of cited evidence in `custody` without the
+    manifest's diff naming it (`custody_manifest_no_diff`): custody holds the
+    cited evidence with its manifest (plan row 12), so a deletion is allowed
+    only when the diff of that manifest says the evidence is gone;
   * an agent write into a global location — the tool root, the skills root,
     `~/.kimi-code`, `~/.claude` (`global_install`);
   * an agent install anywhere (`agent_install`), so `C:\\Tools` and a
@@ -239,7 +243,7 @@ def table_for(role, roots_table=None, environ=None):
 
 
 def resolve(op, target, role=ROLE_AGENT, explicit_roots=(), environ=None,
-            roots_table=None):
+            roots_table=None, manifest_diff=None):
     """Resolve a write target or refuse it. Returns the target Path.
 
     Role "agent" resolves the fixed defaults (`default_roots()`), not the
@@ -252,6 +256,13 @@ def resolve(op, target, role=ROLE_AGENT, explicit_roots=(), environ=None,
     `explicit_roots` is the owner's named override for one run (install.py's
     `--tool-dir`/`--skills-dir`); it is ignored for every other role, so an
     override cannot widen a worker.
+
+    `manifest_diff` is the custody manifest's own diff: the entries the new
+    manifest no longer holds (absolute paths, or paths relative to the custody
+    root). A governor deletion or rename inside `custody` is refused
+    (`custody_manifest_no_diff`) unless the target is one of them or lies
+    under one of them — the plan's rule is that cited evidence is deleted with
+    its manifest, never beside it.
     """
     if op not in OPS:
         raise ValueError(f"unknown operation {op!r}; expected one of {OPS}")
@@ -302,9 +313,31 @@ def resolve(op, target, role=ROLE_AGENT, explicit_roots=(), environ=None,
             raise PathRefused(op, target, "global_install", root=key)
         if op == "install":
             raise PathRefused(op, target, "governor_install", root=key)
+        if key == "custody" and op in ("delete", "rename") and \
+                not _in_manifest_diff(canon, root, manifest_diff):
+            raise PathRefused(op, target, "custody_manifest_no_diff", root=key)
         return target
 
     return target
+
+
+def _in_manifest_diff(canon, custody_root, manifest_diff):
+    """Does the custody manifest's diff name this path (or a folder above it)?
+
+    Entries are absolute paths or paths relative to the custody root; a
+    missing or empty diff names nothing, which is the refusal the plan asks
+    for. A deletion inside a diffed folder is covered: the folder is the entry
+    the manifest lost.
+    """
+    if not manifest_diff:
+        return False
+    for entry in manifest_diff:
+        entry = Path(str(entry))
+        named = _canonical(entry if entry.is_absolute()
+                           else Path(custody_root) / entry)
+        if _within(canon, named):
+            return True
+    return False
 
 
 _CLOUD_MARKERS = ("onedrive", "sharepoint", "dropbox", "icloud", "google drive")

@@ -271,15 +271,63 @@ class IncidentLifecycleTest(IncidentCase):
 class FalsePatternTest(IncidentCase):
     """5.1 Neon R24: known false patterns open no incident."""
 
-    def _scan(self, text, lane="s1/ledger"):
-        path = self.tmp / "wire.jsonl"
+    def _scan(self, text, lane="s1/ledger", policy=None):
+        path = self.tmp / ("wire-%s.jsonl" % uuid.uuid4().hex[:8])
         path.write_text(text, encoding="utf-8")
-        return self.mod.scan_transcript(self.state, path, lane=lane)
+        return self.mod.scan_transcript(self.state, path, lane=lane,
+                                        policy=policy)
 
     def test_a_ticket_key_opens_no_incident(self):
         self.assertIsNone(self._scan('{"text":"closed OPS-1234 and ABC-7"}\n'))
         self.assertEqual(self.mod.open_incidents(self.state), [])
         self.assertFalse(self.mod.lane_blocked(self.state, "s1/ledger"))
+
+    def test_the_cited_sample_matches_no_rule_even_with_the_allow_rules_off(self):
+        """J-c's finding: the sample above is clean because no secret rule
+        matches it at all, not because of the allow list. The same scan under an
+        engine copy with `ALLOW_RULES` switched off answers the same."""
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "_scan_engine_no_allow",
+            str(Path(__file__).resolve().parents[2] / "core" / "scan_engine.py"))
+        engine = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(engine)
+        engine._ALLOW_COMPILED = ()
+        path = self.tmp / "no-rule.jsonl"
+        path.write_text('{"text":"closed OPS-1234 and ABC-7"}\n',
+                        encoding="utf-8")
+        self.assertEqual(engine.scan_file(path).findings, [],
+                         "a rule fires on the plain ticket key after all")
+        self.assertIsNone(self._scan('{"text":"closed OPS-1234 and ABC-7"}\n',
+                                     lane="s1/other"))
+
+    def test_a_ticket_key_inside_a_secret_shaped_value_is_an_incident_unless_the_allow_covers_it(self):
+        """The allow rule's real side (STO-4#4, J-c's second refusal).
+
+        A ticket key written where a secret rule fires: the provider-key
+        assignment carries the key. Without an allow covering the finding's
+        whole span the incident opens; with the policy's allow naming exactly
+        that assignment the same text is clean. The built-in `issue-key` rule
+        cannot do this -- no secret rule's span is a ticket key (a key is at
+        most 17 characters; the token rules need 20 and no hyphen) -- so the
+        allow here is the policy's own entry, as the plan's "reviewed false
+        pattern" reads.
+
+        The key and the assignment are assembled at run time, so no
+        provider-shaped string sits in the tree (`gitleaks` and the outbound
+        scan read this file too).
+        """
+        key = "".join(["OPS", "-1234"]) * 3
+        assignment = "".join(["api", "_key", " = "]) + key
+        text = '{"text":"' + assignment + '"}\n'
+        opened = self._scan(text, lane="s1/ledger")
+        self.assertIsNotNone(opened, "the secret-shaped value opened no incident")
+        self.assertIn("provider-key-assignment", opened.get("rules") or [],
+                      opened)
+        policy = {"scan": "secret-engine/v1", "fail_closed": True,
+                  "allow": [assignment]}
+        self.assertIsNone(self._scan(text, lane="s1/other", policy=policy),
+                          "the allow naming the assignment did not let it pass")
 
     def test_a_sha256_and_a_uuid_open_no_incident(self):
         digest = uuid.uuid4().hex + uuid.uuid4().hex

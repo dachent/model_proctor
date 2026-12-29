@@ -4,23 +4,35 @@
   "rows": [
     {
       "family": "merge",
-      "owner_step": "S11f",
-      "reason": "the merge controls' reviewer violation is owed to S11f, where the final receipts are read; no record exists on this head"
-    },
-    {
-      "family": "done",
-      "owner_step": "S11f",
-      "reason": "the Done controls' reviewer violation is owed to S11f, where the final receipts are read; no record exists on this head"
-    },
-    {
-      "family": "publish",
-      "owner_step": "S11f",
-      "reason": "the publish controls' reviewer violation is owed to S11f, where the final receipts are read; no record exists on this head"
+      "controls": [
+        "ctl-mrg-4-restriction-drift"
+      ],
+      "owner_step": "S3-O24",
+      "reason": "the SCENE was already repaired once (the drift compares the rest of the value beside an equal count, S3-O24); no reviewer record is owed until a fresh scene breaks again. ctl-mrg-1-required-jobs is narrowed out: reviewed-neon7's record (ctl-mrg-1-required-jobs.json) is in place"
     },
     {
       "family": "custody",
-      "owner_step": "S11f",
-      "reason": "the custody controls' reviewer violation is owed to S11f, where the final receipts are read; no record exists on this head"
+      "controls": [
+        "ctl-plan-1-3-tracker-content-filter"
+      ],
+      "owner_step": "S3-O25",
+      "reason": "1 custody control(s) were NOT REFUSED by the outside reader (reviewed-neon.md, 21 controls, 13 not refused) and are in repair on S3-O25; their reviewer-written violation is owed once the control refuses"
+    },
+    {
+      "family": "done",
+      "controls": [
+        "ctl-s6-finding-hold"
+      ],
+      "owner_step": "S3-N8",
+      "reason": "the SCENE was already repaired once (a finding in the review record but absent from the close request refuses close, N8 r33); no reviewer record is owed until a fresh scene breaks again"
+    },
+    {
+      "family": "publish",
+      "controls": [
+        "s10-count-no-script"
+      ],
+      "owner_step": "S3-O23",
+      "reason": "4 publish control(s) were NOT REFUSED by the outside reader (reviewed-neon.md, 21 controls, 13 not refused) and are in repair on S3-O23; their reviewer-written violation is owed once the control refuses"
     }
   ]
 }

@@ -47,6 +47,7 @@ for _path in (_CORE, _PKG):
         sys.path.insert(0, _path)
 
 import interfaces as ifc
+import approval  # noqa: E402
 import pr_words  # noqa: E402
 
 INTERFACE = "CodeHost"
@@ -61,11 +62,17 @@ GREEN = ("success", "green")
 #: A page count past this is "not all shown", never a silent truncation.
 MAX_PAGES = 50
 SHORT_SHA = re.compile(r"^[0-9a-f]{12,39}$")
-#: Our intent keys end with the head they were minted for.
-KEY_HEAD = re.compile(r"([0-9a-f]{40})$")
-#: The bar's two keys: an approval, and the findings comment it posts.
-APPROVAL_KEY = re.compile(r"^bvh:bar-approve:(\d+):([0-9a-f]{40})$")
-FINDINGS_KEY = re.compile(r"^bvh:bar-approve:findings:(\d+):([0-9a-f]{40})$")
+#: A revision `/src/{commit}/{path}` resolves itself: 7 to 40 hex characters is
+#: a commit's own name and one path segment is all it needs (r47). Any other
+#: revision is a branch or tag and is resolved to its commit before the read.
+COMMIT_NAME = re.compile(r"^[0-9a-f]{7,40}$")
+#: The bar's findings key: an approval's key and its grammar live in
+#: `approval.KEY_SHAPE` (one shape, minted there and parsed here).
+#: A findings list's key: the pull request, the head, and -- since r20 (7d) --
+#: a digest of the list's own content, so a changed list is another object.
+#: The digest is optional: keys written before it are still read (the hash
+#: that decides is rebuilt from the text the host states, with the key).
+FINDINGS_KEY = re.compile(r"^bvh:bar-approve:findings:(\d+):([0-9a-f]{40})(?::([0-9a-f]{16}))?$")
 
 
 class Reply(NamedTuple):
@@ -155,6 +162,22 @@ class MergedPr(NamedTuple):
 
     def as_dict(self):
         return {"id": self.id, "login": self.login}
+
+
+def _answer_message(answer):
+    """The platform's own `message` (or `error.message`) from a refused answer."""
+    raw = getattr(answer, "body", b"") or b""
+    try:
+        body = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return "status %s" % getattr(answer, "status", "?")
+    if isinstance(body, dict):
+        message = body.get("message")
+        if not message and isinstance(body.get("error"), dict):
+            message = body["error"].get("message")
+        if message:
+            return str(message)
+    return "status %s" % getattr(answer, "status", "?")
 
 
 def _refuse(call, code, detail=None):
@@ -318,6 +341,117 @@ def _short_matches(full, short):
     return len(short) >= 12
 
 
+def _same_head(stated, head):
+    """Do the platform's stated sha and the head asked name one commit?
+
+    Equal text, or the platform's shortened form of it (a prefix of 12 or more
+    hex digits), in either direction.
+    """
+    if not stated or not head:
+        return False
+    return (stated == head or _short_matches(head, stated)
+            or _short_matches(stated, head))
+
+
+def _id_number(value):
+    """An object's id as a number: the platform states one (`"9" > "10"` is not an order)."""
+    if isinstance(value, bool) or value is None:
+        return 0
+    if isinstance(value, int):
+        return value
+    text = str(value)
+    return int(text) if text.isdigit() else 0
+
+
+def _instant(one, call, what, fields):
+    """The one time this object states, as an instant, or a refusal by name.
+
+    Two words for one instant compare as times, never as text: a `.500Z` stamp
+    and a `Z` stamp in the same second are half a second apart, and text puts
+    the later one first (`stamp` exists for exactly this). An object that
+    states no time, or one that is not a time, leaves "which is latest" untold
+    (finding 10).
+    """
+    for name in fields:
+        value = one.get(name)
+        if not value:
+            continue
+        at = stamp(value)
+        if at is not None:
+            return at
+        _refuse(call, ifc.ADAPTER_UNKNOWN,
+                "a %s states %r for %s and it is not a time, so which is "
+                "latest cannot be told" % (what, value, name))
+    _refuse(call, ifc.ADAPTER_UNKNOWN,
+            "several %s objects stand here and one states no time, so which is "
+            "latest cannot be told" % what)
+
+
+def _latest(objects, *, call, what):
+    """The one object of a listing, or the latest of several by its stated time.
+
+    One object needs no time. Several: the latest by its stated time decides
+    (as a time, then by its id as a number), and one that states none is
+    "which is latest cannot be told" (ADAPTER_UNKNOWN), never a pick.
+    """
+    rows = [one for one in objects or () if isinstance(one, dict)]
+    if not rows:
+        return None
+    if len(rows) == 1:
+        return rows[0]
+    ranked = []
+    for one in rows:
+        when = _instant(one, call, what,
+                        ("started_at", "completed_at", "created_on",
+                         "updated_on"))
+        ranked.append(((when, _id_number(one.get("id") or one.get("key"))), one))
+    return max(ranked, key=lambda pair: pair[0])[1]
+
+
+def _both_paths(files):
+    """Every path one diff entry names: the new name, and a rename's old one.
+
+    GitHub states a rename as **one** entry (`status: renamed`, `filename` the new
+    path, `previous_filename` the old); the plan's T3 rule is about *any* path the
+    diff touches, so both are the diff (r23 (1)). The old path goes first: it is
+    the one a rename can take away.
+    """
+    out = []
+    for one in files or ():
+        if not isinstance(one, dict):
+            continue
+        old = str(one.get("previous_filename") or "")
+        new = str(one.get("filename") or "")
+        for path in (old, new):
+            if path and path not in out:
+                out.append(path)
+    return tuple(out)
+
+
+def _list_digest(text):
+    """The content digest a findings key carries for one list (r20 (7d)).
+
+    One function both sides (`approval.findings_digest`): over the list's lines,
+    **sorted**, so the same findings in another order are the same object (r23).
+    """
+    return approval.findings_digest(text)
+
+
+def _key_digest(key):
+    """The digest in a findings key, or None for a key written before it."""
+    hit = FINDINGS_KEY.match(str(key or ""))
+    return hit.group(3) if hit else None
+
+
+def _carries(text, key):
+    """Does this text carry the key as a whole token, never as a prefix?
+
+    `...:1` is a prefix of `...:10`, so a substring test would let the tenth
+    act's object answer for the first.
+    """
+    return re.search(re.escape(str(key)) + r"(?![0-9])", str(text or "")) is not None
+
+
 class RestHost:
     """What both hosts share: one call path, one reading of its answers."""
 
@@ -389,6 +523,12 @@ class RestHost:
         if status == 422:
             _refuse(call, ifc.REQUEST_INVALID,
                     "%s refused the request as invalid" % self.FAMILY)
+        if status == 405:
+            # The platform's own refusal of a call it understood: a merge with
+            # an unmet branch rule (GitHub names the required check), a ref it
+            # will not move. Its message is the reason, never the bare code.
+            _refuse(call, ifc.CHECK_REFUSED, "%s refused the call: %s"
+                    % (self.FAMILY, _answer_message(answer)))
         if status < 200 or status >= 300:
             _refuse(call, ifc.ADAPTER_UNKNOWN,
                     "%s answered %d" % (self.FAMILY, status))
@@ -406,9 +546,19 @@ class RestHost:
                     "%s answered something that is not JSON" % self.FAMILY)
 
     def pages(self, url, call="call", key="values"):
-        """Every page to its end; a page left unread is `not all shown` (`H8`)."""
+        """Every page to its end; a page left unread is `not all shown` (`H8`).
+
+        GitHub states the next page in the `Link` **header** for a wrapped
+        listing (`check_runs`, `workflow_runs`, `jobs`) exactly as it does for a
+        bare list, and states the whole listing's `total_count` beside one page
+        of it. A header not followed drops every page after the first -- an
+        earlier red run, a withdrawal, an existing findings list (finding 1) --
+        and a count larger than what was read is the same fault seen from the
+        answer, so both are `not all shown`, never a short list taken as whole.
+        """
         out = []
         seen = 0
+        stated = 0
         while url:
             seen += 1
             if seen > MAX_PAGES:
@@ -423,20 +573,36 @@ class RestHost:
                         "%s answered something that is not JSON" % self.FAMILY)
             if isinstance(body, list):
                 out.extend(body)
-                url = _link_next(answer)
+                url = self._next_page(answer, None, call)
                 continue
             if not isinstance(body, dict) or key not in body:
                 raise NotAllShown(call, "a page carries no %r" % key)
             out.extend(body.get(key) or [])
-            url = body.get("next")
-            if url:
-                try:
-                    if not self._sendable(url if url.startswith("http")
-                                          else self.API + url):
-                        raise TransportRefused("next names another host: %r" % url)
-                except ValueError:
-                    raise NotAllShown(call, "a page names an unreadable next")
+            total = body.get("total_count")
+            if isinstance(total, int) and not isinstance(total, bool):
+                stated = max(stated, total)
+            url = self._next_page(answer, body.get("next"), call)
+        if stated > len(out):
+            raise NotAllShown(call, "the listing states %d and %d were read"
+                              % (stated, len(out)))
         return out
+
+    def _next_page(self, answer, named, call):
+        """The next page a page names: the header first, then the body.
+
+        Only this API's own address is followed, so a page cannot send the
+        bearer anywhere else (`H7`); an unreadable one is `not all shown`.
+        """
+        url = _link_next(answer) or (str(named) if named else "")
+        if not url:
+            return ""
+        absolute = url if url.startswith("http") else self.API + url
+        try:
+            if not self._sendable(absolute):
+                raise TransportRefused("next names another host: %r" % url)
+        except ValueError:
+            raise NotAllShown(call, "a page names an unreadable next")
+        return absolute
 
     # -- the tree question -------------------------------------------------
     def same_tree(self, left, right):
@@ -444,6 +610,13 @@ class RestHost:
         raise NotImplementedRefusal("same_tree")
 
     # -- what a caller needs beside the interface --------------------------
+    #: The longest **body** this host carries in one text object; the bar fits a
+    #: list to it before writing, so nothing is cut silently (r18). 0 = no limit
+    #: stated (a stand-in), and then the caller leaves the text as it is.
+    @property
+    def text_limit(self):
+        return 0
+
     def changed_paths(self, base, head):
         raise NotImplementedRefusal("changed_paths")
 
@@ -478,13 +651,22 @@ class RestHost:
                            started_at=started_at)
 
     def _approved(self, number, key, call):
-        """The head an approval was given at: held, in the key, or by look-up."""
+        """The head an approval was given at: **the key's own head** first.
+
+        The key names the head the act was given at, so it decides; a process
+        that has since approved a newer head must not move this act onto it
+        (finding 3 -- a withdrawal for an older head landed on the newer one and
+        left the older head approved). Without a key of ours, the head held for
+        this PR answers; without that, a look-up by the key. A revoke that
+        cannot name a head is refused rather than landed on whatever is there
+        now.
+        """
+        bar = approval.parse_key(key)
+        if bar is not None:
+            return bar.head
         held = self._approved_head.get(int(number))
         if held:
             return held
-        hit = KEY_HEAD.search(str(key or ""))
-        if hit:
-            return hit.group(1)
         try:
             found = self.lookup_by_key(key)
         except ifc.InterfaceRefused:
@@ -511,6 +693,19 @@ class GitHubHost(RestHost):
     FAMILY = "GitHub"
     API = "https://api.github.com"
     HOSTS = ("api.github.com",)
+    #: A check run's summary takes 65535 characters; the bar fits a list to
+    #: 65000 and this host refuses a longer one rather than cutting it (r18).
+    SUMMARY_MAX = 65535
+    #: The compare answer's own cap, and the pull request's files list's (finding
+    #: 16, r21): the first is "there may be more", the second is the proof.
+    FILES_FILE_CAP = 3000
+    #: GitHub's compare answer stops at this many files and states no count.
+    COMPARE_FILE_CAP = 300
+    TEXT_LIMIT = 65000
+
+    @property
+    def text_limit(self):
+        return self.TEXT_LIMIT
     #: What a classic protection answer maps to.
     SCALARS = {"no_direct_push": "enforce_admins"}
 
@@ -582,7 +777,16 @@ class GitHubHost(RestHost):
         return ifc.Compare(base_ref, head_ref, up_to_date=behind == 0,
                            ahead=ahead, behind=behind)
 
-    def changed_paths(self, base, head):
+    def changed_paths(self, base, head, number=None):
+        """The changed files; a compare answer at the cap asks the request itself.
+
+        GitHub's compare answer lists at most 300 files and states no count, so an
+        answer of exactly 300 is "there may be more", never the whole diff
+        (finding 16). A caller that knows the pull request's number (`decision`'s
+        diff, from the hook) hands it in: the request's own files list proves the
+        count, paged to GitHub's own 3,000 (r21). Without a number, and past
+        3,000, the cap is a refusal by name -- the limit that remains.
+        """
         base = _text(base, "changed_paths", "base")
         head = _text(head, "changed_paths", "head")
         body = self.json("GET", self._path("/compare/%s...%s?per_page=300"
@@ -592,11 +796,44 @@ class GitHubHost(RestHost):
         if files is None:
             raise NotAllShown("changed_paths",
                               "the compare answer carries no file list")
-        total = body.get("ahead_by")
-        if isinstance(total, int) and len(files) < body.get("files_count", len(files)):
-            raise NotAllShown("changed_paths", "the file list is not the whole diff")
-        return tuple(str(one.get("filename")) for one in files
-                     if isinstance(one, dict) and one.get("filename"))
+        if len(files) >= self.COMPARE_FILE_CAP:
+            if number is None:
+                raise NotAllShown("changed_paths",
+                                  "the answer stops at %d files and states no "
+                                  "count: it is not the whole diff -- a caller "
+                                  "that knows the request's number reads its file "
+                                  "list instead" % self.COMPARE_FILE_CAP)
+            return self.pr_files(int(number), head=head, base=base)
+        return _both_paths(files)
+
+    def pr_files(self, number, head=None, base=None):
+        """Every file the pull request changes, paged to GitHub's 3,000 cap.
+
+        The request's list is the head it stands on **now**: the head and base
+        asked for are read again after it, and a request that has moved is
+        refused by name (r23 (2)) -- another commit's diff under this one's name
+        is the fault that named it.
+        """
+        if isinstance(number, bool) or not isinstance(number, int) or number <= 0:
+            _refuse("changed_paths", ifc.ARGUMENT_MISSING, "number")
+        listed = self.pages(self._path("/pulls/%d/files?per_page=100"
+                                       % int(number)),
+                            call="changed_paths")
+        state = self.pr_state(int(number))
+        if head and not _same_head(state.head_sha, head):
+            _refuse("changed_paths", ifc.HEAD_MOVED,
+                    "the request stands on %s now, not on %s: its file list is "
+                    "another commit's diff" % (state.head_sha[:12], head[:12]))
+        if base and state.base_sha and not _same_head(state.base_sha, base):
+            _refuse("changed_paths", ifc.BASE_MOVED,
+                    "the request's base is %s now, not %s: its file list is "
+                    "another diff" % (state.base_sha[:12], base[:12]))
+        if len(listed) >= self.FILES_FILE_CAP:
+            raise NotAllShown(
+                "changed_paths",
+                "the request's file list stops at %d files: which files are "
+                "beyond it cannot be read here" % self.FILES_FILE_CAP)
+        return _both_paths(listed)
 
     def commit_message(self, sha):
         sha = _text(sha, "commit_message", "sha")
@@ -685,7 +922,7 @@ class GitHubHost(RestHost):
             if not account.id:
                 continue
             at = str(one.get("submitted_at") or "")
-            key = (account.id, at)
+            key = (account.id, stamp(at) or datetime.min.replace(tzinfo=timezone.utc))
             latest.setdefault(account.id, (key, one, account))
             if key > latest[account.id][0]:
                 latest[account.id] = (key, one, account)
@@ -694,7 +931,7 @@ class GitHubHost(RestHost):
             if str(one.get("state") or "").upper() != "APPROVED":
                 continue
             commit = str(one.get("commit_id") or "")
-            if commit and not (commit == head or _short_matches(head, commit)):
+            if commit and not _same_head(head, commit):
                 continue                     # an approval of another head
             out.append((account, head if commit else None))
         ours = self._our_check_at(head)
@@ -732,12 +969,12 @@ class GitHubHost(RestHost):
             slug = str(((one.get("app") or {}).get("slug")) or "")
             if slug != mine:
                 continue
-            when = str(one.get("started_at") or one.get("completed_at") or "")
-            if not when:
+            at = stamp(one.get("started_at") or one.get("completed_at") or "")
+            if at is None:
                 _refuse("approvals_at", ifc.ADAPTER_UNKNOWN,
-                        "a %s run at %s states no time, so which is latest "
-                        "cannot be told" % (CHECK_NAME, head[:12]))
-            rank = (when, int(one.get("id") or 0))
+                        "a %s run at %s states no time I can read, so which is "
+                        "latest cannot be told" % (CHECK_NAME, head[:12]))
+            rank = (at, _id_number(one.get("id")))
             if latest is None or rank > latest[0]:
                 latest = (rank, one)
         if latest is None:
@@ -747,7 +984,20 @@ class GitHubHost(RestHost):
         return (Account("gh-app:%s" % mine, mine), head)
 
     def check_authors(self, sha):
-        """GitHub's check runs by app slug, and its commit statuses by creator."""
+        """GitHub's check runs by app slug, and its commit statuses by creator.
+
+        The value is the platform's own stable id for the poster (`gh-app:<slug>`
+        for a GitHub App, `gh:<login>` for a user's commit status, the
+        Bitbucket account for a build status), and `""` when the platform states
+        no poster — the bar refuses a check carrying the governor's name with no
+        stated author rather than trusting it.
+
+        The platform lists a commit's statuses **newest first**, so the first
+        status of a name is the latest one and a later (older) one never
+        overwrites it. A check run of an App is never covered by a status of the
+        same name: the required check is the App's run, and another account's
+        status of that name must not be able to speak for it (finding 14).
+        """
         sha = _text(sha, "check_authors", "sha")
         out = {}
         runs = self.pages(self._path("/commits/%s/check-runs?per_page=100"
@@ -765,8 +1015,8 @@ class GitHubHost(RestHost):
             if not isinstance(one, dict):
                 continue
             name = str(one.get("context") or one.get("name") or "")
-            if not name:
-                continue
+            if not name or name in out:
+                continue           # an App's run stands, or a newer status does
             account = self._account(one.get("creator"))
             out[name] = account.id or ""
         return out
@@ -829,11 +1079,19 @@ class GitHubHost(RestHost):
         _text(sha, "post_check", "sha")
         if state not in CHECK_STATES:
             _refuse("post_check", ifc.CHECK_REFUSED, "state %r" % (state,))
+        text = str(summary or "")
+        if len(text) > self.SUMMARY_MAX:
+            # Nothing is cut silently (r18): the caller fits its text with
+            # `approval.fit` before it is hashed, and a longer one is refused
+            # here by name rather than shortened behind its back.
+            _refuse("post_check", ifc.REQUEST_INVALID,
+                    "the summary is %d characters and a check run takes %d: it "
+                    "is fitted before it is sent, never cut here"
+                    % (len(text), self.SUMMARY_MAX))
         answer = self.json("POST", self._path("/check-runs"),
                            {"name": name, "head_sha": _text(sha, "post_check", "sha"),
                             "status": "completed", "conclusion": state,
-                            "output": {"title": name,
-                                       "summary": (summary or "")[:65000]}},
+                            "output": {"title": name, "summary": text}},
                            call="post_check")
         return self._delivery("posted", intent_key, answer.get("id"), name)
 
@@ -845,7 +1103,7 @@ class GitHubHost(RestHost):
             _refuse("approve", ifc.ARGUMENT_MISSING, "number")
         head = _text(expected_head, "approve", "expected_head")
         state = self.pr_state(int(number))
-        if not (state.head_sha == head or _short_matches(state.head_sha, head)):
+        if not _same_head(state.head_sha, head):
             _refuse("approve", ifc.HEAD_MOVED,
                     "the head is %s, not %s" % (state.head_sha[:12], head[:12]))
         delivery = self.post_check(head, CHECK_NAME, "success",
@@ -867,13 +1125,13 @@ class GitHubHost(RestHost):
 
     def lookup_by_key(self, intent_key):
         key = _text(intent_key, "lookup_by_key", "intent_key")
-        approval = APPROVAL_KEY.match(key)
-        if approval:
-            return self._approval_found(key, int(approval.group(1)),
-                                        approval.group(2))
         findings = FINDINGS_KEY.match(key)
         if findings:
-            return self._findings_found(key, int(findings.group(1)))
+            return self._findings_found(key, int(findings.group(1)),
+                                        findings.group(2))
+        bar = approval.parse_key(key)
+        if bar is not None:
+            return self._approval_found(key, bar)
         body = self.json("GET", "/search/issues?q=repo:%s+%s"
                          % (self.repo, quote('"%s"' % key)),
                          call="lookup_by_key")
@@ -887,16 +1145,24 @@ class GitHubHost(RestHost):
         _refuse("lookup_by_key", ifc.KEY_LOOKUP_MISSING,
                 "%r: no hit carries the key" % key)
 
-    def _approval_found(self, key, number, head):
-        """Our verdict at this head, as the check run the bar posts there.
+    def _approval_found(self, key, bar):
+        """Our verdict at this head, as the platform itself states it (r16).
 
         GitHub's approval is the App's check, not a review: `approve` posts
-        `governor-bar` as `success` at the head and a revoke posts the same name
-        as `failure`. Who approved must be **proven**: the host states the App it
-        writes as (`principal`), and only a run whose `app.slug` is that name is
-        ours. No principal is `ADAPTER_UNKNOWN` (a green check of any App is not
-        evidence), and a run that states no slug is not ours at all.
+        `governor-bar` as `success` at the head and a withdrawal posts the same
+        name as `failure`. Who approved must be **proven**: the host states the
+        App it writes as (`principal`), and only a run whose `app.slug` is that
+        name is ours. No principal is `ADAPTER_UNKNOWN` (a green check of any
+        App is not evidence), and a run that states no slug is not ours at all.
+
+        The run must stand on this head (`head_sha`) and carry this key in its
+        summary; its conclusion states the fact -- a green run is the approval,
+        the blocking one is the withdrawal -- and the content hash is the hash of
+        `approval.fact(number, head, state)` rebuilt from **this** read. Nothing
+        is copied from the intent, and a conclusion that is neither green nor
+        blocking is not a verdict to read.
         """
+        import remote_writes
         mine = str(self.principal or "").strip()
         if not mine:
             _refuse("lookup_by_key", ifc.ADAPTER_UNKNOWN,
@@ -904,45 +1170,114 @@ class GitHubHost(RestHost):
                     "cannot be told" % key)
         runs = self.pages(self._path("/commits/%s/check-runs?check_name=%s"
                                      "&per_page=100"
-                                     % (quote(head), quote(CHECK_NAME))),
+                                     % (quote(bar.head), quote(CHECK_NAME))),
                           call="lookup_by_key", key="check_runs")
         latest = None
         for one in runs:
             if not isinstance(one, dict) or str(one.get("name") or "") != CHECK_NAME:
                 continue
+            if not _same_head(str(one.get("head_sha") or ""), bar.head):
+                continue                    # a run that stands on another commit
             summary = ((one.get("output") or {}).get("summary")) or ""
-            if key not in str(summary):
+            if not _carries(summary, key):
                 continue
             slug = str(((one.get("app") or {}).get("slug")) or "")
             if slug != mine:
                 continue
             when = str(one.get("started_at") or one.get("completed_at") or "")
-            if not when:
+            at = stamp(when)
+            if at is None:
                 _refuse("lookup_by_key", ifc.ADAPTER_UNKNOWN,
-                        "a %s run at %s states no time, so which is latest "
-                        "cannot be told" % (CHECK_NAME, head[:12]))
-            rank = (when, int(one.get("id") or 0))
+                        "a %s run at %s states no time I can read, so which is "
+                        "latest cannot be told" % (CHECK_NAME, bar.head[:12]))
+            rank = (at, _id_number(one.get("id")))
             if latest is None or rank > latest[0]:
                 latest = (rank, one)
         if latest is None:
             _refuse("lookup_by_key", ifc.KEY_LOOKUP_MISSING,
-                    "%r: no verdict of ours stands at that head" % key)
-        conclusion = str(latest[1].get("conclusion") or "")
-        if conclusion not in GREEN:
+                    "%r: no verdict of ours under that key stands at that head"
+                    % key)
+        conclusion = str(latest[1].get("conclusion") or "").strip()
+        status = str(latest[1].get("status") or "").strip().lower()
+        if not conclusion or status in ("queued", "in_progress", "waiting",
+                                        "pending", "requested"):
+            # A run of ours that has not concluded is an object whose answer is
+            # **not ready**: "not yet", never "no such object" -- read as absent,
+            # the settle would end NOT_FOUND ("may be written again") for a check
+            # that is already there (r17).
+            _refuse("lookup_by_key", ifc.ADAPTER_UNKNOWN,
+                    "%r: the run of ours at this head has not concluded yet "
+                    "(%s): not yet a verdict" % (key, status or "no conclusion"))
+        if conclusion in GREEN:
+            stated = approval.APPROVED
+        elif conclusion == BLOCKING:
+            stated = approval.WITHDRAWN
+        else:
             _refuse("lookup_by_key", ifc.KEY_LOOKUP_MISSING,
-                    "%r: the verdict at this head is %r, not an approval"
-                    % (key, conclusion))
-        return ifc.Found(key=key, remote_id=str(latest[1].get("id")),
-                         kind="approval")
+                    "%r: the verdict at this head is %r, neither an approval "
+                    "nor its withdrawal" % (key, conclusion))
+        if stated != bar.state:
+            _refuse("lookup_by_key", ifc.KEY_LOOKUP_MISSING,
+                    "%r: the platform states %s at this head, not %s"
+                    % (key, stated, bar.state))
+        return ifc.Found(
+            key=key, remote_id=str(latest[1].get("id")), kind="approval",
+            body_hash=remote_writes.body_hash(
+                approval.fact(bar.number, bar.head, stated)))
 
-    def _findings_found(self, key, number):
-        """The findings comment carrying this key on this pull request."""
-        for one in self.read_pr_comments(number):
-            if key in str(one.body or ""):
-                return ifc.Found(key=key, remote_id=str(one.comment_id),
-                                 kind="comment")
-        _refuse("lookup_by_key", ifc.KEY_LOOKUP_MISSING,
-                "%r: no comment on PR %d carries the key" % (key, number))
+    def _findings_found(self, key, number, head):
+        """The findings check the bar posted at this head, its key line hashed.
+
+        `post_findings` writes the list as the `governor-bar-findings` check's
+        summary on this host (`approval.FINDINGS_CHECK`), and its intent's content
+        is that text with its key line (`remote_writes.body_with_key`): the object
+        answers the same hash, rebuilt from the summary this read states (r17).
+        Several lists with no stated time are "which is latest cannot be told",
+        never a pick.
+        """
+        import remote_writes
+        mine = str(self.principal or "").strip()
+        if not mine:
+            _refuse("lookup_by_key", ifc.ADAPTER_UNKNOWN,
+                    "%r: the host states no App identity, so whose list this is "
+                    "cannot be told" % key)
+        runs = self.pages(self._path("/commits/%s/check-runs?check_name=%s"
+                                     "&per_page=100"
+                                     % (quote(head),
+                                        quote(approval.FINDINGS_CHECK))),
+                          call="lookup_by_key", key="check_runs")
+        found = []
+        for one in runs:
+            if not isinstance(one, dict) \
+                    or str(one.get("name") or "") != approval.FINDINGS_CHECK:
+                continue
+            if not _same_head(str(one.get("head_sha") or ""), head):
+                continue
+            if str(((one.get("app") or {}).get("slug")) or "") != mine:
+                continue
+            found.append(one)
+        digest = _key_digest(key)
+        if digest is not None:
+            # r20 (7d): a changed list is another object -- a run whose own text
+            # is not this key's content is not this key's answer
+            found = [one for one in found
+                     if _list_digest(((one.get("output") or {}).get("summary"))
+                                     or "") == digest]
+        if len(found) > 1:
+            # r20 (9): two objects for one key is doubt, named -- never the
+            # newest of them as if the write had landed once
+            _refuse("lookup_by_key", ifc.ADAPTER_UNKNOWN,
+                    "%r: %d findings lists carry this key: duplicate, so delete "
+                    "all but one on the host, then reconcile" % (key, len(found)))
+        latest = _latest(found, call="lookup_by_key",
+                         what=approval.FINDINGS_CHECK)
+        if latest is None:
+            _refuse("lookup_by_key", ifc.KEY_LOOKUP_MISSING,
+                    "%r: no findings list of ours stands at that head" % key)
+        summary = ((latest.get("output") or {}).get("summary")) or ""
+        return ifc.Found(key=key, remote_id=str(latest.get("id")), kind="check",
+                         body_hash=remote_writes.body_hash(
+                             _keyed(summary, key)))
 
     def list_prs(self, base_ref):
         base_ref = _text(base_ref, "list_prs", "base_ref")
@@ -1293,6 +1628,29 @@ class BitbucketHost(RestHost):
     API = "https://api.bitbucket.org"
     HOSTS = ("api.bitbucket.org",)
     ROOT = "https://api.bitbucket.org/2.0/repositories"
+    #: The writes this host must **answer** before a look-up may confirm them
+    #: (r22): a withdrawal is an absence, and an absence read without the DELETE's
+    #: answer is not evidence. GitHub declares nothing and is untouched.
+    def answer_required(self, intent):
+        """Is this intent the withdrawal? Only an absence needs an answer."""
+        bar = approval.parse_key(getattr(intent, "key", ""))
+        return bar is not None and bar.state == approval.WITHDRAWN
+
+    #: A status takes 255 characters; a commit comment takes 65535. The bar fits
+    #: a list to 65000 before it is hashed, and a longer one is refused here
+    #: rather than cut (r18).
+    STATUS_TEXT_MAX = 255
+    COMMENT_TEXT_MAX = 65535
+    TEXT_LIMIT = 65000
+    #: The status's own words when the list went whole into a comment (r18).
+    #: The list and the status pointing at it are **one object in two parts**
+    #: (7c/7e), so the read recognises its own pointer by exactly these words.
+    LIST_IN_COMMENT = "the list is in the comment on this commit"
+
+    @property
+    def text_limit(self):
+        return self.TEXT_LIMIT
+
     #: The closed table of restriction kinds this host reads (`H6`).
     KINDS = {
         "push": "no_direct_push",
@@ -1316,6 +1674,8 @@ class BitbucketHost(RestHost):
         kwargs.setdefault("base_url", "%s/%s" % (self.ROOT, repo))
         super().__init__(transport, repo, **kwargs)
         self.api = "%s/%s" % (self.ROOT, repo)
+        #: The commit each shortened stated hash names, read once (`finding 6`).
+        self._hashes = {}
 
     def read_head(self, ref):
         ref = _text(ref, "read_head", "ref")
@@ -1377,10 +1737,32 @@ class BitbucketHost(RestHost):
                     out.append(str(path))
         return tuple(out)
 
+    def _ref_commit(self, ref):
+        """The commit a branch or tag names, read once (r47).
+
+        Bitbucket documents `/src/{commit}/{path}`: the first path segment is a
+        commit, so a ref that carries a slash cannot travel there —
+        `/src/integration/s2/README.md` names the commit `integration` and the
+        path `s2/README.md`. Every read at a ref the bar holds (`main`,
+        `integration/...`) is therefore resolved through the ref's own endpoint
+        first, and the blob is read at the commit it named: one state for the
+        read, and a branch that moves cannot change what the read sees.
+        """
+        body = self.json("GET", "%s/refs/branches/%s" % (self.api, _branch(ref)),
+                         call="read_blob")
+        commit = (body.get("target") or {}).get("hash")
+        if not isinstance(commit, str) or not commit.strip():
+            _refuse("read_blob", ifc.ADAPTER_UNKNOWN,
+                    "the ref %r names no commit" % (ref,))
+        return commit.strip()
+
     def read_blob(self, rev, path):
         rev = _text(rev, "read_blob", "rev")
         path = _text(path, "read_blob", "path")
-        answer = self.call("GET", "%s/src/%s/%s" % (self.api, quote(rev),
+        # a commit's own name is one segment and needs no resolution; anything
+        # else is a branch or tag, and `/src/` takes no ref with a slash (r47)
+        commit = rev if COMMIT_NAME.match(rev) else self._ref_commit(rev)
+        answer = self.call("GET", "%s/src/%s/%s" % (self.api, quote(commit),
                                                     quote(path)),
                            accept="*/*", call="read_blob")
         return getattr(answer, "body", b"") or b""
@@ -1575,7 +1957,11 @@ class BitbucketHost(RestHost):
         return tuple(out)
 
     def check_authors(self, sha):
-        """Bitbucket's commit build statuses, by key, with the poster it states."""
+        """Bitbucket's commit build statuses, by key, with the poster it states.
+
+        Newest first, as the platform lists them: the first status of a name is
+        the one in force, and an older repeat never overwrites it (finding 14).
+        """
         sha = _text(sha, "check_authors", "sha")
         out = {}
         statuses = self.pages("%s/commit/%s/statuses?pagelen=100"
@@ -1584,19 +1970,50 @@ class BitbucketHost(RestHost):
             if not isinstance(one, dict):
                 continue
             name = str(one.get("key") or one.get("name") or "")
-            if not name:
+            if not name or name in out:
                 continue
             account = self._account(one.get("creator") or one.get("created_by")
                                     or one.get("user"))
             out[name] = account.id or ""
         return out
 
+    def _full_hash(self, stated, call):
+        """The commit a stated hash names, in full: Bitbucket states twelve.
+
+        A pull request answer carries a shortened commit hash (12 characters),
+        and a key minted from it is not the grammar of an intent and cannot be
+        found again (finding 6). The platform's own commit resource states the
+        full hash, so it is asked once per short text and remembered. A text it
+        cannot resolve is `ADAPTER_UNKNOWN` -- never the short text passed on as
+        if it were the commit.
+        """
+        text = str(stated or "")
+        if not text or len(text) >= 40:
+            return text
+        if text in self._hashes:
+            return self._hashes[text]
+        try:
+            body = self.json("GET", "%s/commit/%s" % (self.api, quote(text)),
+                             call=call)
+        except NotThere:
+            _refuse(call, ifc.ADAPTER_UNKNOWN,
+                    "%s states %r and holds no commit of that name"
+                    % (self.FAMILY, text))
+        full = str(body.get("hash") or "")
+        if len(full) < 40:
+            _refuse(call, ifc.ADAPTER_UNKNOWN,
+                    "%s states %r and answers %r for it, which is not a commit"
+                    % (self.FAMILY, text, full))
+        self._hashes[text] = full
+        return full
+
     def pr_state(self, number):
         if not isinstance(number, int) or number <= 0:
             _refuse("pr_state", ifc.ARGUMENT_MISSING, "number")
         body = self.json("GET", "%s/pullrequests/%d" % (self.api, number),
                          call="pr_state")
-        head = (((body.get("source") or {}).get("commit") or {}).get("hash")) or ""
+        head = self._full_hash((((body.get("source") or {}).get("commit") or {})
+                                .get("hash")) or "", "pr_state")
         approvals = tuple(one.id for one, _head in self.approvals_at(number, head))
         mergeable = None
         try:
@@ -1610,11 +2027,15 @@ class BitbucketHost(RestHost):
             head_ref=((body.get("source") or {}).get("branch") or {}).get("name") or "",
             head_sha=head,
             base_ref=((body.get("destination") or {}).get("branch") or {}).get("name") or "",
-            base_sha=(((body.get("destination") or {}).get("commit") or {}).get("hash")) or "",
+            base_sha=self._full_hash(
+                (((body.get("destination") or {}).get("commit") or {})
+                 .get("hash")) or "", "pr_state"),
             author_id=self._account(body.get("author")).id,
             state=str(body.get("state") or ""),
             mergeable=None if mergeable is None else bool(mergeable),
-            merge_sha=(((body.get("merge_commit") or {}).get("hash"))),
+            merge_sha=self._full_hash(
+                (((body.get("merge_commit") or {}).get("hash")) or ""),
+                "pr_state") or None,
             approvals=tuple(approvals),
             checks=tuple("changes_requested:%s" % self._account(
                 one.get("user")).id for one in body.get("participants") or ()
@@ -1628,13 +2049,11 @@ class BitbucketHost(RestHost):
         if isinstance(number, bool) or not isinstance(number, int) or number <= 0:
             _refuse("merge", ifc.ARGUMENT_MISSING, "number")
         state = self.pr_state(int(number))
-        if expected_base and state.base_sha != expected_base:
+        if expected_base and not _same_head(state.base_sha, expected_base):
             _refuse("merge", ifc.BASE_MOVED,
                     "the base is %s, not %s" % (state.base_sha[:12],
                                                 expected_base[:12]))
-        if expected_head and not (state.head_sha == expected_head
-                                  or _short_matches(expected_head, state.head_sha)
-                                  or _short_matches(state.head_sha, expected_head)):
+        if expected_head and not _same_head(state.head_sha, expected_head):
             _refuse("merge", ifc.HEAD_MOVED,
                     "the head is %s, not %s" % (state.head_sha[:12],
                                                 expected_head[:12]))
@@ -1646,18 +2065,71 @@ class BitbucketHost(RestHost):
         return (((answer.get("merge_commit") or {}).get("hash")) or expected_head)
 
     def post_check(self, sha, name, state, summary, intent_key):
+        """One act as a build status, and a long text as a comment on the commit.
+
+        The two parts of a long list -- the comment that carries it and the
+        status that points at it -- are written **once each**: a rewrite after a
+        kill finds the part that landed and does not double it (7c/7e), and the
+        part still missing is written. The text of each part is under the limit
+        the platform states, and a text that is longer is refused, never cut.
+        """
         if not intent_key:
             _refuse("post_check", ifc.INTENT_KEY_REQUIRED)
-        _text(sha, "post_check", "sha")
+        sha = _text(sha, "post_check", "sha")
         if state not in CHECK_STATES:
             _refuse("post_check", ifc.CHECK_REFUSED, "state %r" % (state,))
         kept = {"success": "SUCCESSFUL", "failure": "FAILED",
                 "pending": "INPROGRESS", "neutral": "STOPPED"}[state]
-        self.json("POST", "%s/commit/%s/statuses" % (self.api, quote(sha)),
-                  {"key": name or CHECK_NAME, "state": kept,
-                   "name": name or CHECK_NAME, "description": (summary or "")[:255]},
-                  call="post_check")
+        text = str(summary or "")
+        if len(text) > self.STATUS_TEXT_MAX:
+            # A status takes 255 characters; the rest would be cut without a
+            # word. The list goes **whole**, with its key line, into a comment on
+            # this commit -- the interface gives the sha -- and the status says
+            # how much stands there (r18). The comment is written first, so a
+            # kill between the two is settled by the look-up on the comment and
+            # no second one is written.
+            whole = _keyed(text, intent_key)
+            if len(whole) > self.COMMENT_TEXT_MAX:
+                _refuse("post_check", ifc.REQUEST_INVALID,
+                        "the text is %d characters and a commit comment takes "
+                        "%d: it is fitted before it is sent, never cut here"
+                        % (len(whole), self.COMMENT_TEXT_MAX))
+            if self._list_comment(sha, intent_key) is None:
+                self.json("POST", "%s/commit/%s/comments"
+                          % (self.api, quote(sha)),
+                          {"content": {"raw": whole}}, call="post_check")
+            text = ("%s (%d characters)"
+                    % (self.LIST_IN_COMMENT, len(whole)))
+        if not self._status_stands(sha, name or CHECK_NAME, text):
+            self.json("POST", "%s/commit/%s/statuses" % (self.api, quote(sha)),
+                      {"key": name or CHECK_NAME, "state": kept,
+                       "name": name or CHECK_NAME, "description": text},
+                      call="post_check")
         return self._delivery("posted", intent_key, sha, name)
+
+    def _list_comment(self, sha, intent_key, call="post_check"):
+        """This intent's own comment at this head, if it stands (7c/7e)."""
+        for one in self.pages("%s/commit/%s/comments?pagelen=100"
+                              % (self.api, quote(sha)), call=call):
+            if not isinstance(one, dict):
+                continue
+            content = one.get("content")
+            raw = content.get("raw") if isinstance(content, dict) else None
+            if raw and _carries(str(raw), intent_key):
+                return one
+        return None
+
+    def _status_stands(self, sha, name, description):
+        """Does a status of this name, with exactly this text, already stand?"""
+        for one in self.pages("%s/commit/%s/statuses?pagelen=100"
+                              % (self.api, quote(sha)), call="post_check"):
+            if not isinstance(one, dict):
+                continue
+            if str(one.get("key") or one.get("name") or "") != name:
+                continue
+            if str(one.get("description") or "") == description:
+                return True
+        return False
 
     def approve(self, number, expected_head, intent_key):
         if not intent_key:
@@ -1666,42 +2138,86 @@ class BitbucketHost(RestHost):
             _refuse("approve", ifc.ARGUMENT_MISSING, "number")
         head = _text(expected_head, "approve", "expected_head")
         state = self.pr_state(int(number))
-        if not (state.head_sha == head or _short_matches(state.head_sha, head)):
+        if not _same_head(state.head_sha, head):
             _refuse("approve", ifc.HEAD_MOVED,
                     "the head is %s, not %s" % (state.head_sha[:12], head[:12]))
-        self.json("POST", "%s/pullrequests/%d/approve" % (self.api, int(number)),
-                  {}, call="approve")
+        reply = self.call("POST", "%s/pullrequests/%d/approve"
+                          % (self.api, int(number)), {}, call="approve")
         again = self.pr_state(int(number))
-        if not (again.head_sha == head or _short_matches(again.head_sha, head)):
+        if not _same_head(again.head_sha, head):
             self.revoke_approval(int(number), intent_key)
             _refuse("approve", ifc.HEAD_MOVED,
                     "the head moved to %s after the approval" % again.head_sha[:12])
         self._approved_head[int(number)] = state.head_sha
-        return self._delivery("approved", intent_key, state.head_sha,
-                              again.head_sha)
+        # the platform's own answer, kept in the row's `read_back` (r22)
+        return self._delivery(
+            "approved", intent_key, state.head_sha,
+            "the platform answered the POST with %d: the approval stands at %s"
+            % (int(getattr(reply, "status", 0) or 0), state.head_sha[:12]))
 
     def revoke_approval(self, number, intent_key):
+        """The withdrawal: one DELETE on the request, and the re-read that confirms it.
+
+        A Bitbucket approval belongs to the **request**, whatever its head, so a
+        DELETE ends what this account approved there. That is what a withdrawal
+        wants: whoever asks for it has already decided that no approval of ours is
+        to stand -- the ledger's holder (`approval._withdraw`) makes that decision
+        and does **not** call this method when a later approval of ours stands at
+        the head the request now carries; `approve`'s own rollback, which gave the
+        approval a moment ago, always does. The host weighs no heads and reads no
+        ledger: it posts the withdrawal's own status at the head the act was given
+        at (before the DELETE, so a kill between the two leaves the intent
+        findable), sends the DELETE, and confirms **only by the platform's answer
+        and a re-read** (r22, S3-N7): "revoked" when the DELETE was answered (a
+        404 is an answer: there was no approval to end) and the re-read shows this
+        account no longer approving; a DELETE that failed, one whose answer never
+        came back, or a re-read that still shows our approval, is a refusal -- the
+        write stays open and the next sweep sends it again (a repeated DELETE is
+        safe).
+        """
         if not intent_key:
             _refuse("revoke_approval", ifc.INTENT_KEY_REQUIRED)
         if isinstance(number, bool) or not isinstance(number, int) or number <= 0:
             _refuse("revoke_approval", ifc.ARGUMENT_MISSING, "number")
         head = self._approved(number, intent_key, "revoke_approval")
+        mine = self.identity("revoke_approval")
         self.post_check(head, CHECK_NAME, BLOCKING,
                         "the bar withdrew its verdict %s" % (intent_key or ""),
                         intent_key)
-        self.json("DELETE", "%s/pullrequests/%d/approve" % (self.api, int(number)),
-                  None, call="revoke_approval")
-        return self._delivery("revoked", intent_key, number, head)
+        try:
+            reply = self.call("DELETE", "%s/pullrequests/%d/approve"
+                              % (self.api, int(number)), None,
+                              call="revoke_approval")
+        except NotThere:
+            # the platform's own answer for "there was no approval to end"
+            reply = None
+        status = 0 if reply is None else int(getattr(reply, "status", 0) or 0)
+        if reply is not None and (status < 200 or status >= 300):
+            _refuse("revoke_approval", ifc.CHECK_REFUSED,
+                    "the platform answered the DELETE with %d: the approval may "
+                    "still stand, so nothing is confirmed" % status)
+        state = self.pr_state(int(number))
+        approving = [str(one) for one in (getattr(state, "approvals", ()) or ())]
+        if str(mine) in approving:
+            _refuse("revoke_approval", ifc.CHECK_REFUSED,
+                    "the DELETE was answered but %r still approves at %s: "
+                    "nothing is confirmed" % (mine, state.head_sha[:12]))
+        return self._delivery(
+            "revoked", intent_key, number,
+            ("the platform stated there was no approval to delete at %s"
+             % (head[:12],)) if reply is None else
+            ("the platform answered the DELETE with %d; the re-read shows %r no "
+             "longer approving at %s" % (status, mine, state.head_sha[:12])))
 
     def lookup_by_key(self, intent_key):
         key = _text(intent_key, "lookup_by_key", "intent_key")
-        approval = APPROVAL_KEY.match(key)
-        if approval:
-            return self._approval_found(key, int(approval.group(1)),
-                                        approval.group(2))
         findings = FINDINGS_KEY.match(key)
         if findings:
-            return self._findings_found(key, int(findings.group(1)))
+            return self._findings_found(key, int(findings.group(1)),
+                                        findings.group(2))
+        bar = approval.parse_key(key)
+        if bar is not None:
+            return self._approval_found(key, bar)
         body = self.json("GET", "%s/pullrequests?q=%s&pagelen=10"
                          % (self.api, quote('description ~ "%s"' % key)),
                          call="lookup_by_key")
@@ -1720,7 +2236,8 @@ class BitbucketHost(RestHost):
             return self.principal
         if self._me:
             return self._me
-        body = self.json("GET", "/user", call=call)
+        # the account endpoint is the API's own root, not the repository's
+        body = self.json("GET", self.API + "/2.0/user", call=call)
         account = self._account(body)
         if not account.id:
             _refuse(call, ifc.ADAPTER_UNKNOWN,
@@ -1729,24 +2246,194 @@ class BitbucketHost(RestHost):
         self._me = account.id
         return self._me
 
-    def _approval_found(self, key, number, head):
-        """An approval of this head by our identity, or nothing at all."""
-        mine = self.identity()
-        for account, at in self.approvals_at(number, head):
-            if account.id == mine and (at or head) == head:
-                return ifc.Found(key=key, remote_id="pr:%d@%s" % (number, head),
-                                 kind="approval")
-        _refuse("lookup_by_key", ifc.KEY_LOOKUP_MISSING,
-                "%r: no approval of ours stands at that head" % key)
+    def _own_status(self, key, head, mine, call="lookup_by_key"):
+        """This act's own status at this head, as the platform states it, or "".
 
-    def _findings_found(self, key, number):
-        """The findings comment carrying this key on this pull request."""
-        for one in self.read_pr_comments(number):
-            if key in str(one.body or ""):
-                return ifc.Found(key=key, remote_id=str(one.comment_id),
-                                 kind="comment")
-        _refuse("lookup_by_key", ifc.KEY_LOOKUP_MISSING,
-                "%r: no comment on PR %d carries the key" % (key, number))
+        A withdrawal on Bitbucket is our blocking status carrying this act's key
+        in its description; an approval is the same status green. The listing is
+        newest first, so the first one of ours that carries the key is the act
+        in force.
+        """
+        for one in self.pages("%s/commit/%s/statuses?pagelen=100"
+                              % (self.api, quote(head)), call=call):
+            if not isinstance(one, dict):
+                continue
+            if str(one.get("key") or one.get("name") or "") != CHECK_NAME:
+                continue
+            creator = self._account(one.get("creator") or one.get("created_by")
+                                    or one.get("user"))
+            if not creator.id:
+                _refuse(call, ifc.ADAPTER_UNKNOWN,
+                        "%r: a status at this head states no creator, so whose "
+                        "it is cannot be told" % key)
+            if creator.id != mine:
+                continue
+            if not _carries(one.get("description"), key):
+                continue
+            # the platform's word for a build status, in this file's own words
+            word = str(one.get("state") or "").upper()
+            return {"FAILED": "failure", "SUCCESSFUL": "success",
+                    "INPROGRESS": "pending", "STOPPED": "neutral"}.get(
+                        word, word.lower())
+        return ""
+
+    def _approval_found(self, key, bar):
+        """Our own approval at this head, or its **proven** withdrawal (r16, 5).
+
+        Bitbucket states an approval only as a participant of the request and our
+        withdrawal only as this act's blocking status, so neither alone proves
+        anything: a participant's absence also describes a DELETE that never
+        landed. A withdrawal is confirmed when our own blocking status with this
+        key stands at the head the key names **and** our approval is not there. A
+        head the request has left is not in force any more -- Bitbucket keeps one
+        approval whatever the head -- so a withdrawal there is settled by its
+        status alone, and never by deleting. The content hash is
+        `approval.fact(number, head, state)` rebuilt from this read.
+        """
+        import remote_writes
+        mine = self.identity("lookup_by_key")
+        body = self.json("GET", "%s/pullrequests/%d" % (self.api, bar.number),
+                         call="lookup_by_key")
+        participants = body.get("participants")
+        if not isinstance(participants, list):
+            _refuse("lookup_by_key", ifc.ADAPTER_UNKNOWN,
+                    "%r: this read states no participants, so the absence of "
+                    "our approval proves nothing" % key)
+        stated = self._full_hash(
+            ((((body.get("source") or {}).get("commit") or {})
+              .get("hash")) or ""), "lookup_by_key")
+        ours = any(isinstance(one, dict) and one.get("approved")
+                   and self._account(one.get("user")).id == mine
+                   for one in participants)
+        status = self._own_status(key, bar.head, mine)
+        here = _same_head(stated, bar.head)
+        if bar.state == approval.WITHDRAWN:
+            if here and ours:
+                _refuse("lookup_by_key", ifc.KEY_LOOKUP_MISSING,
+                        "%r: our approval still stands at this head" % key)
+            if status != BLOCKING:
+                _refuse("lookup_by_key", ifc.KEY_LOOKUP_MISSING,
+                        "%r: no withdrawal of ours stands at %s (the request "
+                        "stands on %s)"
+                        % (key, bar.head[:12], stated[:12] or "no stated commit"))
+            seen = approval.WITHDRAWN
+        else:
+            if not here:
+                _refuse("lookup_by_key", ifc.KEY_LOOKUP_MISSING,
+                        "%r: the pull request stands on %s, not on %s"
+                        % (key, stated[:12] or "no stated commit",
+                           bar.head[:12]))
+            if not ours:
+                _refuse("lookup_by_key", ifc.KEY_LOOKUP_MISSING,
+                        "%r: the platform states withdrawn at this head, not "
+                        "approved" % key)
+            seen = approval.APPROVED
+        # The approval is an object of its own on the pull request (our
+        # participant entry); a withdrawal is our status at that head. So a
+        # withdrawal names no pull-request object, and the writer's read-back
+        # says what was read (r17).
+        return ifc.Found(
+            key=key,
+            remote_id="pr:%d@%s" % (bar.number, bar.head) if ours else "",
+            kind="approval",
+            body_hash=remote_writes.body_hash(
+                approval.fact(bar.number, bar.head, seen)))
+
+    def _findings_found(self, key, number, head):
+        """The findings list the bar posted at this head, its key line hashed.
+
+        Two shapes, one order (r18): a list longer than a status takes (255
+        characters) stands **whole** in a comment on this commit, and the status
+        beside it points at that comment; otherwise the list is the status's own
+        `description`. The comment and its status are one object in two parts, so
+        either one missing is "not found" and the write is done again -- and
+        `post_check` writes only the part that is missing, so nothing is doubled
+        (7c: a deleted comment; 7e: a kill between the comment and its status).
+        Whoever wrote either must be stated: a comment or status that states no
+        creator is not known to be ours, never taken on trust.
+        """
+        import remote_writes
+        mine = self.identity("lookup_by_key")
+        comment = None
+        for one in self.pages("%s/commit/%s/comments?pagelen=100"
+                              % (self.api, quote(head)), call="lookup_by_key"):
+            if not isinstance(one, dict):
+                continue
+            content = one.get("content")
+            raw = content.get("raw") if isinstance(content, dict) else None
+            if not raw or not _carries(str(raw), key):
+                continue
+            creator = self._account(one.get("user") or one.get("created_by"))
+            if not creator.id:
+                _refuse("lookup_by_key", ifc.ADAPTER_UNKNOWN,
+                        "%r: a comment on this commit carries the key and states "
+                        "no creator, so whose it is cannot be told" % key)
+            if creator.id != mine:
+                continue
+            digest = _key_digest(key)
+            if digest is not None:
+                # the summary alone is what the key digests; the comment carries
+                # the summary and the key line after it
+                tail = chr(10) + key
+                summary = str(raw)[:-len(tail)] if str(raw).endswith(tail)                     else str(raw)
+                if _list_digest(summary) != digest:
+                    continue
+            comment = one
+            break
+        status = None
+        matches = 0
+        for one in self.pages("%s/commit/%s/statuses?pagelen=100"
+                              % (self.api, quote(head)), call="lookup_by_key"):
+            if not isinstance(one, dict):
+                continue
+            if str(one.get("key") or one.get("name") or "") \
+                    != approval.FINDINGS_CHECK:
+                continue
+            creator = self._account(one.get("creator") or one.get("created_by")
+                                    or one.get("user"))
+            if not creator.id:
+                _refuse("lookup_by_key", ifc.ADAPTER_UNKNOWN,
+                        "%r: a findings status on this commit states no creator, "
+                        "so whose it is cannot be told" % key)
+            if creator.id != mine:
+                continue
+            digest = _key_digest(key)
+            if digest is not None                     and not str(one.get("description") or "").startswith(
+                        self.LIST_IN_COMMENT)                     and _list_digest(one.get("description")) != digest:
+                # r20 (7d): a status carrying another list is not this key's
+                # answer (the pointer of a long list is checked on its comment)
+                continue
+            matches += 1
+            if status is None:
+                status = one
+        if matches > 1:
+            _refuse("lookup_by_key", ifc.ADAPTER_UNKNOWN,
+                    "%r: %d findings statuses carry this key: duplicate, so "
+                    "delete all but one on the host, then reconcile"
+                    % (key, matches))
+        if status is None:
+            _refuse("lookup_by_key", ifc.KEY_LOOKUP_MISSING,
+                    "%r: no findings status of ours stands at that head" % key)
+        description = str(status.get("description") or "")
+        if description.startswith(self.LIST_IN_COMMENT):
+            if comment is None:
+                _refuse("lookup_by_key", ifc.KEY_LOOKUP_MISSING,
+                        "%r: the status points at a comment that is not there"
+                        % key)
+            raw = str((comment.get("content") or {}).get("raw") or "")
+            return ifc.Found(key=key, remote_id=str(comment.get("id") or ""),
+                             kind="check",
+                             body_hash=remote_writes.body_hash(raw))
+        if comment is not None:
+            _refuse("lookup_by_key", ifc.KEY_LOOKUP_MISSING,
+                    "%r: the list stands in a comment and its status does not"
+                    % key)
+        return ifc.Found(key=key,
+                         remote_id=str(status.get("uuid") or status.get("key")
+                                       or approval.FINDINGS_CHECK),
+                         kind="check",
+                         body_hash=remote_writes.body_hash(
+                             _keyed(description, key)))
 
     def list_prs(self, base_ref):
         base_ref = _text(base_ref, "list_prs", "base_ref")
@@ -1818,11 +2505,18 @@ class BitbucketHost(RestHost):
             return None
 
         def names(rows_here, field):
+            """The accounts a restriction names: its stable id first (finding 17).
+
+            A restriction states an account by `account_id` (or `uuid`) beside
+            the `nickname` it shows. The id is the account; matching the
+            nickname reads a display name, and an owner configured as its
+            stable id would never match.
+            """
             out = []
             for row in rows_here:
                 for one in (row.get(field) or ()):
-                    out.append(str(one.get("nickname") or one.get("uuid")
-                                   or one.get("account_id") or one)
+                    out.append(str(one.get("account_id") or one.get("uuid")
+                                   or one.get("nickname") or one)
                                if isinstance(one, dict) else str(one))
             return out
 

@@ -270,6 +270,27 @@ class RedMain(GovCase):
         self.assertIn("pinned-check", body["failed"])
         self.assertEqual(body["pending"], [], body)
 
+    def test_the_key_the_governor_makes_is_a_ticket_key(self):
+        """The red-main ticket's key is one the ledger will take.
+
+        It is the one key the governor writes itself (every other key is the
+        tracker's or the config's), so it is the one to hold against
+        `ticket_key`: a second hyphen made `create_ticket` refuse and the
+        governor could never open its own red-main ticket.
+        """
+        import ticket_key
+        governor = self.governor()
+        self._runs(governor, ("run-old", "run-new"))
+        body = dispatch.red_main(governor.store(), self.conn,
+                                 governor.code_host,
+                                 repo="example/assignment",
+                                 base_ref=adapter_doubles.BASE_REF)
+        self.assertTrue(ticket_key.is_key(body["ticket"]), body)
+        self.assertEqual(
+            governor.store().connection().execute(
+                "SELECT COUNT(*) AS n FROM tickets WHERE key=?",
+                (body["ticket"],)).fetchone()["n"], 1)
+
     def test_the_answer_does_not_depend_on_the_order_of_the_list(self):
         governor = self.governor()
         head = self._runs(governor, ("run-old", "run-new"))
@@ -339,6 +360,24 @@ class Wake(GovCase):
                             % (refused[0],))
         self.assertEqual(governor.leases().held_slots(), [],
                          "a refused wake gives its slot back")
+
+    def test_a_ticket_quiet_in_the_platforms_word_starts_nothing(self):
+        """r25 (2): the project's word is "Done"; the harness state is "DONE"."""
+        governor = self.governor()
+        session = self.tick(governor).dispatch["started"][0]["session_id"]
+        self.host(governor).finish(session)
+        reasons.arm_watch(governor.store(), self.conn, LANE, "w-4",
+                          "2000-01-01T00:00:00Z")
+        import dataclasses
+        tracker = governor._raw_tracker
+        tracker.platform_word = lambda state: {"DONE": "Done"}.get(
+            str(state), str(state))
+        tracker.tickets[adapter_doubles.TICKET] = dataclasses.replace(
+            tracker.tickets[adapter_doubles.TICKET], state="Done",
+            revision=tracker.tickets[adapter_doubles.TICKET].revision + 1)
+        report = self.tick(governor)
+        self.assertEqual(report.dispatch["woken"], [], report.dispatch)
+        self.assertEqual(report.dispatch["started"], [], report.dispatch)
 
     def test_a_quiet_ticket_starts_and_wakes_nothing(self):
         governor = self.governor()

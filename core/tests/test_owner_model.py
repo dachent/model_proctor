@@ -182,7 +182,8 @@ class Model(unittest.TestCase):
         try:
             return owner_count.close_session(
                 self.control, self.conn, SESSION, self.log_path,
-                custody or self.custody)
+                custody or self.custody,
+                screen=lambda _path: {"state": "clean"})
         except owner_count.CountRefused:
             return None
 
@@ -202,7 +203,7 @@ class Model(unittest.TestCase):
                 try:
                     owner_count.close_session(
                         self.control, self.conn, SESSION, self.log_path,
-                        self.custody)
+                        self.custody, screen=lambda _path: {"state": "clean"})
                 except (KeyboardInterrupt, owner_count.CountRefused):
                     pass
             finally:

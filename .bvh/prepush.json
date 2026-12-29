@@ -55,6 +55,18 @@
     },
     {
       "job": "CI",
+      "name": "fixtures",
+      "cost_s": 20,
+      "command": [
+        "python",
+        "core/fixture_scan.py",
+        "--repo",
+        ".",
+        "--json"
+      ]
+    },
+    {
+      "job": "CI",
       "name": "scope",
       "cost_s": 1,
       "command": [

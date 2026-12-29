@@ -10,7 +10,8 @@
       "title": "the ticket with the owner's plan",
       "lane": "mission/owner",
       "plan": "plans/owner-plan.txt",
-      "plan_author": "owner-account-1"
+      "plan_author": "owner-account-1",
+      "body": "## Acceptance\n- the check is green\n"
     },
     "generated": {
       "key": "DEMO-12",
@@ -31,13 +32,28 @@
       "key": "DEMO-14",
       "state": "To Do",
       "title": "the ticket that stays open",
-      "lane": "mission/blocker"
+      "lane": "mission/blocker",
+      "body": "## Acceptance\n- the blocker's own words\n"
     },
     "asking": {
       "key": "DEMO-15",
       "state": "To Do",
       "title": "the lane whose turns end on a question",
       "lane": "mission/asking"
+    },
+    "cyclic_a": {
+      "key": "DEMO-20",
+      "state": "To Do",
+      "title": "the first ticket of the cycle",
+      "lane": "mission/cyclic-a",
+      "blocked_by": "DEMO-21"
+    },
+    "cyclic_b": {
+      "key": "DEMO-21",
+      "state": "To Do",
+      "title": "the second ticket of the cycle",
+      "lane": "mission/cyclic-b",
+      "blocked_by": "DEMO-20"
     }
   },
   "council": {

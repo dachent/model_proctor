@@ -15,6 +15,20 @@ import tempfile
 import threading
 import time
 import unittest
+
+
+#: The `BVH_PATH_STATE` this file found, so a test's state never leaks into the
+#: next file: a helper sets the environment to its own temp state, and n49 shows
+#: what a leak costs (a later file's doctor reads a state nobody named).
+_STATE_AT_IMPORT = os.environ.get("BVH_PATH_STATE")
+
+
+def tearDownModule():
+    """Put `BVH_PATH_STATE` back after this file's tests."""
+    if _STATE_AT_IMPORT is None:
+        os.environ.pop("BVH_PATH_STATE", None)
+    else:
+        os.environ["BVH_PATH_STATE"] = _STATE_AT_IMPORT
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
@@ -25,6 +39,7 @@ from _support import PKG, REPO_ROOT, import_package
 import_package()
 sys.path.insert(0, str(REPO_ROOT / "core"))
 import brief as brief_mod  # noqa: E402
+import hooks_check  # noqa: E402
 import interfaces as ifc  # noqa: E402
 import launch_gate  # noqa: E402
 import lease_store  # noqa: E402
@@ -33,7 +48,14 @@ import run_lease  # noqa: E402
 CHILD = Path(__file__).resolve().parent / "fixtures" / "run_lease" / "child.py"
 LAUNCH_FIXTURES = Path(__file__).resolve().parent / "fixtures" / "launch"
 LOCK_FILE = REPO_ROOT / "versions.lock.json"
+CLI = PKG / "run_lease.py"
 TEXT = "\n".join(f"step {n}: read the tree and write the report" for n in range(1, 30))
+
+#: A pre-push hook over every commit a push brings (the module's own fixture
+#: text): the probe's shapes are refused by it and the clean twin lands.
+#: 22c: a record counts only for the harness's own shipped hook, byte for byte
+HONEST_HOOK = (REPO_ROOT / ".githooks" / "pre-push").read_text(
+    encoding="utf-8")
 
 
 def readings():
@@ -106,6 +128,43 @@ def dead(pid):
     return ifc.process_creation_time(pid) is None
 
 
+_PREPARED = {}
+
+
+def _prepared_tree():
+    """One project with the shipped hook and a passing record, made once."""
+    if "tree" not in _PREPARED:
+        import hooks_check
+        import shutil
+        root = Path(tempfile.mkdtemp(prefix="lease-prepared-"))
+        tree = root / "project"
+        tree.mkdir()
+
+        def git(*argv):
+            done = subprocess.run(["git", *argv], cwd=str(tree),
+                                  capture_output=True, text=True, timeout=300)
+            assert done.returncode == 0, done.stderr
+        git("init", "-q")
+        (tree / ".githooks").mkdir()
+        shutil.copy2(REPO_ROOT / ".githooks" / "pre-push",
+                     tree / ".githooks" / "pre-push")
+        (tree / "README.md").write_text("a fixture" + chr(10), encoding="utf-8")
+        git("add", "-A")
+        git("-c", "user.name=t", "-c", "user.email=t@e", "commit", "-qm",
+            "the base")
+        git("config", "core.hooksPath", ".githooks")
+        git("config", "bvh.harness", str(REPO_ROOT))
+        state = root / "state"
+        state.mkdir()
+        os.environ["BVH_PATH_STATE"] = str(state)
+        body = hooks_check.record(str(tree))
+        assert body.get("code") is None, body
+        import atexit
+        atexit.register(shutil.rmtree, root, True)
+        _PREPARED["tree"] = tree
+    return _PREPARED["tree"]
+
+
 class Harness:
     """One temp tree, one temp store, and the child's argv.
 
@@ -118,10 +177,48 @@ class Harness:
     def __init__(self, root):
         self.root = Path(root)
         self.tree = self.root / "tree"
+        # 22c/22e: a run's gate needs a repository whose shipped hook has a
+        # passing record. A worktree of one prepared project shares its common
+        # git dir, so ONE record (made once per process) covers every tree, and
+        # the tree's hook is the harness's own file.
         self.tree.mkdir(parents=True, exist_ok=True)
+        # 22c/22e: the run's gate needs a repository whose shipped hook can be
+        # proven; the first start probes once (a record per project) and later
+        # ones read it. Nothing here touches the machine's own state.
+        state = self.root / "state"
+        state.mkdir(exist_ok=True)
+        os.environ["BVH_PATH_STATE"] = str(state)
+        (self.tree / ".githooks").mkdir(exist_ok=True)
+        shutil.copy2(REPO_ROOT / ".githooks" / "pre-push",
+                     self.tree / ".githooks" / "pre-push")
+        (self.tree / "README.md").write_text("a fixture" + chr(10),
+                                             encoding="utf-8")
+
+        def git(*argv):
+            done = subprocess.run(["git", *argv], cwd=str(self.tree),
+                                  capture_output=True, text=True, timeout=300)
+            assert done.returncode == 0, done.stderr
+        git("init", "-q")
+        git("add", "-A")
+        git("-c", "user.name=t", "-c", "user.email=t@e", "commit", "-qm",
+            "the base")
+        git("config", "core.hooksPath", ".githooks")
+        git("config", "bvh.harness", str(REPO_ROOT))
         self.db = self.root / "control.db"
         self.skills_root = self.root / "kimi" / "skills"
         self._pins = None
+
+    def ready(self):
+        """Make the tree's hook record now, so a wait below carries no probe.
+
+        22c/22e: a launch reads a record for a *proven* hook; a fresh tree has
+        none, so the first launch makes a real probe (~45 s) inside the call.
+        A test that bounds the child's start with a wait calls this first, and
+        the launch then reads the record in 0.35 s.
+        """
+        body = hooks_check.record(str(self.tree))
+        assert body.get("code") is None, body
+        return body
 
     def environ(self):
         """The run's environment: this fixture's skills root, and nothing of the login."""
@@ -256,6 +353,9 @@ class Launcher(unittest.TestCase):
         with _temp(prefix="lease-two-") as tmp:
             work = Harness(tmp)
             stop = work.root / "stop"
+            # 22c/22e: the record is made here, so the wait below for the
+            # child's marker does not carry a ~45 s first-launch probe
+            work.ready()
             first = work.cli(work.start_args(child=work.child(wait=stop)))
             self.assertTrue(wait_for(work.tree / "marker.json"),
                             "the first run never started")
@@ -294,6 +394,9 @@ class Launcher(unittest.TestCase):
         with _temp(prefix="lease-target-") as tmp:
             work = Harness(tmp)
             stop = work.root / "stop"
+            # 22c/22e: the record is made here, so the wait below for the
+            # child's marker does not carry a ~45 s first-launch probe
+            work.ready()
             full = work.cli(work.start_args(extra=["--target", "core/tests"],
                                             child=work.child(wait=stop)))
             self.assertTrue(wait_for(work.tree / "marker.json"))
@@ -323,6 +426,9 @@ class Launcher(unittest.TestCase):
         with _temp(prefix="lease-dead-") as tmp:
             work = Harness(tmp)
             stop = work.root / "stop"
+            # 22c/22e: the record is made here, so the wait below for the
+            # child's marker does not carry a ~45 s first-launch probe
+            work.ready()
             launcher = work.cli(work.start_args(ttl="1", child=work.child(wait=stop)))
             self.assertTrue(wait_for(work.tree / "marker.json"))
             launcher.kill()
@@ -397,9 +503,8 @@ class Pins(unittest.TestCase):
                              sorted(home.get("skills_pinned") or ()))
             # the child ran with its own home in the environment
             marker = work.marker()
-            # resolved: a runner's TEMP may be a short 8.3 name
-            self.assertEqual(marker.get("kimi_code_home"),
-                             str((work.root / "out" / "home").resolve()), marker)
+            self.assertTrue(same_path(marker.get("kimi_code_home"),
+                                      work.root / "out" / "home"), marker)
 
     def test_a_source_that_is_not_there_refuses_the_run(self):
         """RUN-4 has no exception: no pinned source, no child.
@@ -490,8 +595,13 @@ class Perf(unittest.TestCase):
             self.assertIn("ok", claim, claim)
             self.assertFalse(claim.get("ok"), claim)
             # the reader's own reason, about the document THIS run built: the
-            # fixture tree is not a git commit, so the claim cannot stand
-            self.assertIn("script commit", claim.get("detail") or "", claim)
+            # script is not at that commit, so the claim cannot stand (the tree
+            # is a commit now — 22c/22e's fixture — so the wording is the
+            # reader's "holds no ..." rather than a missing commit)
+            detail = claim.get("detail") or ""
+            self.assertTrue("script commit" in detail
+                            or "holds no tests/fixtures/perf/time_pair.py" in detail,
+                            claim)
 
 
 class PerfPairing(unittest.TestCase):
@@ -522,16 +632,25 @@ class PerfPairing(unittest.TestCase):
             return done.stdout.strip()
 
         git("init", "-q")
-        # CTL-4 at a start: a repository's pre-push hook must be in force, or
-        # the launcher refuses before the child — this tree is a fixture, and
-        # the hook is the empty one the rule asks for
+        # the fixture's hook resolves its verb through the named harness
+        git("config", "bvh.harness", str(REPO_ROOT))
+        # CTL-4 at a start: a repository's pre-push hook must be in force and
+        # a probe must have shown it refusing — this tree's hook really scans,
+        # and the record is made on it below
         git("config", "core.hooksPath", ".git/hooks")
         hook = Path(tree) / ".git" / "hooks" / "pre-push"
         hook.parent.mkdir(parents=True, exist_ok=True)
-        hook.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8", newline="")
+        hook.write_text(HONEST_HOOK, encoding="utf-8", newline="")
         git("add", "-A")
         git("-c", "user.email=seed@example.invalid", "-c", "user.name=seed",
             "commit", "-q", "-m", "the registered script")
+        import hooks_check
+        state = Path(tree).parent / "state"
+        state.mkdir(exist_ok=True)
+        os.environ["BVH_PATH_STATE"] = str(state)
+        self.addCleanup(os.environ.pop, "BVH_PATH_STATE", None)
+        body = hooks_check.record(str(tree))
+        self.assertIsNone(body["code"], body)
         return (git("rev-parse", "HEAD"),
                 hashlib.sha256(self.SCRIPT.encode("utf-8")).hexdigest())
 
@@ -629,12 +748,12 @@ class PinsWithoutOut(unittest.TestCase):
             self.assertEqual(home.get("state"), "seeded", home)
             self.assertEqual(home.get("where"), "state", home)
             path = Path(home.get("path") or "")
-            self.assertEqual(path.parent.parent, work.db.parent.resolve(),
-                             "the home sat under the run's store folder")
+            self.assertTrue(same_path(path.parent.parent, work.db.parent),
+                            "the home sat under the run's store folder")
             self.assertTrue(home.get("skills_pinned"), home)
             # the child ran with its own home, and the run removed it after
             marker = work.marker()
-            self.assertEqual(marker.get("kimi_code_home"), str(path), marker)
+            self.assertTrue(same_path(marker.get("kimi_code_home"), path), marker)
             self.assertTrue(home.get("removed"), home)
             self.assertFalse(path.exists(), "the folder this run made is gone")
             self.assertIsNone(home.get("remove_refused"), home)
@@ -692,14 +811,30 @@ class PinsWithoutOut(unittest.TestCase):
 class Hooks(unittest.TestCase):
     """CTL-4 at a run's start: the tree's hook is checked before the lease."""
 
+    #: A hook that scans the pushed objects; the probe's record is made on it.
+    HONEST = HONEST_HOOK
+
     def git(self, args, cwd):
         return subprocess.run(["git", *args], cwd=str(cwd), check=True,
                               capture_output=True, text=True, timeout=120)
 
+    def record(self, tmp, work):
+        """The machine-local probe record this run's tree needs, in its own state."""
+        import hooks_check
+        self.git(["config", "bvh.harness", str(REPO_ROOT)], work.tree)
+        state = Path(tmp) / "state"
+        state.mkdir(exist_ok=True)
+        os.environ["BVH_PATH_STATE"] = str(state)
+        self.addCleanup(os.environ.pop, "BVH_PATH_STATE", None)
+        body = hooks_check.record(str(work.tree))
+        self.assertIsNone(body["code"], body)
+        return body
+
     def test_a_tree_whose_hook_is_unset_is_refused_before_the_child(self):
         with _temp(prefix="lease-hooks-") as tmp:
             work = Harness(tmp)
-            self.git(["init", "-q", str(work.tree)], work.root)
+            # the prepared tree names a hooks path; unset it for this case
+            self.git(["config", "--unset", "core.hooksPath"], work.tree)
             with self.assertRaises(run_lease.RunRefused) as caught:
                 run_lease.start(**work.settings())
             self.assertEqual(caught.exception.code, "hooks_refused")
@@ -710,10 +845,8 @@ class Hooks(unittest.TestCase):
         with _temp(prefix="lease-hooks-ok-") as tmp:
             work = Harness(tmp)
             self.git(["init", "-q", str(work.tree)], work.root)
-            self.git(["config", "core.hooksPath", ".git/hooks"], work.tree)
-            hook = work.tree / ".git" / "hooks" / "pre-push"
-            hook.parent.mkdir(parents=True, exist_ok=True)
-            hook.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8", newline="")
+            # the prepared tree already carries the shipped hook and a commit
+            self.record(tmp, work)
             report = run_lease.start(**work.settings())
             self.assertTrue(report["ok"], report)
             self.assertTrue(report["gate"]["hooks"]["ok"], report["gate"]["hooks"])
@@ -724,6 +857,9 @@ class Overlap(unittest.TestCase):
     def test_an_overlapping_tree_is_found_and_named(self):
         with _temp(prefix="lease-overlap-") as tmp:
             work = Harness(tmp)
+            # 22c/22e: the record is made here, so the wait below for the
+            # child's marker does not carry a ~45 s first-launch probe
+            work.ready()
             sub = work.tree / "core"
             sub.mkdir()
             stop = work.root / "stop"
@@ -903,6 +1039,9 @@ class Record(unittest.TestCase):
     def test_a_reused_number_does_not_hold_the_lease(self):
         with _temp(prefix="lease-pid-") as tmp:
             work = Harness(tmp)
+            # 22c/22e: the record is made here, not by the launch below, so the
+            # 60 s wait for the child's marker does not carry a ~45 s probe
+            work.ready()
             stop = work.root / "stop"
             running = work.cli(work.start_args(child=work.child(wait=stop)))
             self.assertTrue(wait_for(work.tree / "marker.json"))
@@ -950,6 +1089,10 @@ class Record(unittest.TestCase):
     def test_an_unrecordable_child_is_killed_with_its_tree(self):
         with _temp(prefix="lease-record-") as tmp:
             work = Harness(tmp)
+            # 22c/22e: a launch reads a record for this tree; make it here, or
+            # the clock below includes a first-launch probe (~45 s) and this
+            # case would measure the probe instead of the kill
+            work.ready()
             real = lease_store.LeaseStore(work.db, create=True)
             stop = work.root / "stop"          # never written: only a kill ends it
             started_at = time.monotonic()
@@ -1294,6 +1437,25 @@ class Refusals(unittest.TestCase):
                 finally:
                     store.close()
 
+    def test_a_store_that_is_never_named_is_refused(self):
+        """No --db and a launch config that names no store: `store_not_named`.
+
+        The config is the run's own file here, with every other key intact and
+        the store's name empty, so the refusal is the missing name and not a
+        malformed config. Nothing is opened: the store is the thing not named.
+        """
+        with _temp(prefix="lease-noname-") as tmp:
+            work = Harness(tmp)
+            path = work.root / "no-store.json"
+            path.write_text(json.dumps({
+                "schema": launch_gate.SCHEMA, "lock": "versions.lock.json",
+                "control_db": "", "credentials": {}, "surfaces": {}}),
+                encoding="utf-8")
+            with self.assertRaises(run_lease.RunRefused) as caught:
+                run_lease.start(**work.settings(db=None, config=path))
+            self.assertEqual(caught.exception.code, "store_not_named")
+            self.assertFalse(caught.exception.started)
+
     def test_a_bad_config_or_readings_file_is_typed_with_json(self):
         with _temp(prefix="lease-config-") as tmp:
             work = Harness(tmp)
@@ -1392,6 +1554,9 @@ class Overdue(unittest.TestCase):
         with _temp(prefix="lease-page-") as tmp:
             work = Harness(tmp)
             stop = work.root / "stop"
+            # 22c/22e: the record is made here, so the wait below for the
+            # child's marker does not carry a ~45 s first-launch probe
+            work.ready()
             launcher = work.cli(work.start_args(ttl="1", child=work.child(wait=stop)))
             self.assertTrue(wait_for(work.tree / "marker.json"))
             try:
@@ -1424,6 +1589,221 @@ class Overdue(unittest.TestCase):
             import state_schema
             with self.assertRaises(state_schema.SchemaRefused):
                 run_lease.status(str(folder))
+
+    def test_status_with_no_lease_held_says_so(self):
+        """neon finding 12c: the plain status printed nothing at all."""
+        with _temp(prefix="lease-status-none-") as tmp:
+            db = Path(tmp) / "control.db"
+            lease_store.LeaseStore(db, create=True).close()
+            done = subprocess.run(
+                [sys.executable, str(CLI), "status", "--db", str(db)],
+                capture_output=True, text=True, timeout=180)
+            self.assertEqual(done.returncode, run_lease.EXIT_OK,
+                             done.stdout + done.stderr)
+            self.assertIn("no lease is held", done.stdout)
+
+
+class Interrupted(unittest.TestCase):
+    """The launcher's own wait interrupted after the child started: its own code.
+
+    The registry names `run_interrupted` for a run that started and did not end
+    cleanly; no code was raised for it. The child here is a stand-in (its wait
+    raises the interruption the launcher would see from a console), and the
+    kill/wait steps are replaced, because the point is the code the launcher
+    reports and the child it then ends -- not a kill of a real process.
+    """
+
+    def test_an_interrupted_wait_is_run_interrupted_and_the_child_is_ended(self):
+        with _temp(prefix="lease-interrupt-") as tmp:
+            work = Harness(tmp)
+            ended = []
+
+            class Child:
+                # the test's own pid: a real creation time, and the kill is
+                # replaced below so nothing is actually terminated
+                pid = os.getpid()
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *exc):
+                    return False
+
+                def kill(self):
+                    raise AssertionError("the launcher called kill(), not the "
+                                         "recorded tree's end")
+
+                def wait(self):
+                    raise KeyboardInterrupt()
+
+            # the launcher's own spawn is the stand-in; every other subprocess
+            # call (git, the kill) keeps the real module
+            real_module = run_lease.subprocess
+
+            class Shaped:
+                def __getattr__(self, name):
+                    return getattr(real_module, name)
+
+                @staticmethod
+                def Popen(*args, **options):
+                    return Child()
+
+            real_kill = run_lease._kill_tree
+            real_wait = run_lease._wait_bounded
+            run_lease.subprocess = Shaped()
+            run_lease._kill_tree = lambda pid: (ended.append(pid), (True, ""))[1]
+            run_lease._wait_bounded = lambda child: (True, 1)
+            try:
+                with self.assertRaises(run_lease.RunRefused) as caught:
+                    run_lease.start(**work.settings())
+            finally:
+                run_lease.subprocess = real_module
+                run_lease._kill_tree = real_kill
+                run_lease._wait_bounded = real_wait
+            self.assertEqual(caught.exception.code, "run_interrupted")
+            self.assertTrue(caught.exception.started)
+            self.assertEqual(ended, [Child.pid],
+                             "the interrupted child was not ended")
+
+
+class EndOverdue(unittest.TestCase):
+    """STO-2: one verb ends an overdue suite/ab/ci lease whose runner is gone.
+
+    The store's own writers decide: every recorded process dead is `reclaim`; a
+    lease with no process row (a kill before the row) is `release_overdue` with
+    the actor and reason; a living owner and a lease before its end are refused
+    by name. No sweep: one id, once.
+    """
+
+    def store(self, tmp, ttl=60, clock=None):
+        import lease_store as leases_module
+        import state_schema as schema
+        path = Path(tmp) / "control.db"
+        schema.open_control(path, create=True).close()
+        return leases_module.LeaseStore(path, clock=clock)
+
+    def dead_process(self):
+        """A child that has ended, so its identity reads dead."""
+        import subprocess
+        child = subprocess.run([sys.executable, "-c", "pass"], timeout=120)
+        return ifc.ProcessIdentity(child.pid if hasattr(child, "pid") else 0,
+                                   None)
+
+    def test_an_overdue_lease_with_no_process_row_is_released_by_name(self):
+        with _temp(prefix="lease-end-") as tmp:
+            store = self.store(tmp, ttl=2)
+            try:
+                lease = store.acquire("suite", str(Path(tmp) / "tree"),
+                                      "lane-a", ttl_seconds=2)
+                # past its end: the clock the store reads moves on
+                import time
+                time.sleep(2.5)
+                answer = run_lease.end_overdue(
+                    store.path, lease.lease_id, reason="its runner was killed",
+                    actor="lead")
+                self.assertEqual(answer["by"], "release_overdue", answer)
+                self.assertEqual(answer["state"], "released", answer)
+                self.assertEqual(answer["release_owner_id"], "lead", answer)
+                self.assertEqual(answer["release_reason"],
+                                 "its runner was killed", answer)
+            finally:
+                store.close()
+
+    def test_a_lease_before_its_end_is_refused(self):
+        with _temp(prefix="lease-early-") as tmp:
+            store = self.store(tmp, ttl=60)
+            try:
+                lease = store.acquire("ab", str(Path(tmp) / "tree"),
+                                      "lane-a", ttl_seconds=60)
+                with self.assertRaises(run_lease.RunRefused) as caught:
+                    run_lease.end_overdue(store.path, lease.lease_id,
+                                          reason="too soon")
+                self.assertEqual(caught.exception.code, "lease_not_expired")
+            finally:
+                store.close()
+
+    def test_a_living_owner_is_refused_by_name(self):
+        with _temp(prefix="lease-live-") as tmp:
+            store = self.store(tmp, ttl=2)
+            try:
+                lease = store.acquire("suite", str(Path(tmp) / "tree"),
+                                      "lane-a", ttl_seconds=2)
+                # the test's own process is the lease's recorded one: alive
+                store.add_process(lease.lease_id, ifc.ProcessIdentity.current(),
+                                  role="run")
+                import time
+                time.sleep(2.5)
+                with self.assertRaises(run_lease.RunRefused) as caught:
+                    run_lease.end_overdue(store.path, lease.lease_id,
+                                          reason="it looks gone")
+                self.assertEqual(caught.exception.code, "lease_child_alive")
+                self.assertEqual([one.lease_id for one in store.held()],
+                                 [lease.lease_id], "a living lease was ended")
+            finally:
+                store.close()
+
+    def test_a_lease_of_another_kind_and_an_unknown_id_are_refused(self):
+        with _temp(prefix="lease-kind-") as tmp:
+            store = self.store(tmp, ttl=2)
+            try:
+                lease = store.acquire("worktree", str(Path(tmp) / "wt"),
+                                      "lane-a", ttl_seconds=2)
+                import time
+                time.sleep(2.5)
+                with self.assertRaises(run_lease.RunRefused) as caught:
+                    run_lease.end_overdue(store.path, lease.lease_id,
+                                          reason="not this verb's")
+                self.assertEqual(caught.exception.code, "request_invalid")
+                with self.assertRaises(run_lease.RunRefused) as caught:
+                    run_lease.end_overdue(store.path, "no-such-lease",
+                                          reason="x")
+                self.assertEqual(caught.exception.code, "lease_not_held")
+            finally:
+                store.close()
+
+    def test_the_status_page_names_the_command_and_the_cli_ends_it(self):
+        with _temp(prefix="lease-page-") as tmp:
+            store = self.store(tmp, ttl=2)
+            try:
+                lease = store.acquire("ci", str(Path(tmp) / "tree"),
+                                      "lane-a", ttl_seconds=2)
+                ends_at = lease.ends_at
+            finally:
+                store.close()
+            # the page's own rule: past the end by its grace
+            import lease_store as leases_module
+            from datetime import datetime, timedelta
+            late = (datetime.strptime(ends_at.rstrip("Z")[:19],
+                                      "%Y-%m-%dT%H:%M:%S")
+                    + timedelta(seconds=leases_module.DEFAULT_GRACE_SECONDS + 5))
+            report = run_lease.status(Path(tmp) / "control.db",
+                                      now=late.strftime("%Y-%m-%dT%H:%M:%SZ"))
+            rows = [one for one in report["overdue"]
+                    if one["lease_id"] == lease.lease_id]
+            self.assertEqual(len(rows), 1, report["overdue"])
+            self.assertIn("end-overdue", rows[0]["end_command"], rows[0])
+            self.assertIn(lease.lease_id, rows[0]["end_command"], rows[0])
+            import time
+            time.sleep(2.5)                    # its end passes for the store too
+            done = subprocess.run(
+                [sys.executable, str(CLI), "end-overdue", "--db",
+                 str(Path(tmp) / "control.db"), "--lease", lease.lease_id,
+                 "--reason", "its runner was killed", "--json"],
+                capture_output=True, text=True, timeout=120)
+            self.assertEqual(done.returncode, run_lease.EXIT_OK,
+                             done.stdout + done.stderr)
+            self.assertEqual(json.loads(done.stdout)["state"], "released")
+
+
+    def test_the_verb_takes_no_clock_it_never_reads(self):
+        """r16: `--now` was parsed and never used; an option nobody reads is gone."""
+        done = subprocess.run(
+            [sys.executable, str(CLI), "end-overdue", "--db", "irrelevant.db",
+             "--lease", "irrelevant", "--reason", "x",
+             "--now", "2026-12-26T00:00:00Z"],
+            capture_output=True, text=True, timeout=120)
+        self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+        self.assertIn("--now", done.stderr)
 
 
 if __name__ == "__main__":

@@ -46,6 +46,7 @@ for _path in (str(_REPO / "core"), str(Path(__file__).resolve().parent)):
     if _path not in sys.path:
         sys.path.insert(0, _path)
 
+import gate_base  # noqa: E402
 import scan_engine  # noqa: E402
 
 INTERFACE = "ClaimDetector"
@@ -257,7 +258,8 @@ def reads_from_wire(path):
     """The turn's reads, from a recorded wire log: tool result -> read state."""
     reads = {}
     try:
-        lines = Path(path).read_text(encoding="utf-8").splitlines()
+        lines = gate_base.lines_of(
+            Path(path).read_text(encoding="utf-8"))
     except OSError as exc:
         raise ClaimRefused("wire", "claim_unreadable",
                            "%s: %s" % (path, type(exc).__name__)) from None

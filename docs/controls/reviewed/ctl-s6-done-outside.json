@@ -1,0 +1,11 @@
+{
+  "at": "2026-12-28T14:57:00Z",
+  "code": "done_outside_harness",
+  "control": "ctl-s6-done-outside",
+  "ran": "python packages/arguspilot/closure_drift.py --scene <scene.json> (S11f reviewer run at de4931d4, exit 1)",
+  "refused": true,
+  "reviewer": "outside reader, other model family",
+  "schema": "bvh.controls.reviewed/1",
+  "seed_sha256": "68fbade11dda3b3f971ea778f24d30df5729981816eee2c8d70a8ed732fe7ea9",
+  "violation": "Ledger holds DONE while tracker moved PROJ-7 to a punctuation-bearing third done-category status \"Won't Fix\" declared in the project's done list (words.done=['DONE', 'Closed', \"Won't Fix\"]) \u2014 refused with done_outside_harness and exit 1."
+}

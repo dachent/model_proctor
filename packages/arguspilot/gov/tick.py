@@ -68,14 +68,22 @@ import state_schema  # noqa: E402
 INTERFACE = "Governor"
 LOCK_PREFIX = "Global\\bvh-governor-"
 TICK_SECONDS = 30
+#: STO-4: the lane an incident is opened on when the closing session has none.
+#: It answers to no lane, so it blocks none by lane -- and the incident page
+#: lists every open incident, so a hit in a lane-less session is still visible.
+NO_LANE = "(session with no lane)"
 EXIT_OK = 0
 EXIT_REFUSED = 2
 KEEP_TRASH_DAYS = 14
 CONFIG_REQUIRED = ("db", "spool", "state", "custody", "gov", "manifest",
                    "authorized", "adapters")
+#: The fake family's own keys: the test family's stand-ins (`fake_host`,
+#: `fake_tracker`, `fake_code_host`). Read only when `adapters` is `fake`, and
+#: refused for every other family before anything is built.
+FAKE_KEYS = ("fake_host", "fake_tracker", "fake_code_host")
 CONFIG_OPTIONAL = ("sessions", "policy", "page_ticket", "targets", "cap",
                    "bar", "instance_id", "host_pages", "installed", "roster",
-                   "seats", "lock", "fake_host", "fake_tracker",
+                   "seats", "lock", "fake_host", "fake_tracker", "fake_code_host",
                    "heartbeat_ticket", "retry",
                    "host_ttl_seconds", "backups", "backup_interval_seconds",
                    "wal_ceiling_bytes", "wal_read_bound_seconds", "project",
@@ -192,6 +200,9 @@ class TickReport:
     moved_aside: list = field(default_factory=list)
     named: list = field(default_factory=list)
     heartbeat: dict = field(default_factory=dict)
+    #: STO-4: the staging folder swept this tick (`removed`, and an `error` when
+    #: the sweep itself could not be made).
+    staging: dict = field(default_factory=dict)
     elapsed_ns: int = 0
     refused: dict = field(default_factory=dict)
 
@@ -203,7 +214,7 @@ class TickReport:
                  "sessions", "pages", "incidents", "turns", "standing",
                  "closure_drift", "planner", "alarm", "conditions", "drain",
                  "moved_aside", "named", "heartbeat", "asks", "closing",
-                 "elapsed_ns", "refused")}
+                 "staging", "elapsed_ns", "refused")}
 
 
 def _path(config, name, required):
@@ -231,6 +242,18 @@ class Governor:
         if unknown:
             raise GovRefused("config", ifc.REQUEST_INVALID,
                              "unknown configuration key(s) %s" % unknown)
+        # the fake family's stand-ins are a test means, never a shipped target's:
+        # a config that names one beside another family is refused here, so no
+        # real governor can be pointed at a stand-in by a key
+        family = config.get("adapters")
+        name = family.get("family") if isinstance(family, dict) else family
+        if str(name) != "fake":
+            fake = [key for key in FAKE_KEYS if key in config]
+            if fake:
+                raise GovRefused(
+                    "config", ifc.REQUEST_INVALID,
+                    "the fake family's key(s) %s are refused for adapters %r: a "
+                    "test stand-in is not a shipped target's" % (fake, name))
         self.config = dict(config)
         self.db = _path(config, "db", True)
         self.spool = _path(config, "spool", True)
@@ -296,6 +319,24 @@ class Governor:
         self.host = self.adapters.session_host
         self._wire_seats()
         self._wire_checks()
+        # STO-4: the start sweeps this project's own staging folder too, so a
+        # close killed under a previous governor leaves nothing behind for ever
+        self._sweep_staging()
+
+    def _sweep_staging(self):
+        """STO-4: this project's staging folder, swept of dead closes' files.
+
+        Only this project's folder (`<custody>/.staging`), only files no close of
+        this process is writing now, and only ones older than
+        `owner_count.STAGING_AGE_S`: a live close in another process is left
+        alone. A sweep that cannot be made is named, never fatal to the tick.
+        """
+        try:
+            import owner_count
+            return {"removed": owner_count.sweep_staging(self.custody)}
+        except Exception as exc:               # noqa: BLE001 - named, not fatal
+            return {"removed": [], "error": "%s: %s" % (
+                type(exc).__name__, str(exc)[:200])}
 
     def _wire_seats(self):
         """S7a-C's seat table, when this config carries one (P5 into P2).
@@ -381,8 +422,23 @@ class Governor:
         if self._writer is None and self.repo and self.page_policy:
             self._writer = remote_writes.RemoteWriter(
                 self.db, lane="governor", policy=self.page_policy,
-                repo=self.repo, gate=self.gate())
+                repo=self.repo, gate=self.gate(),
+                owner_account=self.owner_account())
         return self._writer
+
+    def owner_account(self):
+        """The tracker account the project names as the owner, or "" (LED-4#0).
+
+        Under one login the credential is the owner's own account, and the drift
+        then cannot tell a keyless object of ours from the owner's: it says that
+        once instead of flagging every ordinary owner comment. Reads the project
+        the governor already loaded; no platform call and no config word of ours.
+        """
+        try:
+            import owner_channel
+            return owner_channel.accounts(self)[0] or ""
+        except Exception:                      # noqa: BLE001 - no name, no owner
+            return ""
 
     def gate(self):
         """The gate that wraps the raw adapter, built once the store answers."""
@@ -472,6 +528,9 @@ class Governor:
 
     def _tick(self, report):
         report.env = self._environment()
+        # STO-4: a close killed between staging and its outcome leaves a file in
+        # this project's own staging folder and nothing else would remove it
+        report.staging = self._sweep_staging()
         self._conditions_seen = []
         try:
             self._store()
@@ -576,15 +635,30 @@ class Governor:
             host.slots = None
 
     def _environment(self):
+        """STO-1 R22 and [4]: no bytecode is written, and none is read but source.
+
+        The three questions — a prefix with writing on, a prefix that holds
+        files, no prefix at all — are `py_start.check`'s, the same answers the
+        dead-man's start gets; this method only raises them for the tick (its own
+        call, code and text) and reports the state. `-B` stops the interpreter
+        *writing* bytecode; it does not stop it **reading** a `__pycache__` entry
+        beside a module whose header matches the source, so the shipped start
+        names a prefix nothing has written. A start with **no** prefix is a named
+        state in the report — `no_bytecode_prefix` — and never a silence.
+        """
+        import py_start
+        state, code, why = py_start.check(self.manifest)
+        if state == "refused":
+            raise GovRefused("environment", code, why)
+        if state == "unstarted":
+            # in-process there is no start to refuse: the report names the state
+            state, why = py_start.NO_PREFIX_STATE, why
         prefix = getattr(sys, "pycache_prefix", None) or \
             os.environ.get("PYTHONPYCACHEPREFIX")
-        if prefix:
-            raise GovRefused(
-                "environment", ifc.POLICY_REFUSED,
-                "a bytecode cache prefix is in force: the release's only "
-                "bytecode would be written outside the lock (STO-1 R22)")
         sys.dont_write_bytecode = True
-        return {"dont_write": True, "pycache_prefix": None}
+        return {"dont_write": True,
+                "pycache_prefix": str(prefix) if prefix else None,
+                "bytecode": state, "why": why or ""}
 
     def _release(self, report):
         manifest = release_module.read_manifest(self.manifest)
@@ -682,6 +756,12 @@ class Governor:
             tick = meter.tick(now=self.now())
         except ifc.InterfaceRefused as exc:
             return {"state": "refused", "code": exc.code, "detail": exc.detail}
+        except Exception as exc:               # noqa: BLE001 - one named fault
+            # STO-4 r18: a reading that fails for a type nobody listed is the
+            # cap's named fault, not the end of the tick
+            return {"state": "refused", "code": getattr(exc, "code", None)
+                    or type(exc).__name__,
+                    "detail": str(exc)[:300]}
         body = tick.as_dict()
         body["state"] = "held"
         body["reading"] = reading
@@ -737,6 +817,9 @@ class Governor:
             return planner.run(self, report, at=report.at)
         except planner.PlannerRefused as exc:
             return {"state": "refused", "code": exc.code, "detail": exc.detail}
+        except Exception as exc:               # noqa: BLE001 - one named fault
+            return {"state": "refused", "code": getattr(exc, "code", None)
+                    or type(exc).__name__, "detail": str(exc)[:300]}
 
     def _alarm(self, report):
         """R4/R12 on the tick's own counters: one page condition each (WIRE-B)."""
@@ -837,6 +920,9 @@ class Governor:
             removed = self.leases().sweep_trash(KEEP_TRASH_DAYS)
         except ifc.InterfaceRefused as exc:
             return {"state": "refused", "code": exc.code}
+        except Exception as exc:               # noqa: BLE001 - one named fault
+            return {"state": "refused", "code": getattr(exc, "code", None)
+                    or type(exc).__name__, "detail": str(exc)[:300]}
         return {"state": "swept", "removed": list(removed or ())}
 
     # -- S7b-3: the hour's backup and the log's ceiling ---------------------
@@ -971,6 +1057,17 @@ class Governor:
             report.named.append({"page": opened["key"],
                                  "code": entry["code_"]})
             return entry
+        except Exception as exc:               # noqa: BLE001 - one named fault
+            # STO-4 r18: a page that fails for a type nobody listed is a named
+            # fault of this page, not the end of the tick: the stage that asked
+            # for the page has its own answer to give.
+            entry.update(state="refused",
+                         code_=getattr(exc, "code", None)
+                         or type(exc).__name__,
+                         detail=str(exc)[:600])
+            report.named.append({"page": opened["key"],
+                                 "code": entry["code_"]})
+            return entry
         entry.update(done.as_dict())
         return entry
 
@@ -994,6 +1091,9 @@ class Governor:
             return {"state": "refused", "code": getattr(exc, "code",
                                                         type(exc).__name__),
                     "detail": str(exc)[:600], "key": key}
+        except Exception as exc:               # noqa: BLE001 - one named fault
+            return {"state": "refused", "code": getattr(exc, "code", None)
+                    or type(exc).__name__, "detail": str(exc)[:600], "key": key}
         return dict(done.as_dict(), code=code)
 
     # -- the record, the board --------------------------------------------
@@ -1229,7 +1329,17 @@ class Governor:
 
     # -- the session-end pair ---------------------------------------------
     def ended_marker(self, sid):
-        return Path(self.state) / "ended" / ("%s.json" % sid)
+        """The marker's own file: its path name, or the literal one an earlier
+        close wrote for a capital id (found only by its exact name, r20)."""
+        import owner_count
+        folder = Path(self.state) / "ended"
+        named = folder / ("%s.json" % owner_count.path_name(sid))
+        literal = folder / ("%s.json" % sid)
+        if os.path.normcase(str(named)) != os.path.normcase(str(literal)) \
+                and not named.exists() \
+                and owner_count.exact_child(folder, literal.name) is not None:
+            return literal
+        return named
 
     def _sessions(self, report):
         """The session-end pair, one marker at a time (W9).
@@ -1240,6 +1350,8 @@ class Governor:
         and named: the next tick reads it again. A marker that opens but is not
         a marker is moved aside whole, and that condition is paged once.
         """
+        import dispatch
+        import owner_count
         done = []
         folder = Path(self.state) / "ended"
         if not folder.is_dir():
@@ -1268,21 +1380,53 @@ class Governor:
                     self._page_marker(marker.stem, report)
                 continue
             try:
+                # STO-4 r18: the id becomes a path (the marker's own name, the
+                # custody folder); a marker whose id is not one path component
+                # is set aside, named, and paged -- never used.
+                try:
+                    owner_count.session_component(body["sid"], "end_session")
+                except owner_count.CountRefused as exc:
+                    moved = self._aside_marker(marker, report)
+                    done.append({"sid": body["sid"], "state": "refused",
+                                 "code": exc.code,
+                                 "detail": str(exc)[:400]})
+                    self._page_session_refused(body["sid"], exc, report)
+                    continue
                 closed = self.end_session(body["sid"], body["log"],
                                           body["trace"], at=report.at)
-            except (GovRefused, ifc.InterfaceRefused,
-                    state_schema.SchemaRefused, OSError, ValueError) as exc:
-                done.append({"sid": body["sid"], "state": "failed",
+                done.append(closed)
+                if closed.get("state") in ("closed", "already_closed"):
+                    import dispatch
+                    dispatch.note_close_ask(self, closed.get("sid"),
+                                            at=report.at)
+                    self._release_marker(body["sid"], report)
+                    self._aside_marker(marker, report)
+            except Exception as exc:               # noqa: BLE001 - one session
+                # STO-4 r18: one session that cannot be closed is that session's
+                # row, not the end of the tick: the asks, the closing stage, the
+                # backup, the board and the beats still run, and the condition
+                # is paged once per session and code
+                done.append({"sid": body.get("sid"), "state": "failed",
                              "code": getattr(exc, "code", type(exc).__name__),
                              "detail": str(exc)[:400]})
-                continue
-            done.append(closed)
-            if closed.get("state") in ("closed", "already_closed"):
-                import dispatch
-                dispatch.note_close_ask(self, closed.get("sid"), at=report.at)
-                self._release_marker(body["sid"], report)
-                self._aside_marker(marker, report)
+                self._page_session_refused(body.get("sid"), exc, report)
         return done
+
+    def _page_session_refused(self, sid, exc, report):
+        """One page per session and refusal code (STO-4 r18).
+
+        The condition is kept while the refusal repeats and is cleared by the
+        first tick the close is not refused, the way every other condition is
+        (`pages.clear_conditions`).
+        """
+        import dispatch
+        code = getattr(exc, "code", None) or type(exc).__name__
+        dispatch.page_condition(
+            self, report, "session_close_refused",
+            [("session", str(sid or "")), ("code", str(code))],
+            "The session %r cannot be closed here (%s): its copy is not taken "
+            "and the close is retried on the next tick. The rest of the tick "
+            "goes on." % (str(sid or "")[:80], code), report.at)
 
     # -- a marker held open by another program (Z1) -----------------------
     def _marker_events(self, sid=None):
@@ -1426,6 +1570,9 @@ class Governor:
         import owner_input
         if not isinstance(sid, str) or not sid.strip():
             raise GovRefused("end_session", ifc.ARGUMENT_MISSING, "no session id")
+        # STO-4 r18: the id becomes a path (custody folder, marker name); one
+        # rule, in owner_count, before anything is written for it
+        owner_count.session_component(sid, "end_session")
         for name, value in (("log_path", log_path), ("trace_path", trace_path)):
             if not isinstance(value, str) or not os.path.isabs(value):
                 raise GovRefused("end_session", ifc.ARGUMENT_MISSING,
@@ -1442,10 +1589,22 @@ class Governor:
             owner_input.capture(trace, sid, log_path, at=stamp, final=True)
         finally:
             trace.close()
+        # STO-4: the scanner runs on the bytes BEFORE custody. `close_session`
+        # stages them outside custody and hands this call the staging path; a
+        # hit or a scan that could not be made leaves custody untouched.
+        lane = self._session_lane(conn, sid)
+        scan = {}
+
+        def screen(path):
+            scan.clear()
+            scan.update(self._screen_copy(path, sid, lane, log_path, at=stamp))
+            return scan
+
         trace = state_schema.open_trace(trace_path)
         try:
             closed = owner_count.close_session(conn, trace, sid, log_path,
-                                               self.custody, at=stamp)
+                                               self.custody, at=stamp,
+                                               screen=screen)
         finally:
             trace.close()
         # the close names the run this session carried, so a lane made again
@@ -1469,47 +1628,52 @@ class Governor:
         # reads as ENDED and what W5 refuses to wake.
         conn.execute("UPDATE sessions SET state='closed' WHERE sid=?", (sid,))
         conn.commit()
-        # STO-4: the custody copy the close took is the transcript this tick
-        # takes over, and the one entry point STO-4 names is run on it here --
-        # before this it was copied and never read
+        # STO-4: the one entry point STO-4 names has run on the bytes before
+        # they were placed; the close says whether the copy was kept or withheld
         return dict(body, state="closed",
-                    scan=self._scan_copy(closed.get("copy") or {}, sid,
-                                         at=stamp))
+                    scan=scan or {"state": "not_scanned",
+                                  "code": ifc.ADAPTER_UNKNOWN,
+                                  "detail": "the close took no copy to scan"})
 
-    def _scan_copy(self, copy, sid, at=None):
-        """STO-4: scan the custody copy of a closed session; a hit blocks its lane.
-
-        `incidents.scan_transcript` opens the incident for the lane the session
-        belonged to, and `outbound_gate.lane_refusal` (which `dispatch` asks
-        before a start and before a wake) then refuses that lane. The incident's
-        own page is the tick's incident step, one per open incident. A copy that
-        cannot be scanned opens the incident too: custody of something that could
-        not be scanned is not allowed either way.
-        """
-        import incidents
-        path = copy.get("path")
-        conn = self._store().connection()
+    def _session_lane(self, conn, sid):
         row = conn.execute("SELECT lane FROM sessions WHERE sid=?",
                            (sid,)).fetchone()
         lane = row["lane"] if row is not None else None
-        if not isinstance(path, str) or not path:
-            return {"state": "not_scanned", "code": ifc.ADAPTER_UNKNOWN,
-                    "detail": "the close named no custody copy to scan"}
-        if not isinstance(lane, str) or not lane.strip():
-            return {"state": "not_scanned", "code": ifc.ARGUMENT_MISSING,
-                    "detail": "the session names no lane, so an incident on it "
-                              "would block none"}
+        return lane if isinstance(lane, str) and lane.strip() else None
+
+    def _screen_copy(self, path, sid, lane, log_path, at=None):
+        """STO-4: scan the staged bytes of a closing session; a hit blocks its lane.
+
+        `path` is the staging file `copy_to_custody` wrote inside this project's
+        staging folder; `log_path` is the host's own log, and it is the **target
+        the incident names** — a staging file is removed the moment the scan is
+        done, and an incident that named it would block nothing.
+        `incidents.scan_transcript` opens the incident for the lane the session
+        belonged to, and `outbound_gate.lane_refusal` (which `dispatch` asks
+        before a start and before a wake) then refuses that lane. The incident's
+        own page is the tick's incident step, one per open incident.
+
+        A session with **no lane** is scanned all the same: a clean copy goes
+        into custody as any other, and a hit is opened on `NO_LANE`, a name no
+        lane answers to, so the incident is visible (the incident page lists
+        every open one) and the copy is withheld. A copy that cannot be scanned
+        opens the incident too: custody of something that could not be scanned is
+        not allowed either way.
+        """
+        import incidents
         folder = os.path.dirname(os.path.abspath(self.db))
+        who = lane or NO_LANE
         try:
             incident = incidents.scan_transcript(
-                folder, path, lane, session=sid, policy=self.page_policy,
-                at=at)
+                folder, path, who, session=sid, policy=self.page_policy,
+                at=at, target=str(log_path))
         except Exception as exc:               # noqa: BLE001 - a named refusal
             code = getattr(exc, "code", None) or "scan_refused"
             detail = "%s: %s" % (type(exc).__name__, str(exc)[:400])
             try:
                 opened = incidents.open_incident(
-                    folder, lane, path, ("scan_refused",), session=sid, at=at)
+                    folder, who, str(log_path), ("scan_refused",),
+                    session=sid, at=at)
                 incident_id = opened.get("id")
             except Exception as again:         # noqa: BLE001 - the store's own
                 return {"state": "refused", "code": code, "detail": detail,
@@ -1725,6 +1889,17 @@ def main(argv=None):                       # pragma: no cover - the shipped CLI
     except (OSError, ValueError) as exc:
         print(json.dumps({"state": "refused", "code": ifc.ARGUMENT_MISSING,
                           "detail": "%s: %s" % (type(exc).__name__, exc)}))
+        return EXIT_REFUSED
+    # STO-1[4]: a release's tick is started by its definition, which names the
+    # bytecode prefix; a hand start of a release is refused by name, and a
+    # development tree says so in the report instead of passing silently.
+    import py_start
+    start_state, start_code, start_why = py_start.check(
+        (config or {}).get("manifest") if isinstance(config, dict) else None)
+    if start_state in ("refused", "unstarted"):
+        print(json.dumps({"state": "refused", "call": "environment",
+                          "code": start_code, "detail": start_why},
+                         sort_keys=True))
         return EXIT_REFUSED
     try:
         governor = Governor(config)

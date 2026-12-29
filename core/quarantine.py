@@ -47,10 +47,13 @@ CLI:
   python core/quarantine.py --history history.json [--serial docs/controls/serial.json]
 """
 import argparse
+import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
+from pathlib import Path
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
@@ -72,6 +75,12 @@ CONTROLS = (
 )
 
 SERIAL_PATH = "docs/controls/serial.json"
+#: The serial CI leg's record (`core/serial_run.py`) is an **artifact**: a run's
+#: output, never a file the branch can commit. The job names its path in
+#: `BVH_SERIAL_RUN` (an artifact folder outside the checkout); the gate reads it
+#: only from there, and refuses a record git tracks at the commit it judges.
+ALONE_ENV = "BVH_SERIAL_RUN"
+ALONE_SCHEMA = "bvh.serial.run/1"
 ENTRY_FIELDS = ("test", "ticket", "commit", "logs", "reason")
 OUTCOMES = ("passed", "failed")
 ZERO_DIGEST = "0" * 64
@@ -158,6 +167,149 @@ def _serial_for(test, entries):
     return matches[-1] if matches else None
 
 
+def alone_path(root=None):
+    """The record's path as the CI job names it, or None when it names none.
+
+    Never a path in the checkout by default: a record inside the tree is a file
+    the branch can commit, and a committed record would decide its own flip. The
+    job sets `BVH_SERIAL_RUN` to the artifact's own path; with none named there
+    is no record, and a serial entry stays undecided.
+
+    The setting is the process environment and nothing else, so the tested code
+    running inside the same job can set it for any gate it starts — the same act
+    as the job's own `env:` block; a child process cannot change the job's own
+    environment, and what remains is the workflow file that runs the job (a T3
+    file, CTL-3) and any test it runs (60).
+    """
+    named = str(os.environ.get(ALONE_ENV) or "").strip()
+    if not named:
+        return None
+    path = Path(named)
+    if path.is_absolute():
+        return str(path)
+    return str((Path(root) if root is not None
+                else Path(_HERE).parent) / path)
+
+
+def _real(path):
+    """A path's real spelling: junctions resolved, letter case normalised."""
+    return Path(os.path.normcase(os.path.realpath(str(path))))
+
+
+def _under(real, base):
+    text, root = str(real), str(base)
+    return text == root or text.startswith(root + os.sep)
+
+
+def git_dir_of(repo):
+    """The git directories git names for this folder, real; [] when it names none.
+
+    61 (2a): a linked worktree's own admin dir is `.git/worktrees/<name>`; the
+    COMMON dir (`.git/`) and every sibling worktree's admin dir are not under
+    it, so both are returned: a record inside any of them is inside.
+    """
+    dirs = []
+    for option in ("--absolute-git-dir", "--git-common-dir"):
+        try:
+            done = subprocess.run(
+                ["git", "-C", str(repo), "rev-parse", option],
+                capture_output=True, text=True, timeout=60)
+        except OSError:
+            return []
+        if done.returncode != 0 or not done.stdout.strip():
+            return []
+        value = done.stdout.strip()
+        dirs.append(_real(Path(value) if os.path.isabs(value)
+                          else Path(repo) / value))
+    return dirs
+
+
+def outside_repository(repo, path):
+    """True when `path`'s real self lies OUTSIDE `repo` and its git directory.
+
+    The rule is about paths only, so no git question is left (60): the real path
+    — junctions resolved, letter case normalised — is compared with the real
+    repository folder and the git directory git names for it. Inside either is
+    False; a path that cannot be decided (git answers nothing, a realpath that
+    fails) is None, which the caller refuses by name: a record the branch can
+    carry under any spelling is never a CI run.
+    """
+    try:
+        real, real_repo = _real(path), _real(repo)
+    except (OSError, ValueError):
+        return None
+    if _under(real, real_repo):
+        return False
+    git_dirs = git_dir_of(repo)
+    if not git_dirs:
+        return None
+    # 61 (2a): the worktree's own admin dir AND the common dir, which is where a
+    # linked worktree's siblings live
+    return not any(_under(real, one) for one in git_dirs)
+
+
+def load_alone(path, repo=None, head=None, list_path=None):
+    """The serial job's record: test -> the row its alone run states.
+
+    A gate file, read the way the list is: an unreadable or wrongly shaped one is
+    refused by name, never read as "no run", which would leave a flip undecided
+    for ever while the CI leg that answers it is red. A record the branch itself
+    carries (git tracks it at the judged commit) is refused -- it would decide
+    its own flip. What the record says it was made on is compared with what is
+    being judged: the run's head and the serial list's own digest.
+    """
+    if repo is not None:
+        outside = outside_repository(repo, path)
+        if outside is False:
+            raise QuarantineRefused(
+                "serial_run_tracked",
+                "%s lies inside %s (or its git directory); no record was read: "
+                "a record the branch can carry is not a CI run"
+                % (path, repo))
+        if outside is None:
+            raise QuarantineRefused(
+                "serial_run_undecided",
+                "%s cannot be decided to lie outside %s: no real path or no git "
+                "directory to compare with" % (path, repo))
+    try:
+        document = gate_base.read_json_file(str(path), kind="json-object",
+                                            name="serial_run")
+    except gate_base.InputRefused as exc:
+        raise QuarantineRefused("serial_run_unreadable", str(exc)) from None
+    if not isinstance(document, dict) or document.get("schema") != ALONE_SCHEMA:
+        raise QuarantineRefused("serial_run_unreadable",
+                                "the record is not a %s document" % ALONE_SCHEMA)
+    runs = document.get("runs")
+    if not isinstance(runs, dict):
+        raise QuarantineRefused("serial_run_unreadable",
+                                "the record states no runs")
+    for name, row in runs.items():
+        if not isinstance(name, str) or not isinstance(row, dict):
+            raise QuarantineRefused("serial_run_unreadable",
+                                    "a run row is not an object")
+    made_on = str((document.get("repo") or {}).get("head") or "")
+    listed = str((document.get("list") or {}).get("sha256") or "")
+    if head is not None and made_on != head:
+        raise QuarantineRefused(
+            "serial_run_other_head",
+            "the record was made on %s, this judges %s"
+            % (made_on[:12] or "no head", str(head)[:12]))
+    if list_path is not None:
+        try:
+            want = hashlib.sha256(Path(list_path).read_bytes()).hexdigest()
+        except OSError:
+            raise QuarantineRefused(
+                "serial_run_unreadable",
+                "the serial list at %s cannot be read to compare it"
+                % list_path) from None
+        if listed != want:
+            raise QuarantineRefused(
+                "serial_run_other_list",
+                "the record names list %s, this judges %s"
+                % (listed[:12] or "no list", want[:12]))
+    return dict(runs)
+
+
 def decide(test, red, green, alone=None, serial_entries=()):
     """One test's verdict from its red run, its green run and the list."""
     if red["sha"] == green["sha"] and red["tree"] != green["tree"]:
@@ -214,13 +366,19 @@ def decide(test, red, green, alone=None, serial_entries=()):
             "detail": f"{test} passed alone; the red run stays red"}
 
 
-def evaluate(document, serial_entries=()):
-    """Every test in one history document, plus the gate's answer."""
+def evaluate(document, serial_entries=(), alone_runs=None):
+    """Every test in one history document, plus the gate's answer.
+
+    `alone_runs` is the serial job's record (test -> its own run row): a history
+    row that states no `alone` takes the one CI made for it, so the rule is
+    decided by the run the plan asks for rather than left undecided for ever.
+    """
     if not isinstance(document, dict) or not isinstance(document.get("tests"), list):
         raise QuarantineRefused("document_shape",
                                 "a history is an object with a tests array")
     if not document["tests"]:
         raise QuarantineRefused("history_empty", "the history names no test")
+    alone_runs = alone_runs or {}
     verdicts = []
     seen = set()
     for row in document["tests"]:
@@ -232,7 +390,8 @@ def evaluate(document, serial_entries=()):
         seen.add(row["test"])
         red = _run(row.get("red"), f"{row['test']}.red")
         green = _run(row.get("green"), f"{row['test']}.green")
-        alone = _run(row["alone"], f"{row['test']}.alone") if row.get("alone") else None
+        stated = row.get("alone") or alone_runs.get(row["test"])
+        alone = _run(stated, f"{row['test']}.alone") if stated else None
         verdicts.append(decide(row["test"], red, green, alone=alone,
                                serial_entries=serial_entries))
     counts = {action: len([v for v in verdicts if v["action"] == action])
@@ -247,14 +406,37 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Decide same-tree flips.")
     parser.add_argument("--history", required=True)
     parser.add_argument("--serial", default=SERIAL_PATH)
+    parser.add_argument("--alone", default=None,
+                        help="the serial job's record (default: the path the CI "
+                             "job names in %s)" % ALONE_ENV)
+    parser.add_argument("--head", default=None,
+                        help="the commit under judgement (default: the root's "
+                             "HEAD); the record must have been made on it")
     parser.add_argument("--root", default=os.path.join(_HERE, os.pardir))
     args = parser.parse_args(sys.argv[1:] if argv is None else list(argv))
+    root = os.path.abspath(args.root)
     try:
         history = gate_base.read_json_file(args.history, kind="json-object",
                                            name="history")
         serial_path = args.serial if os.path.isabs(args.serial) else os.path.join(
-            os.path.abspath(args.root), *args.serial.split("/"))
-        report = evaluate(history, load_serial(serial_path))
+            root, *args.serial.split("/"))
+        record_path = None
+        if args.alone:
+            record_path = (args.alone if os.path.isabs(args.alone)
+                           else os.path.join(root, *args.alone.split("/")))
+        else:
+            record_path = alone_path(root)
+        runs = {}
+        if record_path is not None and (args.alone or os.path.isfile(record_path)):
+            judged = args.head or _head_of(root)
+            if not judged:
+                raise QuarantineRefused(
+                    "serial_run_unbound",
+                    "the commit under judgement is unknown, so no record can be "
+                    "bound to it: name it with --head")
+            runs = load_alone(record_path, repo=root, head=judged,
+                              list_path=serial_path)
+        report = evaluate(history, load_serial(serial_path), alone_runs=runs)
     except (QuarantineRefused, gate_base.InputRefused) as exc:
         print(json.dumps({"ok": False, "code": exc.code,
                           "detail": getattr(exc, "detail", str(exc)),
@@ -262,6 +444,18 @@ def main(argv=None):
         return 1
     print(json.dumps(report, indent=2))
     return 0 if report["ok"] else 1
+
+
+def _head_of(root):
+    """The root checkout's HEAD, or "" when git cannot answer."""
+    try:
+        done = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"],
+                              capture_output=True, timeout=60)
+    except OSError:
+        return ""
+    if done.returncode:
+        return ""
+    return done.stdout.decode("utf-8", "replace").strip()
 
 
 if __name__ == "__main__":

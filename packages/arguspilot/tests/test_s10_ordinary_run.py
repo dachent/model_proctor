@@ -40,6 +40,49 @@ LOCK = REPO_ROOT / "versions.lock.json"
 PERF = Path(__file__).resolve().parent / "fixtures" / "perf" / "claim_ok.json"
 
 
+def proven(tree, state):
+    """A repository whose shipped hook has a passing record (22c/22e, r41).
+
+    The launch gates a run on the hook it installs: a plain folder is refused
+    (22e) and only the harness's own hook counts (r41). The tree becomes a
+    repository with `.githooks/pre-push`, one commit, and the record made here,
+    so the gate reads it instead of probing inside the run.
+
+    Returns the `BVH_PATH_STATE` the caller found, so it can put it back.
+    """
+    import shutil
+    import hooks_check
+    state.mkdir(parents=True, exist_ok=True)
+    previous = os.environ.get("BVH_PATH_STATE")
+    os.environ["BVH_PATH_STATE"] = str(state)
+    (tree / ".githooks").mkdir(parents=True, exist_ok=True)
+    shutil.copy2(REPO_ROOT / ".githooks" / "pre-push",
+                 tree / ".githooks" / "pre-push")
+    (tree / "README.md").write_text("a fixture" + chr(10), encoding="utf-8")
+
+    def git(*argv):
+        done = subprocess.run(["git", *argv], cwd=str(tree),
+                              capture_output=True, text=True, timeout=300)
+        assert done.returncode == 0, done.stderr
+    git("init", "-q")
+    git("add", "-A")
+    git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit",
+        "-qm", "the base")
+    git("config", "core.hooksPath", ".githooks")
+    git("config", "bvh.harness", str(REPO_ROOT))
+    body = hooks_check.record(str(tree))
+    assert body.get("code") is None, body
+    return previous
+
+
+def _restore_state(previous):
+    """Put `BVH_PATH_STATE` back: a test's env never leaks into the next one."""
+    if previous is None:
+        os.environ.pop("BVH_PATH_STATE", None)
+    else:
+        os.environ["BVH_PATH_STATE"] = previous
+
+
 def readings():
     """The lock's own readings: what CI installs, supplied here as a fixture."""
     lock = json.loads(LOCK.read_text(encoding="utf-8"))
@@ -114,6 +157,8 @@ class OrdinaryRun(unittest.TestCase):
             tree.mkdir()
             out = root / "out"
             database = root / "control.db"
+            previous = proven(tree, root / "state")
+            self.addCleanup(_restore_state, previous)
             lock, environ = pinned(root)
             report = run_lease.start(
                 [sys.executable, str(PKG / "replay_outputs.py"), "produce",
