@@ -1457,9 +1457,10 @@ class LandedNoteLost(_LedgerBase):
                          "a transition was sent after the move had landed")
         self.assertEqual(double.issues[self.TICKET]["fields"]["status"]["name"],
                          "In Progress")
-        passed = [one for one in restart.intents() if one.key == self.KEY]
-        self.assertTrue(passed)
-        self.assertNotEqual(passed[0].state, "CONFIRMED", passed)
+        # the move landed and a person moved it on: said so, never sent again
+        self.assertIn("moved", str(outcomes[0].why or "").lower(),
+                      outcomes[0])
+        self.assertFalse(outcomes[0].sent, outcomes[0])
 
 
 class AutomationSummary(Base):
