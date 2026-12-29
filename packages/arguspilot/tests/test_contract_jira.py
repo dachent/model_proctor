@@ -1557,6 +1557,171 @@ class HeldByAPerson(_LedgerBase):
                          "HELD")
 
 
+
+class Unparseable201(_LedgerBase):
+    """A 201 whose body is lost: the comment stands, one comment (third-s4h 1).
+
+    The file states 201 with the created comment; `_request` treats a 2xx with no
+    JSON as a refusal, so the id is lost. `submit`'s own words are: "This
+    operation does not provide immediate search after write consistency" -- the
+    settle must read the **target's comments**, find the key, and confirm once.
+    """
+
+    PAGE = "PROJ-1"
+    SUBJECT = "PROJ-7"
+    KEY = "bvh:page:s3j-201-1"
+    BODY = "a page whose 201 body was stripped"
+
+    def test_the_comment_stands_and_settles_to_one(self):
+        import time as _time
+        roots, _conn, double, _gate, gated, writer, _register = self.project()
+        double.comment_unparsable_201 = True
+        double.snapshot()               # the knob is inside the answer path
+
+        def call(watched, intent_key):
+            return watched.comment(self.PAGE, self.BODY, intent_key)
+
+        first = writer.send(gated, call, kind="comment", target=self.PAGE,
+                            body=self.BODY, key=self.KEY,
+                            ticket_key=self.SUBJECT, ttl_seconds=60)
+        self.assertEqual(len(double._comment_rows.get(self.PAGE) or []), 1,
+                         "the comment did not land")
+        # the 201's id is lost; the target's own listing finds the key, so the
+        # send settles there and the write is one comment
+        passed = [one for one in writer.intents() if one.key == self.KEY]
+        self.assertEqual([one.state for one in passed], ["CONFIRMED"], passed)
+        self.assertEqual(len(double._comment_rows.get(self.PAGE) or []), 1,
+                         "the write was sent twice")
+
+
+class DocumentedStatuses(Base):
+    """The statuses the file states and the adapter did not (third-s4h's table).
+
+    A moved issue answers **200 with the found issue's key** ("a 302 or other
+    redirect is not returned"); an archived project answers **400** with
+    `errorMessages`; a write too large is **413**; a configuration problem is
+    **422**. Each is the platform's own word and must be a named refusal, not a
+    generic one.
+    """
+
+    def adapter(self, **over):
+        import selftest_gate
+        os.environ[selftest_gate.ENV] = jira_adapter.selftest_token()
+        self.addCleanup(os.environ.pop, selftest_gate.ENV, None)
+        world = jira_double.condition_world()
+        world["tickets"]["PROJ-9"] = {"status": "In Progress"}
+        world.update(over)
+        double = jira_double.JiraHttpDouble(world, site="acme.atlassian.net")
+        return double, jira_adapter.JiraTrackerAdapter(
+            transport=double, site="https://acme.atlassian.net",
+            account="harness-bot@example.invalid", credential=lambda: "token",
+            project="PROJ", owner="agent", owner_account="agent",
+            done_statuses=["Done"])
+
+    def test_a_moved_issue_answers_the_found_issues_key(self):
+        double, adapter = self.adapter(moved={"PROJ-8": "PROJ-9"})
+        view = adapter.read_ticket("PROJ-8")
+        self.assertEqual(view.key, "PROJ-9", view)
+        self.assertEqual(view.state, "In Progress")
+
+    def test_an_archived_project_is_400_with_the_platforms_message(self):
+        double, adapter = self.adapter(archived_projects=["PROJ"])
+        with self.assertRaises(Exception) as caught:
+            adapter.comment("PROJ-1", "a body", "bvh:archived-1")
+        self.assertIn("archived", str(caught.exception).lower())
+
+    def test_a_too_large_comment_is_named_413(self):
+        double, adapter = self.adapter(payload_limit=50)
+        with self.assertRaises(Exception) as caught:
+            adapter.comment("PROJ-1", "x" * 400, "bvh:too-large-1")
+        self.assertIn("413", str(caught.exception))
+
+    def test_a_configuration_problem_is_named_422(self):
+        double, adapter = self.adapter(transition_config_error=True)
+        with self.assertRaises(Exception) as caught:
+            adapter.transition("PROJ-1", "DONE", "jira:comment:1000",
+                               "bvh:config-422-1")
+        self.assertIn("422", str(caught.exception))
+
+
+class RestrictedAnswer(Base):
+    """A restricted comment is readable, and the ask says how to answer (r25 6a)."""
+
+    def test_the_ask_says_answer_in_a_normal_comment(self):
+        import types
+        import done_ask
+        record = types.SimpleNamespace(record_hash="abcdef012345",
+                                       landed_commit="0" * 40,
+                                       waiver_ids=(), ticket="PROJ-7")
+        verdict = types.SimpleNamespace(verdict="approve", findings=(),
+                                        items=())
+        text = done_ask.ask_body("PROJ-7", record, verdict, [])
+        self.assertIn("normal comment", text.lower(), text[:400])
+        self.assertIn("restricted", text.lower(), text[:400])
+
+
+class EditedAnswer(_LedgerBase):
+    """The owner edits the line between ask and close (third-s4h 4).
+
+    Nothing is closed on a text that is gone: the close re-reads the comment and
+    refuses; the ask is not re-posted, and the owner's own record must say what
+    is needed now (the shipped ask text names the line and its record).
+    """
+
+    TICKET = "PROJ-7"
+    RECORD = "abcdef012345"
+
+    def test_an_edited_line_closes_nothing(self):
+        import transition_wrapper
+        _roots, _conn, double, _gate, gated, writer, register = self.project(
+            owner_comment={"body": "DONE %s %s" % (self.TICKET, self.RECORD),
+                           "by": "agent"})
+        # the owner fixes a typo: the line is gone
+        double.edit_comment(self.TICKET, "1000",
+                            "DONE %s %s (fixed)" % (self.TICKET, self.RECORD))
+        wrapper = transition_wrapper.TransitionWrapper(
+            writer, gated, owner_account="agent", register=register)
+        with self.assertRaises(Exception) as caught:
+            wrapper.transition(self.TICKET, "DONE",
+                               source_id="jira:comment:1000",
+                               intent_key="bvh:edited-1",
+                               ticket_key=self.TICKET, record_hash=self.RECORD)
+        self.assertIn("not_an_owner_act", str(caught.exception))
+        self.assertEqual(double.issues[self.TICKET]["fields"]["status"]["name"],
+                         "In Progress")
+
+
+class RateLimitedSettle(_LedgerBase):
+    """A 429 for one ticket's settle does not stop the others (third-s4h 5)."""
+
+    def test_the_other_intents_go_on(self):
+        roots, _conn, double, _gate, gated, writer, _register = self.project()
+
+        # both attempts wrote nothing (the client gave up); PROJ-3 is then
+        # rate-limited for ever, and its window must not starve PROJ-1's sweep
+        def timeout(watched, intent_key):
+            raise TimeoutError("the client gave up")
+
+        writer.send(gated, timeout, kind="comment", target="PROJ-1",
+                    body="a page", key="bvh:page:s3j-rl-1",
+                    ticket_key="PROJ-1", ttl_seconds=60)
+        writer.send(gated, timeout, kind="comment", target="PROJ-3",
+                    body="a page", key="bvh:page:s3j-rl-2",
+                    ticket_key="PROJ-3", ttl_seconds=60)
+        double.advance()
+        double.rate_limited_tickets["PROJ-3"] = -1
+        restart = self.restarted(roots)
+        self.addCleanup(restart.close)
+        outcomes = restart.reconcile(gated)
+        self.assertEqual(len(outcomes), 2, outcomes)
+        why = {one.intent.key: str(one.why or "") for one in outcomes}
+        self.assertIn("bvh:page:s3j-rl-1", why, why)
+        self.assertNotIn("rate", why["bvh:page:s3j-rl-1"].lower(), why)
+        self.assertIn("bvh:page:s3j-rl-2", why, why)
+
+
+
+
 class AutomationSummary(Base):
     """The Automation API's rule summary: an opaque cursor, `links` and `data`.
 
