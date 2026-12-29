@@ -136,6 +136,31 @@ class Build(World):
                          "the tracker's own word, never this build's")
         self.assertEqual(family.code_host.repo, "example/assignment")
 
+    def test_the_project_block_s_owner_and_states_reach_the_adapter(self):
+        """r36: a validated block is a dict a reader recognises.
+
+        Before the freeze kept its read-only kind, `gov/adapters.py` saw a
+        `mappingproxy` as "not a mapping" and dropped the whole tracker block:
+        the owner, the states and the Jira project name never reached the
+        adapter.
+        """
+        self.project = fx.project_file(self.tmp, tracker={
+            "kind": "jira", "url": "https://tracker.example.test/jira",
+            "project": "DEMO", "owner": "the-owner",
+            "states": {"DONE": "Done"},
+            "statuses": {"workable": ["CODING"], "done": ["Done"],
+                         "held": ["Waiting"]}},
+            selection={"keys": ["DEMO-1"]})
+        # the shipped transport, from the names: the adapter itself, not a
+        # stand-in, so the block reaches the one that reads it
+        family = self.build(tracker_transport=None,
+                            tracker_site="https://example.atlassian.net",
+                            tracker_account="selftest@example.invalid",
+                            tracker_credential=fx.credential())
+        self.assertEqual(family.tracker._transport.project, "DEMO")
+        self.assertEqual(family.tracker._transport.owner, "the-owner")
+        self.assertEqual(family.tracker.platform_word("DONE"), "Done")
+
     def test_one_construction_is_reused_and_no_second_copy_is_made(self):
         """The family hands out the same three objects; nothing builds a copy."""
         family = self.build()

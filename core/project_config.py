@@ -167,18 +167,32 @@ class Validated(dict):
 
     __setitem__ = _read_only
     __delitem__ = _read_only
+    __ior__ = _read_only
     update = _read_only
     pop = _read_only
     popitem = _read_only
     clear = _read_only
     setdefault = _read_only
 
+    def __reduce__(self):
+        # r36: a config is not pickled. Before this kind it was the proxy that
+        # refused; now the same refusal is said in words, at both ends.
+        raise TypeError("a validated config is read-only")
+
 
 def _frozen(value):
-    """Deep-freeze a config: read-only mappings and tuples all the way down."""
+    """Deep-freeze a config: read-only mappings and tuples all the way down.
+
+    r36: a nested mapping is the SAME read-only kind as the top level
+    (`Validated`, a dict subclass), not a `types.MappingProxyType` -- every reader
+    that asks `isinstance(block, dict)` before reading a block (the tracker's
+    names, its statuses, the holds, the checks, the limits) saw a proxy as "not a
+    mapping" and silently read nothing. Writes are refused at every depth by the
+    same overrides the top level has.
+    """
     if isinstance(value, dict):
-        return types.MappingProxyType({key: _frozen(item)
-                                       for key, item in value.items()})
+        return Validated({key: _frozen(item)
+                          for key, item in value.items()})
     if isinstance(value, (list, tuple)):
         return tuple(_frozen(item) for item in value)
     return value
