@@ -238,8 +238,13 @@ class MovedOnSince(Base):
             writer.claim(intent, lease)
             out = writer._after(writer.intent(intent.intent_id), lease, gated,
                                 raised="TimeoutError", state="DONE")
-        self.assertNotEqual(out.intent.state, "CONFIRMED", out.why)
+        # the move is the act: it landed, the record it owes is posted, and the
+        # ticket a person took back is not moved again
         self.assertIn("moved on", out.why)
+        self.assertEqual(
+            len([one for one in double._comment_rows.get("PROJ-7") or []
+                 if key in jira_double.text_of(one["body"])]), 1,
+            "the note the move owes was not posted once")
 
         def call(watched, intent_key):
             return watched.transition("PROJ-7", "DONE", "jira:comment:1000",
@@ -247,7 +252,7 @@ class MovedOnSince(Base):
 
         again = writer.send(gated, call, kind="status_write", target="PROJ-7",
                             body="DONE", key=key, ttl_seconds=60)
-        self.assertNotEqual(again.intent.state, "CONFIRMED", again.why)
+        self.assertIn("moved on", "%s %s" % (again.why, out.why))
         self.assertEqual(len(double._history_rows.get("PROJ-7") or []), 1,
                          "the move was made a second time")
         self.assertEqual(

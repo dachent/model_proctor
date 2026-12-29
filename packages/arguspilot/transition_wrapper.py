@@ -245,13 +245,13 @@ class TransitionWrapper:
             return delivery
 
         def send():
-            # one rule for both sends: the adapter judges the ticket's state
-            # against its change history, whether this is the first attempt or
-            # the repeat the writer allowed
+            # r28: the adapter moves whenever the ticket reads another state, so
+            # the writer's own state rule (the state it stood on, the one meant)
+            # is what tells a landed move from a fresh one -- and the history
+            # answers "moved on" when a person took it back since.
             return self._writer.send(
                 self._adapter, call, kind="status_write", target=key, body=note,
-                key=intent_key, ticket_key=ticket_key or key,
-                call_checks_history=True)
+                key=intent_key, ticket_key=ticket_key or key, state=state)
 
         out = send()
         intent = out.intent

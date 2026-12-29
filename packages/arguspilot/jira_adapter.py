@@ -1230,29 +1230,35 @@ class JiraHttpTransport:
         mine = self._automation_rules_of_project(rules)
         if mine is None:
             return unknown
+        if rules and not mine:
+            # r28: rules were read and every one is another project's -- this
+            # project's own automations were not read, so they are not "off"
+            return unknown
         enabled = [one for one in mine
                    if str(one.get("state") or "").upper() == "ENABLED"]
         if enabled:
             return {"name": "transition_automations_off", "state": "absent",
                     "value": "%d enabled" % len(enabled)}
         return {"name": "transition_automations_off", "state": "present",
-                "value": "no enabled rule"}
+                "value": ""}
 
     @staticmethod
     def _next_cursor(payload):
-        """The query string of `links.next`, "" for none, None if unreadable.
+        """The query string of `links.next`, "" for no more, None if unreadable.
 
         Only the query is taken: an absolute URL an answer names is not
-        contacted with the token (r25 3).
+        contacted with the token (r25 3). r28: a `next` that is present but names
+        no query (an empty string, a bare path) promises a page that cannot be
+        read -- unknown, never "no more pages".
         """
         links = payload.get("links") if isinstance(payload, dict) else None
         if links is None:
             return ""
         if not isinstance(links, dict):
             return None
-        nxt = links.get("next")
-        if nxt in (None, ""):
+        if "next" not in links or links.get("next") is None:
             return ""
+        nxt = links.get("next")
         if not isinstance(nxt, str):
             return None
         # r27 (6): the query, whatever shape the link has -- absolute, a relative
@@ -2211,6 +2217,15 @@ class JiraTrackerAdapter:
                     "mismatch", key=intent_key, read_back=held.state,
                     mismatch="the change did not land: the state reads %r, not %r, "
                              "and no note is posted" % (held.state, word))
+        elif self._mover() and not self.moved_by_us(key, state):
+            # r28: the ticket already reads the word, and the newest move into it
+            # is somebody else's. A note saying this harness made it would be a
+            # false record, so nothing is posted and the caller hears a mismatch.
+            return ifc.Delivery(
+                "mismatch", key=intent_key, read_back=ticket.state,
+                mismatch="the ticket already reads %r and the last move into it "
+                         "was not this harness's: no note is posted"
+                         % (ticket.state,))
         remote_id = self._note_with_key(key, intent_key)
         if remote_id is None:
             remote_id = self._post(key, note, intent_key, "transition").remote_id
