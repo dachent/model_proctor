@@ -24,6 +24,21 @@ import json
 import sys
 
 
+def _no_duplicate_keys(pairs):
+    """A JSON object that states the same key twice is no row (r43).
+
+    The same rule as `packages/arguspilot/counts.py` and the shipped
+    `scripts/count_rows.py`: carried here because a candidate runs with a copy of
+    the rows and nothing else of the tree on its path.
+    """
+    out = {}
+    for key, value in pairs:
+        if key in out:
+            raise ValueError("duplicate key %r" % (key,))
+        out[key] = value
+    return out
+
+
 def tally(rows_path, classes):
     ids = {}
     unclassifiable = 0
@@ -34,12 +49,14 @@ def tally(rows_path, classes):
             continue
         rows += 1
         try:
-            row = json.loads(line)
+            row = json.loads(line,
+                                object_pairs_hook=_no_duplicate_keys)
         except ValueError:
             unclassifiable += 1
             continue
         if not isinstance(row, dict) or not all(
-                isinstance(row.get(key), str) and row.get(key)
+                isinstance(row.get(key), str)
+                and row.get(key).strip()
                 for key in ("id", "class", "result")):
             unclassifiable += 1
             continue

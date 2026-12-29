@@ -25,7 +25,16 @@ the same tick that read them (5 #30, CLO-4):
   * **`route_refused`** — a route is runnable only in the closed set (r35): the
     tracker category `workable` **and** a ledger state with an action. A held
     ticket, a ledger with no row, and a state with no action are flagged, so a
-    route asked for them is never read as ok.
+    route asked for them is never read as ok. A **plan-stage** state is the one
+    exception, below: its missing action is the plan gate's own condition.
+  * **`route_pending`** — a route asked for a ticket the ledger holds at a
+    **plan-stage** state (`PLAN_DRAFT`, `PLAN_PUBLISHED`) is named and **not**
+    flagged. Such a state has no action by design: the plan gate's own refusals
+    (`plan_publish_refused`, the council gate, the planner's pages) say what is
+    missing and what to do, and they say it per ticket. Flagging it here would
+    page the owner every time a lane's target cannot start while its plan is
+    still being drafted — a second page for a condition the plan gate already
+    owns, repeating the same sentence tick after tick (S3-O44).
 
 **The done category is the project's, never this module's.** The words come from
 CFG-1's `tracker.statuses` through `core/project_config.py` (S-PLN-B): `load` is
@@ -82,10 +91,11 @@ TRACKER_UNREADABLE = "tracker_unreadable"
 TRACKER_NOT_CONFIGURED = "tracker_not_configured"
 CLOSED_TICKET = "closed_ticket"
 ROUTE_REFUSED = "route_refused"
+ROUTE_PENDING = "route_pending"
 
 CODES = (CONFIG_NOT_GIVEN, CONFIG_UNREADABLE, LEDGER_UNREADABLE, TICKETS_INVALID,
          TICKET_UNKNOWN, STATUS_UNCLASSIFIED, TRACKER_UNREADABLE,
-         TRACKER_NOT_CONFIGURED, CLOSED_TICKET, ROUTE_REFUSED)
+         TRACKER_NOT_CONFIGURED, CLOSED_TICKET, ROUTE_REFUSED, ROUTE_PENDING)
 #: The frozen codes travel unchanged beside this module's own.
 REFUSALS = set(ifc.CODES) | set(CODES)
 
@@ -94,7 +104,11 @@ REFUSALS = set(ifc.CODES) | set(CODES)
 FLAGS = ("done_not_recorded", "done_outside_harness", "closed_not_on_tracker",
          "closed_route", "route_unjudged", "route_refused")
 #: Rows that are neither fine nor drift: the ticket is named and left alone.
-NAMED = ("unreadable", "unclassified", "no_ledger")
+NAMED = ("unreadable", "unclassified", "no_ledger", ROUTE_PENDING)
+#: The ledger's plan-stage states: no action is taken from them because the plan
+#: gate owns the next step, so a route asked there is `route_pending`, never a
+#: flag (S3-O44). `PLAN_VERIFIED` is not one: its action is `code`.
+PLAN_STAGE = ("PLAN_DRAFT", "PLAN_PUBLISHED")
 
 #: The word the harness writes: the ledger's own terminal ticket state (LED-1).
 #: A tracker at another done word than this one moved without the harness.
@@ -430,6 +444,13 @@ def _route_from(ticket, word, state, words):
         raise DriftRefused("route", TICKET_UNKNOWN,
                            "%s has no ledger state: no action is taken from "
                            "nothing" % ticket)
+    if state in PLAN_STAGE:
+        # the plan gate's turn, not a refused route (S3-O44): its own refusals
+        # name what is missing, and this row is named, never flagged
+        raise DriftRefused("route", ROUTE_PENDING,
+                           "%s is %r in the ledger: the plan gate's turn, and "
+                           "its own refusal names what the plan is missing"
+                           % (ticket, state))
     action = state_commands.ACTION_OF.get(state)
     if action is None:
         raise DriftRefused("route", ROUTE_REFUSED,
@@ -491,6 +512,12 @@ def check(conn, adapter, words, tickets=None, routes=()):
                 # a route cannot be judged on a word in none of the lists (r33):
                 # named once as `unclassified`, and flagged, so the tick is not ok
                 rows.append({"ticket": ticket, "kind": "route_unjudged",
+                             "tracker": word, "ledger": state, "word": word,
+                             "detail": exc.detail})
+            elif exc.code == ROUTE_PENDING:
+                # S3-O44: a plan-stage state is the plan gate's turn. Named, not
+                # flagged: the gate's own refusals already page what is missing
+                rows.append({"ticket": ticket, "kind": ROUTE_PENDING,
                              "tracker": word, "ledger": state, "word": word,
                              "detail": exc.detail})
             else:

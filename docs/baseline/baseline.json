@@ -1,6 +1,6 @@
 {
   "core/tests": {
-    "ran": 4127,
+    "ran": 4124,
     "skipped": 0,
     "failed": 0
   },
@@ -35,7 +35,7 @@
     "failed": 0
   },
   "packages/arguspilot/tests": {
-    "ran": 2602,
+    "ran": 2469,
     "skipped": 0,
     "failed": 0
   },
