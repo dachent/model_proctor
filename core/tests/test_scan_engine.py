@@ -879,5 +879,110 @@ class NameShapesTest(unittest.TestCase):
                           repr(invisible))
 
 
+class GrammarTableTest(unittest.TestCase):
+    """69: one name grammar, one assignment grammar, one value grammar.
+
+    Every cell of the first table is a hit; every line of the second stays
+    free. The tables are built here, so no file carries a name and a value
+    together and the repository's own push check reads clean.
+    """
+
+    LIMIT = 60.0
+    MIB = 1 << 20
+
+    NAMES = ("API_KEY", "FIREWORKS_API_KEY_PROD", "AZURE_CLIENT_SECRET_V2",
+             "AWS_SECRET_ACCESS_KEY", "API_KEY_BACKUP", "JIRA_API_TOKEN",
+             "MY_CLIENT_SECRET_9", "auth_token_v2", "STRIPE_SECRET_KEY",
+             "X-Api-Key-Prod", "client-secret-live", "OAUTH_REFRESH_TOKEN",
+             "WEBHOOK_SIGNING_SECRET", "refresh_token", "id_token",
+             "private.key", "SECRET_KEY.v2")
+    ASSIGNMENTS = (
+        ("%s=%s", "env"),
+        ("%s = %s", "env spaced"),
+        ('{"%s": "%s"}', "json"),
+        ("%s: %s", "yaml"),
+        ('payload = "{\\"%s\\": \\"%s\\"}"', "escaped json"),
+        ("%s => %s", "fat arrow"),
+        ("export %s=%s", "export"),
+    )
+    VALUES = (
+        "9f8e7d6c5b4a3210ZyXwVuTsRqPoNmLk",
+        "SG.aBcDeFgHiJkLmNoP.9f8e7d6c5b4a3210ZyXwVu",
+        "v2.9f8e7d6c5b4a3210ZyXwVuTsRqPoNmLk",
+        "Kx9!mP4@vL7#nQ2$wR8%zT5",
+        "Tr0ub4dor9xK2mN8",
+        "a" * 22,
+    )
+
+    def setUp(self):
+        self.mod = load_engine()
+
+    def test_every_cell_of_name_by_assignment_by_value(self):
+        cells = 0
+        for name in self.NAMES:
+            for template, label in self.ASSIGNMENTS:
+                for value in self.VALUES:
+                    text = template % (name, value)
+                    self.assertTrue(self.mod.scan_text(text).rules,
+                                    "%s %s: %r" % (name, label, text))
+                    cells += 1
+        self.assertEqual(cells, len(self.NAMES) * len(self.ASSIGNMENTS)
+                         * len(self.VALUES))
+
+    def test_a_flag_takes_a_space_as_its_assignment(self):
+        for name in ("api-key", "api_key", "token", "client-secret"):
+            for value in self.VALUES:
+                text = "--" + name + " " + value
+                self.assertTrue(self.mod.scan_text(text).rules, text)
+
+    def test_the_harmless_table_stays_free(self):
+        import base64
+        ordinary = base64.b64encode(b"ordinary words").decode()
+        for text in (
+                "API_KEY_NAME=prod-key-name-doc",
+                "token_count=5",
+                "api_key = fw_fixture_not_a_key",
+                '{"password": "synthetic-password-12345"}',
+                "secret_santa_list=names-of-six-people",
+                "api_key = config_provider_default_key_name",
+                "Authorization: Basic credentials_here",
+                "Authorization: Basic " + ordinary,
+                "see https://example.invalid/x",
+                "docker -u root:secretpass",
+                "the token is in the vault",
+                "Bearer invented-for-the-recording",
+                "api_key = REDACTED",
+                "client_secret = EXAMPLE",
+                "password: ${PASS}",
+                # a note that ends a line with the word, and the next line's
+                # long word, is two lines and no assignment
+                "the token\nsupercalifragilisticexpialidocious"):
+            self.assertEqual(self.mod.scan_text(text).rules, [], text)
+
+    def test_the_look_behind_keeps_the_scan_linear(self):
+        """A megabyte of one repeated character costs one pass, not a square."""
+        body = {
+            "letters": "a" * self.MIB,
+            "underscores": "_" * self.MIB,
+            "hyphens": "-" * self.MIB,
+            "quotes": '"' * self.MIB,
+        }
+        value = "9f8e7d6c5b4a3210ZyXwVuTsRqPoNmLk"
+        for label, text in body.items():
+            start = time.time()
+            rules = self.mod.scan_text(text + " api_key = " + value).rules
+            took = time.time() - start
+            self.assertIn("provider-key-assignment", rules, label)
+            self.assertLess(took, self.LIMIT, "%s took %.1fs" % (label, took))
+
+    def test_every_default_ignorable_hides_nothing(self):
+        """69: the combining grapheme joiner, variation selectors, fillers."""
+        for invisible in ("\u034f", "\ufe0f", "\U000e0100", "\u115f",
+                          "\u3164", "\uffa0", "\u180b"):
+            text = "sk-" + invisible + "a" * 30
+            self.assertIn("openai-style-key", self.mod.scan_text(text).rules,
+                          repr(invisible))
+
+
 if __name__ == "__main__":
     unittest.main()

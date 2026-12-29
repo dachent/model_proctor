@@ -10,7 +10,7 @@
   {
     "blocking": true,
     "gate": "outbound-scan",
-    "gate_digest": "365cc2eea435274926c6a4d715038d22d51645dfc5458a4df7891d851ca49ed0",
+    "gate_digest": "853a8f829bb8c3c59d0635b7cc3b6ba34956241f5aaf756cbb30df0bdae21e92",
     "gate_file": "core/scan_engine.py",
     "samples": [
       {
