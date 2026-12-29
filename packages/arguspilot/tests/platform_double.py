@@ -1142,17 +1142,34 @@ def from_dict(data):
     return state
 
 
+def _shared(act):
+    """`act()`, again for at most two seconds while Windows holds the file.
+
+    A test and the killed process share one file; an open that meets the other
+    side's replace answers PermissionError for a moment. Nothing else is retried.
+    """
+    until = time.monotonic() + 2.0
+    while True:
+        try:
+            return act()
+        except PermissionError:
+            if time.monotonic() >= until:
+                raise
+            time.sleep(0.01)
+
+
 def save(state, path):
     """Write the state atomically: a process killed mid-write leaves a whole file."""
     text = json.dumps(to_dict(state), indent=1, sort_keys=True) + "\n"
     temporary = str(path) + ".tmp"
-    with open(temporary, "w", encoding="utf-8", newline="\n") as handle:
+    with _shared(lambda: open(temporary, "w", encoding="utf-8",
+                              newline="\n")) as handle:
         handle.write(text)
-    os.replace(temporary, path)
+    _shared(lambda: os.replace(temporary, path))
 
 
 def load(path):
-    with open(path, encoding="utf-8") as handle:
+    with _shared(lambda: open(path, encoding="utf-8")) as handle:
         return from_dict(json.load(handle))
 
 
