@@ -926,7 +926,12 @@ class PortAccount(unittest.TestCase):
 
     def _port(self, answer):
         import jira_adapter
-        port = jira_adapter.JiraTrackerAdapter()
+        # r23 (1): the site is named, never inferred; the transport is built,
+        # not called, and `_myself` below is the test's own answer
+        port = jira_adapter.JiraTrackerAdapter(
+            site="https://acme.atlassian.net",
+            account="harness-bot@example.invalid",
+            credential=lambda: "token")
         port._principal_cache = None
         port._myself = lambda: answer
         return port

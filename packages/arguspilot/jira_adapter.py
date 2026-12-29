@@ -2179,7 +2179,8 @@ class JiraTrackerAdapter:
         # r27 (2): the marker is the adapter's own, put on exactly once -- so the
         # platform's body, with that one marker off (`comment_text`), is the
         # caller's text and the hash can be read back after a restart.
-        note = comment_note(key, body)
+        text = _text(body)
+        note = comment_note(key, text)
         try:
             row = self._row_for_key(intent_key, "comment")
         except ifc.InterfaceRefused as exc:

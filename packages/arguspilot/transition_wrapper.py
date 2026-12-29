@@ -258,12 +258,24 @@ class TransitionWrapper:
         except remote_writes.RemoteWriteRefused as exc:
             # r29: the state it stood on moved (a person into a column of their
             # own) -- nothing is sent, and the caller hears the reason as an
-            # outcome, not as a crash
-            return Outcome(key=key, requested=state, state=NOT_CONFIRMED,
+            # outcome, not as a crash. If an earlier attempt of this same key is
+            # not settled, the ACT is still in doubt: no doubt disappears
+            # because a later send was refused (E2E-A r43).
+            earlier = ""
+            try:
+                row = self._writer.intent_by_key(intent_key)
+            except Exception:                   # noqa: BLE001 - no row read
+                row = None
+            if row is not None and row.state != "CONFIRMED":
+                earlier = (" -- the earlier attempt of this key stands in doubt "
+                           "(%s): nothing of it is confirmed" % (row.state,))
+            return Outcome(key=key, requested=state,
+                           state=IN_DOUBT if earlier else NOT_CONFIRMED,
                            code=exc.code, sent=False, intent_key=intent_key,
                            source_id=source, author_id=comment.author_id,
                            evidence=capture,
-                           why="nothing was sent: %s" % (exc.detail or exc.code))
+                           why="nothing was sent: %s%s"
+                               % (exc.detail or exc.code, earlier))
         intent = out.intent
         mismatch = _mismatch(collection, out, made.get("delivery"))
         if mismatch is not None:
@@ -281,6 +293,15 @@ class TransitionWrapper:
                 return mismatch
         if intent.state != "CONFIRMED":
             return Outcome(key=key, requested=state, state=IN_DOUBT,
+                           sent=out.sent, intent_key=intent.key,
+                           remote_id=(out.result.remote_id if out.result else None),
+                           source_id=source, author_id=comment.author_id,
+                           evidence=capture, why=out.why)
+        if str(getattr(out.result, "outcome", "")) == "REFUSED":
+            # O47 (2): settled and NOT ours (another account moved the ticket):
+            # the row ends the intent, and this call did not make the move
+            return Outcome(key=key, requested=state, state=NOT_CONFIRMED,
+                           observed=getattr(out.result, "read_back", None),
                            sent=out.sent, intent_key=intent.key,
                            remote_id=(out.result.remote_id if out.result else None),
                            source_id=source, author_id=comment.author_id,

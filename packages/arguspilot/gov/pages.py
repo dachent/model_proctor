@@ -319,7 +319,8 @@ def page(store, conn, writer, adapter, *, ticket, key, code, text, at=None,
     if not callable(own):
         own = getattr(adapter, "comment_body", None)
     if callable(own):
-        body = own(ticket, body)
+        # the adapter marks its own body (r27 2); this call hands the
+        # caller's text, so the marker is on exactly once (E2E-A r43)
         call = lambda tracked, intent_key: tracked.comment(ticket, body,
                                                            intent_key)
     else:
@@ -418,7 +419,7 @@ def page_unreadable(state_root, adapter, *, ticket, key, code, at=None,
     # a page's key line is what the read-back and the ledger look the page up
     # by: an adapter with no builder of its own gets it from here, as 
     # above does
-    note = own(ticket, body) if callable(own) else remote_writes.body_with_key(
+    note = body if callable(own) else remote_writes.body_with_key(
         body, key)
     try:
         delivery = adapter.comment(ticket, note, key)
