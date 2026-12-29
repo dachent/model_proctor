@@ -136,6 +136,7 @@ class JiraHttpDouble:
                              else int(comment_page))
         self.issues = {}
         self.fields = {}
+        self.fields_by_id = {}
         self.statuses = []
         self.transitions = {}
         self._comment_rows = {}
@@ -182,6 +183,8 @@ class JiraHttpDouble:
             self.fields[name] = {"id": descriptor.get("id"),
                                  "writable": bool(descriptor.get("writable")),
                                  "schema": dict(descriptor.get("schema") or {})}
+        self.fields_by_id = {str(one["id"]): one for one in self.fields.values()
+                             if one.get("id")}
         self.statuses = [dict(one) for one in world.get("statuses") or ()]
         self.transitions = copy.deepcopy(world.get("transitions") or {})
         self._setting_rows = [dict(one) for one in world.get("settings") or ()]
@@ -197,10 +200,13 @@ class JiraHttpDouble:
             world.get("automation_rules") or [])
         self.automation_admin = bool(world.get("automation_admin", True))
         self.automation_broken = bool(world.get("automation_broken", False))
+        self.automation_link_style = str(world.get("automation_link_style")
+                                         or "query")
         # a transition service that fails before the write, and a reply lost
         # after it: the two states a kill leaves (r36)
         self.transition_failures = int(world.get("transition_failures") or 0)
         self.transition_drop = int(world.get("transition_drop") or 0)
+        self.secret_in_error = bool(world.get("secret_in_error", False))
         for key, ticket in (world.get("tickets") or {}).items():
             if key in self.hidden:
                 continue
@@ -231,6 +237,40 @@ class JiraHttpDouble:
                 [len(self._comment_rows[key]) - 1, 0])
             self._history_rows[key] = [dict(one) for one in
                                        ticket.get("history") or ()]
+        return self
+
+    #: Everything a second process must see: the board, its comments, its
+    #: history, the counters and the kill knobs. The world itself is rebuilt from
+    #: the same document on each call.
+    STATE = ("issues", "fields", "statuses", "transitions", "_comment_rows",
+             "_history_rows", "search_floor", "_comment_id", "hidden",
+             "hidden_links", "transition_failures", "transition_drop",
+             "secret_in_error")
+
+    #: The two attributes that are sets, so JSON keeps them as lists
+    MUTABLE_SETS = ("hidden", "hidden_links")
+
+    def snapshot(self):
+        """The platform's own state, as JSON-able data (a file-backed double)."""
+        out = {}
+        for name in self.STATE:
+            value = getattr(self, name, None)
+            if name in self.MUTABLE_SETS:
+                value = sorted(value or ())
+            out[name] = copy.deepcopy(value)
+        return out
+
+    def restore(self, state):
+        """Apply a snapshot taken by `snapshot()` (the other side of a kill)."""
+        for name in self.STATE:
+            if name not in (state or {}):
+                continue
+            value = copy.deepcopy(state[name])
+            if name in self.MUTABLE_SETS:
+                value = set(value or ())
+            setattr(self, name, value)
+        self.fields_by_id = {str(one["id"]): one for one in self.fields.values()
+                             if one.get("id")}
         return self
 
     def advance(self):
@@ -269,6 +309,12 @@ class JiraHttpDouble:
             return _reply(429, {"errorMessages": []},
                           (("Retry-After", "1"),
                            ("X-RateLimit-Remaining", "0")))
+        if self.secret_in_error:
+            # the platform's own text, with a secret on its second line: a
+            # refusal that quotes any of it must not quote this
+            return _reply(400, {"errorMessages": [
+                "The request was refused.",
+                "detail: token=EXAMPLE-NOT-A-REAL-SECRET-0123456789"]})
         if self.forbidden:
             return _reply(403, {"errorMessages": ["You do not have permission "
                                                   "to perform this action."]})
@@ -574,11 +620,16 @@ class JiraHttpDouble:
         if not isinstance(fields, dict) or not fields:
             return _reply(400, {"errors": {"fields": "no fields to set"}})
         for name, value in fields.items():
-            descriptor = self.fields.get(name)
+            # the issue's fields are keyed by the field's id (`customfield_10000`,
+            # `summary`, `description`); a display name is not one of those keys
+            descriptor = self.fields_by_id.get(name)
             if name == "description":
                 descriptor = {"id": "description", "writable": True,
                               "schema": {"type": "string",
                                          "system": "description"}}
+            if name == "summary":
+                descriptor = {"id": "summary", "writable": True,
+                              "schema": {"type": "string", "system": "summary"}}
             if descriptor is None:
                 return _reply(400, {"errors": {name: (
                     "Field '%s' cannot be set. It is not on the appropriate "
@@ -665,8 +716,15 @@ class JiraHttpDouble:
                             "next": None, "prev": None},
                   "data": [dict(one) for one in chunk]}
         if start + len(chunk) < len(self.automation_rules):
-            answer["links"]["next"] = "?cursor=%s&limit=%d" % (
+            query = "?cursor=%s&limit=%d" % (
                 self._cursor_token(start + len(chunk)), limit)
+            style = self.automation_link_style
+            if style == "relative":
+                query = "/automation/public/jira/%s/rest/v1/rule/summary%s" % (
+                    self.automation_cloud_id, query)
+            elif style == "bare":
+                query = ""
+            answer["links"]["next"] = query
         if start > 0:
             answer["links"]["prev"] = "?cursor=%s&limit=%d" % (
                 self._cursor_token(max(start - limit, 0)), limit)
@@ -974,3 +1032,56 @@ def condition_world(*, account_ids=("agent",), role_ids=(), group_ids=(),
     world["hidden_links"] = []
     world["can_administer"] = bool(can_administer)
     return world
+
+
+class FileDouble:
+    """`JiraHttpDouble` over a JSON file: two processes, one platform.
+
+    A kill between the POST and the caller's record leaves the comment on the
+    platform and the caller's ledger without it; only a double whose state
+    outlives the process can show that. Each call rebuilds the platform from the
+    same world and applies the file's snapshot, answers, and saves it back.
+    """
+
+    def __init__(self, path, world, *, site="acme.atlassian.net"):
+        self.path = Path(path)
+        self.world = copy.deepcopy(world)
+        self.site = site
+        self._double = self._load()
+
+    def _load(self):
+        double = JiraHttpDouble(copy.deepcopy(self.world), site=self.site)
+        if self.path.exists():
+            try:
+                saved = json.loads(self.path.read_text(encoding="utf-8"))
+            except ValueError:
+                saved = None
+            if isinstance(saved, dict):
+                double.restore(saved.get("state") or {})
+        return double
+
+    def _save(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path.write_text(json.dumps({"state": self._double.snapshot()},
+                                        sort_keys=True), encoding="utf-8")
+
+    def __call__(self, method, url, headers, body=None):
+        # the world may have been rebound by the caller (a knob a test sets)
+        self._double.site = self.site
+        reply = self._double(method, url, headers, body)
+        self._save()
+        return reply
+
+    def advance(self):
+        self._double.advance()
+        self._save()
+
+    def snapshot(self):
+        return self._double.snapshot()
+
+    def restore(self, state):
+        self._double.restore(state)
+        self._save()
+
+    def __getattr__(self, name):
+        return getattr(self._double, name)
