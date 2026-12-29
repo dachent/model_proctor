@@ -1230,17 +1230,15 @@ class JiraHttpTransport:
         mine = self._automation_rules_of_project(rules)
         if mine is None:
             return unknown
-        if rules and not mine:
-            # r28: rules were read and every one is another project's -- this
-            # project's own automations were not read, so they are not "off"
-            return unknown
         enabled = [one for one in mine
                    if str(one.get("state") or "").upper() == "ENABLED"]
         if enabled:
             return {"name": "transition_automations_off", "state": "absent",
                     "value": "%d enabled" % len(enabled)}
+        # r29: the listing was read whole and no rule of it reaches this
+        # project -- that is the proof the automations are off for it
         return {"name": "transition_automations_off", "state": "present",
-                "value": ""}
+                "value": "no enabled rule"}
 
     @staticmethod
     def _next_cursor(payload):

@@ -257,3 +257,75 @@ class MovedOnSince(Base):
                          "the move was made a second time")
         self.assertEqual(
             double.issues["PROJ-7"]["fields"]["status"]["name"], "In Progress")
+
+
+class AnotherColumn(Base):
+    """r29: a person's column is not moved out of by a repeat of an old act."""
+
+    TICKET = "PROJ-7"
+
+    def project(self):
+        import gov_kit
+        import grant_register
+        import ledger as ledger_module
+        import lease_store
+        import outbound_gate
+        roots = gov_kit.Roots()
+        self.addCleanup(roots.close)
+        conn = roots.migrated_store()
+        world = jira_double.condition_world()
+        world["tickets"][self.TICKET] = {
+            "status": "In Progress",
+            "comments": [{"body": "DONE %s abcdef012345" % self.TICKET,
+                          "by": "agent"}]}
+        double = jira_double.JiraHttpDouble(world, site="acme.atlassian.net")
+        adapter = jira_adapter.JiraTrackerAdapter(
+            transport=double, site="https://acme.atlassian.net",
+            account="harness-bot@example.invalid", credential=lambda: "token",
+            project="PROJ", owner="agent", owner_account="agent",
+            done_statuses=["Done"])
+        policy = {"scan": "secret-engine/v1", "fail_closed": False}
+        gate = outbound_gate.OutboundGate(conn=conn, lane="s3j/r29",
+                                          policy=policy)
+        ledger = ledger_module.Ledger(conn=conn)
+        register = grant_register.AuthorityRegister(ledger)
+        writer = remote_writes.RemoteWriter(
+            roots.db, lane="s3j/r29", policy=policy, repo="example/name",
+            settle_seconds=30, sleep=lambda seconds: None,
+            lease_store=lease_store.LeaseStore(roots.db))
+        self.addCleanup(writer.close)
+        import transition_wrapper
+        wrapper = transition_wrapper.TransitionWrapper(
+            writer, gate.gated_tracker(adapter), owner_account="agent",
+            register=register)
+        return double, wrapper, writer
+
+    def test_a_repeat_is_refused_by_the_version_it_stood_on(self):
+        double, wrapper, writer = self.project()
+        double.transition_failures = 1          # the move never happened
+        first = wrapper.transition(self.TICKET, "DONE",
+                                   source_id="jira:comment:1000",
+                                   intent_key="bvh:r29:col",
+                                   record_hash="abcdef012345")
+        self.assertNotEqual(first.state, "CONFIRMED", first.why)
+        # a person moves the ticket into a column of their own
+        double.issues[self.TICKET]["fields"]["status"] = {
+            "name": "Waiting for Support"}
+        double._history_rows.setdefault(self.TICKET, []).append(
+            {"field": "status", "from": "In Progress",
+             "to": "Waiting for Support", "by": "agent"})
+        rows_before = len(double._history_rows[self.TICKET])
+        refused = None
+        try:
+            wrapper.transition(self.TICKET, "DONE", source_id="jira:comment:1000",
+                               intent_key="bvh:r29:col",
+                               record_hash="abcdef012345")
+        except Exception as exc:                # noqa: BLE001 - the refusal itself
+            refused = exc
+        self.assertIsNotNone(refused, "the repeat was not refused")
+        self.assertIn("version", str(refused).lower())
+        self.assertEqual(
+            double.issues[self.TICKET]["fields"]["status"]["name"],
+            "Waiting for Support", "the person's column was moved out of")
+        self.assertEqual(len(double._history_rows[self.TICKET]), rows_before,
+                         "a transition was made by the repeat")
