@@ -307,24 +307,11 @@ def page(store, conn, writer, adapter, *, ticket, key, code, text, at=None,
     if writer is None:
         raise PageRefused("page", ifc.ARGUMENT_MISSING,
                           "the recorded path needs the remote writer")
-    # The bytes the write is known by: what this adapter posts for a comment. An
-    # adapter that puts its own note above the text says so (`comment_body`, as
-    # `plan_body` says it for a plan) and appends the key itself; one that stores
-    # what it is given gets the key line from here, and either way the writer's
-    # hash is of the bytes that stand. The gate forwards the frozen methods only,
-    # so the builder is read from the adapter below it (the seam
-    # `remote_writes._watch` uses).
-    shaped = getattr(adapter, "_inner", adapter)
-    own = getattr(shaped, "comment_body", None)
-    if not callable(own):
-        own = getattr(adapter, "comment_body", None)
-    if callable(own):
-        body = own(ticket, body)
-        call = lambda tracked, intent_key: tracked.comment(ticket, body,
-                                                           intent_key)
-    else:
-        call = lambda tracked, intent_key: tracked.comment(
-            ticket, remote_writes.body_with_key(body, intent_key), intent_key)
+    # r33 (r27 2): the comment's `comment: <ticket>` marker is the adapter's own,
+    # put on once at the seam -- so the writer's body is the TEXT, the writer
+    # hashes it with its key line, and the adapter adds the marker and the key
+    # line when it posts. Pre-shaping here would put the marker on twice.
+    call = lambda tracked, intent_key: tracked.comment(ticket, body, intent_key)
     try:
         outcome = writer.send(adapter, call, kind="page", target=ticket,
                               body=body, key=key)
@@ -414,14 +401,11 @@ def page_unreadable(state_root, adapter, *, ticket, key, code, at=None,
     outbound_scan.require_allowed("write", ticket, body=body, policy=policy,
                                   scanner=scanner)
     stamp = clock.now(at)
-    own = getattr(adapter, "comment_body", None)
-    # a page's key line is what the read-back and the ledger look the page up
-    # by: an adapter with no builder of its own gets it from here, as 
-    # above does
-    note = own(ticket, body) if callable(own) else remote_writes.body_with_key(
-        body, key)
+    # r33 (r27 2): the adapter adds its own marker and the key line; this passes
+    # the text alone, so the object carries one marker and the hash it is known
+    # by is the writer's own
     try:
-        delivery = adapter.comment(ticket, note, key)
+        delivery = adapter.comment(ticket, body, key)
     except outbound_gate.OutboundGateRefused as exc:
         raise PageRefused("page_unreadable", exc.code, exc.reason) from None
     except ifc.InterfaceRefused as exc:

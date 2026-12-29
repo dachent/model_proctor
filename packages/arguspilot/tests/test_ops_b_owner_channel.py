@@ -922,11 +922,34 @@ class OwnerChannel(GovCase):
 
 
 class PortAccount(unittest.TestCase):
-    """The Jira port states its account; a declared one may only confirm it."""
+    """The Jira port states its account; a declared one may only confirm it.
+
+    r33: the adapter builds no transport without its site (r23 4/r24), so the
+    port is built over a scene stand-in and the platform's own answer is patched
+    in -- the account question is the one under test, not the transport.
+    """
+
+    def setUp(self):
+        import os
+        import jira_adapter
+        import selftest_gate
+        saved = os.environ.get(selftest_gate.ENV)
+        os.environ[selftest_gate.ENV] = jira_adapter.selftest_token()
+        self.addCleanup(self._restore, saved)
+
+    @staticmethod
+    def _restore(saved):
+        import os
+        import selftest_gate
+        if saved is None:
+            os.environ.pop(selftest_gate.ENV, None)
+        else:
+            os.environ[selftest_gate.ENV] = saved
 
     def _port(self, answer):
         import jira_adapter
-        port = jira_adapter.JiraTrackerAdapter()
+        port = jira_adapter.JiraTrackerAdapter(
+            transport=jira_adapter.SceneTransport({"tickets": {}}))
         port._principal_cache = None
         port._myself = lambda: answer
         return port
