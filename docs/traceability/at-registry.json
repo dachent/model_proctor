@@ -1403,16 +1403,7 @@
             "packages/arguspilot/tests/test_gov_bar_final.py::Rulings",
             "packages/arguspilot/tests/test_bar_evaluator.py::Tier"
           ],
-          "note": "read (reread-J-b2.md, row J-b2 r1 (CTL-3#1)): a) `unruled = ()`; b) the `log.add(\"paths_unruled\", …)` → `pass`; the reader numbered the ids one off; entered by the plan's words; n23: refuted by a run case — neon-s3 finding 16: GitHubHost.changed_paths reads the absent files_count so a PR with more than 300 files truncates silently instead of raising NotAllShown, so a T3 path beyond file 300 can be missed and the PR approved; named, not checked.; the ruling's text must name the path; the PR need not cite its id (the reader's caveat); re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged",
-          "checked_by": {
-            "review": "reread-J-b2.md",
-            "row": "row J-b2 r1 (CTL-3#1)",
-            "words": "a) `unruled = ()`; b) the `log.add(\"paths_unruled\", …)` → `pass`",
-            "test_hash": [
-              "51894546f929f842d76a565f480f5b73a34f2208b11be626841c575c6fe8a0ec",
-              "b11e689fd536881af7ab290fb7cf7292c516290633411db44628bcc0fcbf1e9f"
-            ]
-          }
+          "note": "read (reread-J-b2.md, row J-b2 r1 (CTL-3#1)): a) `unruled = ()`; b) the `log.add(\"paths_unruled\", …)` → `pass`; the reader numbered the ids one off; entered by the plan's words; n23: refuted by a run case — neon-s3 finding 16: GitHubHost.changed_paths reads the absent files_count so a PR with more than 300 files truncates silently instead of raising NotAllShown, so a T3 path beyond file 300 can be missed and the PR approved; named, not checked.; the ruling's text must name the path; the PR need not cite its id (the reader's caveat); re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; n83: named again — O50 (r47) changed the rule under this clause in packages/arguspilot/bar/hosts.py (a ref is resolved to its commit before a blob is read, which is the changed-path read this clause rests on); a fresh reading is needed (J-b); the earlier reading is kept for the record: reread-J-b2.md, row row J-b2 r1 (CTL-3#1)"
         },
         {
           "text": "R14: before the governor exists, a PR that edits the pinned check is unmergeable without your review and a deleted baseline test fails the pinned check (S0)",
