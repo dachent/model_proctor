@@ -490,15 +490,16 @@ def evaluate(read, cfg=None):
     else:
         # The governor's own approval is one of the votes the rule counts: the
         # verdict is "this head may carry it", so the question is whether the
-        # rule is met once it does.
-        if len(counted) + 1 < count:
-            log.add("approval_missing", pr.base_ref,
-                    "%d counted approval(s) and the governor's make %d, the "
-                    "rule asks for %d" % (len(counted), len(counted) + 1, count))
-        governor_is_one = bool(cfg.get("governor_accounts")
-                              and set(counted) & set(cfg["governor_accounts"]))
+        # rule is met once it does. A host that already lists the governor's own
+        # vote (GitHub's check) must not have it counted a second time.
         without = [one for one in counted
                    if one not in set(cfg.get("governor_accounts") or ())]
+        if len(without) + 1 < count:
+            log.add("approval_missing", pr.base_ref,
+                    "%d counted approval(s) and the governor's make %d, the "
+                    "rule asks for %d" % (len(without), len(without) + 1, count))
+        governor_is_one = bool(cfg.get("governor_accounts")
+                              and set(counted) & set(cfg["governor_accounts"]))
         if len(without) >= count:
             necessity = "owner_override" if count >= 1 and \
                 len(owner_votes) >= count else "met_without"

@@ -247,9 +247,14 @@ class Project(object):
         tries = 1 if again else SETTINGS_TRIES
         wait = 0.0 if again else SETTINGS_WAIT_S
         try:
+            # CFG-2 / S3-O67: the project's own "not wanted" list, from its
+            # config, handed to the reading the same way the CLI's document is.
+            declared = tuple(((self.config.get("settings") or {})
+                              .get("not_wanted") or ()))
             report = settings.refuse_or_run(
                 store, self.governor.code_host, self.governor.tracker,
-                self.config, integration=tuple(integration), tries=tries,
+                self.config, integration=tuple(integration),
+                not_wanted=declared, tries=tries,
                 wait=wait, now=SETTINGS_NOW)
             body = {"state": "ok", "recorded": report.recorded,
                     "counted": report.counted,
@@ -855,7 +860,10 @@ def settle_writes(governor, at=None):
                         "state": getattr(intent, "state", None),
                         "sent": bool(getattr(one, "sent", False)),
                         "outcome": getattr(result, "outcome", None),
-                        "reason": str(getattr(one, "why", "") or "")[:200]})
+                        # r30: a refusal's own words (the store's code and its
+                        # pid list) are what a stuck row is read by; 200 cut
+                        # them off, so the room is one line of detail.
+                        "reason": str(getattr(one, "why", "") or "")[:800]})
     body = {"state": "swept", "open": len(pending), "tried": len(keys),
             "settled": settled}
     # r25 (6b): a ticket the platform answers under another key has moved. It is

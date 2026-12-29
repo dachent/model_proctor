@@ -854,6 +854,27 @@ def state_page_settle(world, ctx):
         now = datetime.datetime.now(datetime.timezone.utc)
         offset = max(0.0, (end - now).total_seconds()) + 2.0
     after = [world.tick(clock_offset=offset) for _ in range(2)]
+    # r30: each after-tick is read as it happened -- the key, the row's state,
+    # and the writer's **full** reason (the store's own code and its pid list
+    # travel in it since core/remote_writes.reconcile carries `exc.detail`).
+    # Before this the reading kept only the four ticks inside the lease, so an
+    # after-tick that refused said nothing at all and its cause was a guess.
+    after_settled = []
+    for run in after:
+        body = ((run.get("json") or {}).get("dispatch") or {}).get(
+            "settled_writes") or {}
+        for one in body.get("settled") or ():
+            after_settled.append({"key": one.get("key"),
+                                  "state": one.get("state"),
+                                  "sent": bool(one.get("sent")),
+                                  "reason": str(one.get("reason") or "")})
+    # the store's own words beside them: the leases and the processes each one
+    # recorded, with the creation times the death test reads
+    after_leases = world.rows(
+        "SELECT l.id, l.kind, l.owner_id, l.state, l.ends_at, p.pid, "
+        "p.created_at FROM leases l LEFT JOIN lease_processes p "
+        "ON p.lease_id = l.id WHERE l.kind = 'remote_write' "
+        "ORDER BY l.ends_at DESC")
     intents = world.rows("SELECT kind, state, COUNT(*) AS n FROM "
                          "remote_write_intents GROUP BY kind, state")
     results = world.rows("SELECT outcome, COUNT(*) AS n FROM remote_write_results "
@@ -872,6 +893,8 @@ def state_page_settle(world, ctx):
                "clock_offset_s": round(offset, 1),
                "ticks_after_the_lease": len(after),
                "after_rcs": [one["rc"] for one in after],
+               "after_settled": after_settled,
+               "after_leases": after_leases,
                "intents": intents, "results": results, "open": left,
                "condition": "the release file is back to its installed text"}
     if left:
