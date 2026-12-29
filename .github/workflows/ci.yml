@@ -83,7 +83,7 @@ jobs:
             "harnesses/kimi-code/wirewatch/tests",
             "harnesses/kimi-code/loop/tests",
             "core/tests",
-            "scripts/tests",
+            "scripts/tests"
           )
           $failed = 0
           $current = [ordered]@{}
