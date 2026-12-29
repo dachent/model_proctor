@@ -200,16 +200,24 @@ class Issues(Base):
         double = self.double()
         double.conflict = True
         status, _body, _reply = self.call(
-            double, "PUT", "/issue/PROJ-1", body={"fields": {"assignment": "x"}})
+            double, "PUT", "/issue/PROJ-1",
+            body={"fields": {"customfield_10001": "x"}})
         self.assertEqual(status, 409)
 
     def test_a_good_write_is_204_and_reads_back(self):
         double = self.double()
         status, _body, _reply = self.call(
-            double, "PUT", "/issue/PROJ-1", body={"fields": {"assignment": "v1"}})
+            double, "PUT", "/issue/PROJ-1",
+            body={"fields": {"customfield_10001": "v1"}})
         self.assertEqual(status, 204)
         _status, body, _reply = self.call(double, path="/issue/PROJ-1")
-        self.assertEqual(body["fields"]["assignment"], "v1")
+        self.assertEqual(body["fields"]["customfield_10001"], "v1")
+        # and the display name is not a key of `fields` (the id is)
+        status, body, _reply = self.call(
+            double, "PUT", "/issue/PROJ-1",
+            body={"fields": {"assignment": "v2"}})
+        self.assertEqual(status, 400)
+        self.assertIn("unknown", body["errors"]["assignment"])
 
 
 class Comments(Base):
@@ -337,10 +345,6 @@ class Refusals(Base):
     def test_a_hidden_issue_is_404(self):
         status, _body, _reply = self.call(self.double(), path="/issue/PROJ-11")
         self.assertEqual(status, 404)
-
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 class OverTheSeam(Base):
@@ -533,12 +537,15 @@ class EditMeta(Base):
         double = jira_double.JiraHttpDouble(self.world(),
                                             site="acme.atlassian.net")
         status, body, _reply = self.call(
-            double, "PUT", "/issue/PROJ-1", body={"fields": {"notes": "a string"}})
+            double, "PUT", "/issue/PROJ-1",
+            body={"fields": {"customfield_10010": "a string"}})
         self.assertEqual(status, 400)
-        self.assertIn("Atlassian Document Format", body["errors"]["notes"])
+        self.assertIn("Atlassian Document Format",
+                      body["errors"]["customfield_10010"])
         status, _body, reply = self.call(
             double, "PUT", "/issue/PROJ-1",
-            body={"fields": {"notes": jira_double.adf("in the textarea")}})
+            body={"fields": {"customfield_10010":
+                             jira_double.adf("in the textarea")}})
         self.assertEqual(status, 204)
         self.assertEqual(reply.body, b"")
 
@@ -547,12 +554,13 @@ class EditMeta(Base):
                                             site="acme.atlassian.net")
         status, body, _reply = self.call(
             double, "PUT", "/issue/PROJ-1",
-            body={"fields": {"assignment": jira_double.adf("in a textfield")}})
+            body={"fields": {"customfield_10001":
+                             jira_double.adf("in a textfield")}})
         self.assertEqual(status, 400)
-        self.assertIn("does not handle ADF", body["errors"]["assignment"])
+        self.assertIn("does not handle ADF", body["errors"]["customfield_10001"])
         status, _body, reply = self.call(
             double, "PUT", "/issue/PROJ-1",
-            body={"fields": {"assignment": "a plain string"}})
+            body={"fields": {"customfield_10001": "a plain string"}})
         self.assertEqual(status, 204)
         self.assertEqual(reply.body, b"")
 
@@ -898,13 +906,13 @@ class _LedgerBase(Base):
 
 
 class PageAboutTheSubject(_LedgerBase):
-    """A page about PROJ-7 written on the page ticket (r25 1, through the writer).
+    """A page about PROJ-7 written on the page ticket (r25 1, r26's reading).
 
-    The intent's `target` is the page ticket; `ticket_key` is the subject and
-    carries nothing. A kill after the POST leaves the object on the platform and
-    the ledger without its result; once the platform has caught up
-    (`SETTLE_SECONDS` passed) the restart's settle must read the **target** and
-    confirm, so the page is one comment and never written again.
+    `intent.target` is the page ticket and `ticket_key` is the subject: the
+    target's own listing (the adapter's first line, read off the platform's body)
+    confirms the write at the first send. The crash the r25 test was for is the
+    real one below: a process killed after the POST and before the reply is
+    recorded, restarted, reconciled once, one comment.
     """
 
     PAGE = "PROJ-1"
@@ -912,27 +920,127 @@ class PageAboutTheSubject(_LedgerBase):
     KEY = "bvh:page:s3j-page-1"
     BODY = "a page about PROJ-7, written on the page ticket"
 
-    def test_one_comment_and_the_intent_confirms_from_the_target(self):
+    def test_the_reply_confirms_the_page_at_the_first_send(self):
         _roots, _conn, double, _gate, gated, writer, _register = self.project()
-        first = writer.send(gated, self.call, kind="comment", target=self.PAGE,
-                            body=self.BODY, key=self.KEY,
-                            ticket_key=self.SUBJECT, ttl_seconds=60)
-        self.assertTrue(first.sent)
-        # the kill left no result row; the platform catches up after the window
-        double.advance()
-        outcomes = writer.reconcile(gated)
+        out = writer.send(gated, self.call, kind="comment", target=self.PAGE,
+                          body=self.BODY, key=self.KEY,
+                          ticket_key=self.SUBJECT, ttl_seconds=60)
+        self.assertTrue(out.sent)
+        passed = [one for one in writer.intents() if one.key == self.KEY]
+        self.assertEqual([one.state for one in passed], ["CONFIRMED"], passed)
+        self.assertEqual(len(double._comment_rows.get(self.PAGE) or []), 1)
+        self.assertEqual(double._comment_rows.get(self.SUBJECT) or [], [])
+
+    def test_a_process_killed_after_the_post_leaves_one_page(self):
+        """The process dies after the POST, before the reply is recorded."""
+        import gov_kit
+        import lease_store
+        import outbound_gate
+        import remote_writes
+        import subprocess
+        import time as _time
+        roots = gov_kit.Roots()
+        self.addCleanup(roots.close)
+        conn = roots.migrated_store()
+        platform = roots.tmp / "platform.json"
+        world = roots.tmp / "world.json"
+        world.write_text(json.dumps(self.world()), encoding="utf-8")
+        done = subprocess.run(
+            [sys.executable, str(Path(__file__).resolve()), "--crash-page",
+             str(roots.db), str(platform), str(world)],
+            capture_output=True, text=True, encoding="utf-8", timeout=180,
+            cwd=str(roots.tmp), env=dict(os.environ, PYTHONIOENCODING="utf-8"))
+        self.assertEqual(done.returncode, 9, done.stderr[-1200:])
+        double = jira_double.FileDouble(
+            platform, json.loads(world.read_text(encoding="utf-8")),
+            site="acme.atlassian.net")
+        first = double.snapshot()
+        self.assertEqual(len(first["_comment_rows"].get(self.PAGE) or []), 1,
+                         "the POST did not land")
+        self.assertEqual(first["_comment_rows"].get(self.SUBJECT) or [], [])
+        # the restart: the same store, the settle window passed (a moved clock)
+        import selftest_gate
+        os.environ[selftest_gate.ENV] = jira_adapter.selftest_token()
+        self.addCleanup(os.environ.pop, selftest_gate.ENV, None)
+        policy = {"scan": "secret-engine/v1", "fail_closed": False}
+        gate = outbound_gate.OutboundGate(conn=conn, lane="s3j/probe",
+                                          policy=policy)
+        adapter = jira_adapter.JiraTrackerAdapter(
+            transport=double, site="https://acme.atlassian.net",
+            account="harness-bot@example.invalid", credential=lambda: "token",
+            project="PROJ", owner="agent", owner_account="agent",
+            done_statuses=["Done"])
+        later = _time.time() + 3600
+        writer = remote_writes.RemoteWriter(
+            roots.db, lane="s3j/probe", policy=policy, repo="example/name",
+            settle_seconds=30, sleep=lambda seconds: None,
+            lease_store=lease_store.LeaseStore(
+                roots.db, clock=lambda: remote_writes._iso(later)),
+            clock=lambda: later)
+        self.addCleanup(writer.close)
+        outcomes = writer.reconcile(gate.gated_tracker(adapter))
         self.assertEqual(len(outcomes), 1, outcomes)
         passed = [one for one in writer.intents() if one.key == self.KEY]
-        self.assertEqual(len(passed), 1)
-        self.assertEqual(passed[0].state, "CONFIRMED", passed[0])
-        self.assertEqual(len(double._comment_rows.get(self.PAGE) or []), 1,
+        self.assertEqual([one.state for one in passed], ["CONFIRMED"],
+                         "%r / %r" % (passed, [one.why for one in outcomes]))
+        after = double.snapshot()
+        self.assertEqual(len(after["_comment_rows"].get(self.PAGE) or []), 1,
                          "the page was written twice")
-        self.assertEqual(double._comment_rows.get(self.SUBJECT) or [], [])
 
     @staticmethod
     def call(watched, intent_key):
         return watched.comment(PageAboutTheSubject.PAGE,
                                PageAboutTheSubject.BODY, intent_key)
+
+
+def _crash_page(argv):
+    """Run one page write and die after the POST, before the reply is recorded.
+
+    The child's platform is the file the parent reads afterwards: the comment is
+    on it, the store's row has the attempt and no result, exactly the state a
+    kill inside the call leaves.
+    """
+    db, platform, world = argv
+    import lease_store
+    import outbound_gate
+    import remote_writes
+    import selftest_gate
+    import state_schema
+    os.environ[selftest_gate.ENV] = jira_adapter.selftest_token()
+    double = jira_double.FileDouble(
+        platform, json.loads(Path(world).read_text(encoding="utf-8")),
+        site="acme.atlassian.net")
+    policy = {"scan": "secret-engine/v1", "fail_closed": False}
+    conn = state_schema.open_control(Path(db), create=False)
+    gate = outbound_gate.OutboundGate(conn=conn, lane="s3j/probe",
+                                      policy=policy)
+    adapter = jira_adapter.JiraTrackerAdapter(
+        transport=double, site="https://acme.atlassian.net",
+        account="harness-bot@example.invalid", credential=lambda: "token",
+        project="PROJ", owner="agent", owner_account="agent",
+        done_statuses=["Done"])
+    writer = remote_writes.RemoteWriter(
+        Path(db), lane="s3j/probe", policy=policy, repo="example/name",
+        settle_seconds=30, sleep=lambda seconds: None,
+        lease_store=lease_store.LeaseStore(Path(db)))
+
+    def call(watched, intent_key):
+        try:
+            watched.comment(PageAboutTheSubject.PAGE, PageAboutTheSubject.BODY,
+                            intent_key)
+        except BaseException:
+            import traceback
+            traceback.print_exc()
+            os._exit(11)
+        os._exit(9)          # the process dies: the reply is never recorded
+
+    out = writer.send(gate.gated_tracker(adapter), call, kind="comment",
+                      target=PageAboutTheSubject.PAGE,
+                      body=PageAboutTheSubject.BODY,
+                      key=PageAboutTheSubject.KEY,
+                      ticket_key=PageAboutTheSubject.SUBJECT, ttl_seconds=60)
+    sys.stderr.write("the send returned: %r\n" % (out,))
+    os._exit(10)             # unreachable: the send dies inside the call
 
 
 class ClosingToDone(_LedgerBase):
@@ -959,6 +1067,21 @@ class ClosingToDone(_LedgerBase):
         return transition_wrapper.TransitionWrapper(
             writer, gated, owner_account="agent", register=register)
 
+    def restarted(self, roots, double, gated):
+        """A writer whose clock is past the settle window (the retry's own)."""
+        import lease_store
+        import remote_writes
+        import time as _time
+        later = _time.time() + 3600
+        return remote_writes.RemoteWriter(
+            roots.db, lane="s3j/probe",
+            policy={"scan": "secret-engine/v1", "fail_closed": False},
+            repo="example/name", settle_seconds=30,
+            sleep=lambda seconds: None,
+            lease_store=lease_store.LeaseStore(
+                roots.db, clock=lambda: remote_writes._iso(later)),
+            clock=lambda: later)
+
     def test_the_close_lands_in_the_platforms_own_word(self):
         _roots, _conn, double, _gate, gated, writer, register = self.project(
             owner_comment={"body": "DONE %s %s" % (self.TICKET, self.RECORD),
@@ -978,7 +1101,7 @@ class ClosingToDone(_LedgerBase):
         self.assertEqual([one.state for one in intents], ["CONFIRMED"])
 
     def test_a_kill_before_the_transition_writes_it_once(self):
-        _roots, _conn, double, _gate, gated, writer, register = self.project(
+        roots, _conn, double, _gate, gated, writer, register = self.project(
             owner_comment={"body": "DONE %s %s" % (self.TICKET, self.RECORD),
                            "by": "agent"})
         double.transition_failures = 1
@@ -989,14 +1112,17 @@ class ClosingToDone(_LedgerBase):
                          "%s %s %s" % (first.state, first.code, first.why))
         self.assertFalse(first.confirmed)
         double.advance()
-        writer.reconcile(gated)
-        again = self.close(wrapper, "bvh:close-2")
+        restart = self.restarted(roots, double, gated)
+        self.addCleanup(restart.close)
+        restart.reconcile(gated)
+        again = self.close(self.wrapper(double, gated, restart, register),
+                           "bvh:close-2")
         self.assertTrue(again.confirmed,
                         "%s %s %s" % (again.state, again.code, again.why))
         self.assertEqual(len(double._history_rows.get(self.TICKET) or []), 1)
 
     def test_a_kill_after_the_transition_does_not_move_it_twice(self):
-        _roots, _conn, double, _gate, gated, writer, register = self.project(
+        roots, _conn, double, _gate, gated, writer, register = self.project(
             owner_comment={"body": "DONE %s %s" % (self.TICKET, self.RECORD),
                            "by": "agent"})
         double.transition_drop = 1
@@ -1009,11 +1135,220 @@ class ClosingToDone(_LedgerBase):
                          "%s %s %s" % (first.state, first.code, first.why))
         self.assertFalse(first.confirmed)
         double.advance()
-        writer.reconcile(gated)
-        again = self.close(wrapper, "bvh:close-3")
+        restart = self.restarted(roots, double, gated)
+        self.addCleanup(restart.close)
+        restart.reconcile(gated)
+        again = self.close(self.wrapper(double, gated, restart, register),
+                           "bvh:close-3")
         self.assertTrue(again.confirmed,
                         "%s %s %s" % (again.state, again.code, again.why))
         self.assertEqual(len(double._history_rows.get(self.TICKET) or []), 1)
+
+
+
+class ErrorText(Base):
+    """A secret anywhere in the platform's error text is never quoted (r27 5).
+
+    `errorMessages` is a list; the platform's second line may carry a secret. A
+    refusal that reproduces any of the platform's text would put it in a log,
+    a receipt and a page: the refusal's detail is the code and the call only.
+    """
+
+    def test_a_secret_on_the_second_line_is_not_quoted(self):
+        import gov_kit  # noqa: F401  (the store's tables are the kit's)
+        import selftest_gate
+        os.environ[selftest_gate.ENV] = jira_adapter.selftest_token()
+        self.addCleanup(os.environ.pop, selftest_gate.ENV, None)
+        world = jira_double.condition_world()
+        world["secret_in_error"] = True
+        double = jira_double.JiraHttpDouble(world, site="acme.atlassian.net")
+        adapter = jira_adapter.JiraTrackerAdapter(
+            transport=double, site="https://acme.atlassian.net",
+            account="harness-bot@example.invalid", credential=lambda: "token",
+            project="PROJ", owner="agent", owner_account="agent")
+        with self.assertRaises(Exception) as caught:
+            adapter.read_ticket("PROJ-1")
+        text = str(caught.exception)
+        self.assertNotIn("EXAMPLE-NOT-A-REAL-SECRET", text)
+        self.assertNotIn("token=", text)
+        # the refusal names its own code and nothing of the platform's text
+        self.assertIn("adapter_", text)
+
+
+class AutomationScopes(Base):
+    """Who a rule runs for (r27 6): a site-wide rule is not another project's.
+
+    A `RuleSummary.ruleScopeARIs` that is no project ARI is a site-wide scope:
+    the rule can act on this project, so an enabled one is not left out. Only a
+    rule whose every scope is another project's is another project's. The paging
+    link is read with `urlsplit` whatever its shape; a link with no query part
+    leaves the listing unread, which is `unknown`, never `present`.
+    """
+
+    CLOUD = "cloud-1"
+
+    def adapter(self, **over):
+        import selftest_gate
+        os.environ[selftest_gate.ENV] = jira_adapter.selftest_token()
+        self.addCleanup(os.environ.pop, selftest_gate.ENV, None)
+        world = jira_double.condition_world()
+        world.update(over)
+        double = jira_double.JiraHttpDouble(world, site="acme.atlassian.net")
+        return jira_adapter.JiraTrackerAdapter(
+            transport=double, site="https://acme.atlassian.net",
+            account="harness-bot@example.invalid", credential=lambda: "token",
+            project="PROJ", owner="agent", owner_account="agent",
+            cloud_id=self.CLOUD, done_statuses=["Done"])
+
+    @staticmethod
+    def rule(state="ENABLED", scopes=()):
+        return {"uuid": "rule-1", "name": "a rule", "state": state,
+                "ruleScopeARIs": list(scopes), "labels": [],
+                "created": 1743568964.174, "updated": 1743568964.174,
+                "authorAccountId": "harness-bot"}
+
+    def setting(self, adapter):
+        return {one.name: (one.state, one.value)
+                for one in adapter.read_settings()}
+
+    def test_a_site_wide_enabled_rule_is_not_another_projects(self):
+        adapter = self.adapter(automation_rules=[self.rule(
+            scopes=["ari:cloud:jira:%s:jql" % self.CLOUD])])
+        stated = self.setting(adapter)
+        self.assertEqual(stated.get("transition_automations_off"),
+                         ("absent", "1 enabled"), stated)
+
+    def test_another_projects_rule_is_left_out(self):
+        adapter = self.adapter(automation_rules=[self.rule(
+            scopes=["ari:cloud:jira:%s:project/10002" % self.CLOUD])])
+        stated = self.setting(adapter)
+        self.assertEqual(stated.get("transition_automations_off"),
+                         ("unknown", ""), stated)
+
+    def test_a_next_link_without_a_query_part_is_unknown(self):
+        adapter = self.adapter(
+            automation_rules=[self.rule(state="DISABLED")],
+            automation_link_style="bare")
+        stated = self.setting(adapter)
+        self.assertEqual(stated.get("transition_automations_off"),
+                         ("unknown", ""), stated)
+
+    def test_a_relative_next_link_with_a_query_is_followed(self):
+        adapter = self.adapter(
+            automation_rules=[self.rule(state="DISABLED")],
+            automation_link_style="relative")
+        stated = self.setting(adapter)
+        self.assertEqual(stated.get("transition_automations_off"),
+                         ("present", ""), stated)
+
+
+
+class LateLanding(_LedgerBase):
+    """A POST that lands after the client's timeout, with a sweep in between (r27 1).
+
+    The settle window covers a request still under way, not only the lagging
+    search: the client gave up at its timeout, the platform writes the comment a
+    moment later. A sweep inside the window sees an honest "not there" and must
+    send nothing -- an absence is final only after `settle_seconds`.
+    """
+
+    PAGE = "PROJ-1"
+    SUBJECT = "PROJ-7"
+    KEY = "bvh:page:s3j-late-1"
+    BODY = "a page about PROJ-7 that lands late"
+
+    def test_a_sweep_in_the_window_sends_nothing_and_the_late_post_is_one(self):
+        import time as _time
+        _roots, _conn, double, _gate, gated, writer, _register = self.project()
+
+        def timeout(watched, intent_key):
+            raise TimeoutError("the client gave up before the answer")
+
+        writer.send(gated, timeout, kind="comment", target=self.PAGE,
+                    body=self.BODY, key=self.KEY, ticket_key=self.SUBJECT,
+                    ttl_seconds=60)
+        writer.reconcile(gated)          # the sweep, inside the window
+        self.assertEqual(len(double._comment_rows.get(self.PAGE) or []), 0,
+                         "a sweep inside the settle window wrote the page")
+        # the platform writes it, after the client's timeout
+        gated.comment(self.PAGE, self.BODY, self.KEY)
+        self.assertEqual(len(double._comment_rows.get(self.PAGE) or []), 1)
+        # the window has passed: the sweep confirms, and writes no second one
+        import lease_store
+        import outbound_gate
+        import remote_writes
+        conn = _roots.migrated_store()
+        policy = {"scan": "secret-engine/v1", "fail_closed": False}
+        later = _time.time() + 3600
+        second = remote_writes.RemoteWriter(
+            _roots.db, lane="s3j/probe", policy=policy, repo="example/name",
+            settle_seconds=30, sleep=lambda seconds: None,
+            lease_store=lease_store.LeaseStore(
+                _roots.db, clock=lambda: remote_writes._iso(later)),
+            clock=lambda: later)
+        self.addCleanup(second.close)
+        second.reconcile(outbound_gate.OutboundGate(
+            conn=conn, lane="s3j/probe", policy=policy).gated_tracker(
+                jira_adapter.JiraTrackerAdapter(
+                    transport=double, site="https://acme.atlassian.net",
+                    account="harness-bot@example.invalid",
+                    credential=lambda: "token", project="PROJ", owner="agent",
+                    owner_account="agent", done_statuses=["Done"])))
+        passed = [one for one in second.intents() if one.key == self.KEY]
+        self.assertEqual([one.state for one in passed], ["CONFIRMED"],
+                         [one.why for one in second.reconcile(outbound_gate
+                          .OutboundGate(conn=conn, lane="s3j/probe",
+                                        policy=policy).gated_tracker(
+                              jira_adapter.JiraTrackerAdapter(
+                                  transport=double,
+                                  site="https://acme.atlassian.net",
+                                  account="harness-bot@example.invalid",
+                                  credential=lambda: "token", project="PROJ",
+                                  owner="agent", owner_account="agent",
+                                  done_statuses=["Done"])))])
+        self.assertEqual(len(double._comment_rows.get(self.PAGE) or []), 1,
+                         "the page was written twice")
+
+
+class OldMove(Base):
+    """An old move of ours is not this move (r27 3).
+
+    PROJ-7 is Done; our account moved it there once, it was reopened and moved to
+    Done again by somebody else. The history must show THIS move -- the newest
+    status change, by our account, from the word the intent stood on to the one
+    it meant -- not an older row that happens to end where we want to be.
+    """
+
+    TICKET = "PROJ-7"
+
+    def adapter(self):
+        import selftest_gate
+        os.environ[selftest_gate.ENV] = jira_adapter.selftest_token()
+        self.addCleanup(os.environ.pop, selftest_gate.ENV, None)
+        world = jira_double.condition_world()
+        world["tickets"][self.TICKET] = {
+            "status": "Done",
+            "history": [
+                {"field": "status", "from": "In Progress", "to": "Done",
+                 "by": "harness-bot"},
+                {"field": "status", "from": "Done", "to": "In Progress",
+                 "by": "agent"},
+                {"field": "status", "from": "In Progress", "to": "Done",
+                 "by": "agent"}]}
+        double = jira_double.JiraHttpDouble(world, site="acme.atlassian.net")
+        return double, jira_adapter.JiraTrackerAdapter(
+            transport=double, site="https://acme.atlassian.net",
+            account="harness-bot@example.invalid", credential=lambda: "token",
+            project="PROJ", owner="agent", owner_account="agent",
+            done_statuses=["Done"])
+
+    def test_an_old_move_of_ours_does_not_prove_this_one(self):
+        _double, adapter = self.adapter()
+        out = adapter.transition(self.TICKET, "DONE", "jira:comment:1000",
+                                 "bvh:old-move-1")
+        self.assertNotEqual(
+            getattr(out, "state", None), "read_back",
+            "an older move of ours was read as this one: %r" % (out,))
 
 
 class AutomationSummary(Base):
@@ -1118,4 +1453,7 @@ class AutomationSummary(Base):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    if len(sys.argv) > 1 and sys.argv[1] == "--crash-page":
+        _crash_page(sys.argv[2:])
+    else:
+        unittest.main()
