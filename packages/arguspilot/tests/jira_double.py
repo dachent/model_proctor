@@ -852,7 +852,7 @@ class JiraHttpDouble:
         size = int(query.get("maxResults") or self.page)
         rows = []
         for one in self._history_rows.get(key, []):
-            rows.append({"created": "2026-12-20T10:00:00",
+            rows.append({"created": one.get("at") or "2026-12-20T10:00:00",
                          "author": {"accountId": one.get("by") or self.account},
                          "items": [{"field": one.get("field"),
                                     "fromString": one.get("from"),

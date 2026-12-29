@@ -1176,22 +1176,27 @@ class ErrorText(Base):
 
 
 class AutomationScopes(Base):
-    """Who a rule runs for (r27 6): a site-wide rule is not another project's.
+    """Who a rule runs for (r28's ruling): a listing that was read is read whole.
 
     A `RuleSummary.ruleScopeARIs` that is no project ARI is a site-wide scope:
     the rule can act on this project, so an enabled one is not left out. Only a
-    rule whose every scope is another project's is another project's. The paging
-    link is read with `urlsplit` whatever its shape; a link with no query part
-    leaves the listing unread, which is `unknown`, never `present`.
+    rule whose every scope is another project's is another project's -- and when
+    that is the only rule, the listing WAS read completely, so "no enabled rule"
+    is the answer (`present`), not doubt. The paging link is read with
+    `urlsplit` whatever its shape: a link with no query part leaves the listing
+    unread (`unknown`), and a relative link is followed to its page.
     """
 
     CLOUD = "cloud-1"
+    #: over the endpoint's own default page size (100), so a link exists
+    MANY = 101
 
-    def adapter(self, **over):
+    def adapter(self, rules, **over):
         import selftest_gate
         os.environ[selftest_gate.ENV] = jira_adapter.selftest_token()
         self.addCleanup(os.environ.pop, selftest_gate.ENV, None)
         world = jira_double.condition_world()
+        world["automation_rules"] = rules
         world.update(over)
         double = jira_double.JiraHttpDouble(world, site="acme.atlassian.net")
         return jira_adapter.JiraTrackerAdapter(
@@ -1201,45 +1206,51 @@ class AutomationScopes(Base):
             cloud_id=self.CLOUD, done_statuses=["Done"])
 
     @staticmethod
-    def rule(state="ENABLED", scopes=()):
-        return {"uuid": "rule-1", "name": "a rule", "state": state,
-                "ruleScopeARIs": list(scopes), "labels": [],
+    def rule(index=1, state="ENABLED", scopes=()):
+        return {"uuid": "rule-%d" % index, "name": "Rule %d" % index,
+                "state": state, "ruleScopeARIs": list(scopes), "labels": [],
                 "created": 1743568964.174, "updated": 1743568964.174,
                 "authorAccountId": "harness-bot"}
+
+    def many(self, last_state="DISABLED", last_scopes=()):
+        """One full page of rules and a second one holding exactly the last."""
+        rows = [self.rule(index, state="DISABLED") for index in range(1, self.MANY)]
+        rows.append(self.rule(self.MANY, state=last_state,
+                              scopes=last_scopes))
+        return rows
 
     def setting(self, adapter):
         return {one.name: (one.state, one.value)
                 for one in adapter.read_settings()}
 
     def test_a_site_wide_enabled_rule_is_not_another_projects(self):
-        adapter = self.adapter(automation_rules=[self.rule(
+        adapter = self.adapter([self.rule(
             scopes=["ari:cloud:jira:%s:jql" % self.CLOUD])])
         stated = self.setting(adapter)
         self.assertEqual(stated.get("transition_automations_off"),
                          ("absent", "1 enabled"), stated)
 
-    def test_another_projects_rule_is_left_out(self):
-        adapter = self.adapter(automation_rules=[self.rule(
+    def test_another_projects_rule_only_is_a_listing_that_was_read(self):
+        adapter = self.adapter([self.rule(
             scopes=["ari:cloud:jira:%s:project/10002" % self.CLOUD])])
         stated = self.setting(adapter)
         self.assertEqual(stated.get("transition_automations_off"),
-                         ("unknown", ""), stated)
+                         ("present", "no enabled rule"), stated)
 
     def test_a_next_link_without_a_query_part_is_unknown(self):
-        adapter = self.adapter(
-            automation_rules=[self.rule(state="DISABLED")],
-            automation_link_style="bare")
+        adapter = self.adapter(self.many(last_state="ENABLED"),
+                               automation_link_style="bare")
         stated = self.setting(adapter)
         self.assertEqual(stated.get("transition_automations_off"),
                          ("unknown", ""), stated)
 
-    def test_a_relative_next_link_with_a_query_is_followed(self):
-        adapter = self.adapter(
-            automation_rules=[self.rule(state="DISABLED")],
-            automation_link_style="relative")
+    def test_a_relative_next_link_is_followed_to_its_page(self):
+        adapter = self.adapter(self.many(last_state="ENABLED"),
+                               automation_link_style="relative")
         stated = self.setting(adapter)
+        # the enabled rule is on page two: following the link finds it
         self.assertEqual(stated.get("transition_automations_off"),
-                         ("present", ""), stated)
+                         ("absent", "1 enabled"), stated)
 
 
 
@@ -1295,60 +1306,160 @@ class LateLanding(_LedgerBase):
                     credential=lambda: "token", project="PROJ", owner="agent",
                     owner_account="agent", done_statuses=["Done"])))
         passed = [one for one in second.intents() if one.key == self.KEY]
-        self.assertEqual([one.state for one in passed], ["CONFIRMED"],
-                         [one.why for one in second.reconcile(outbound_gate
-                          .OutboundGate(conn=conn, lane="s3j/probe",
-                                        policy=policy).gated_tracker(
-                              jira_adapter.JiraTrackerAdapter(
-                                  transport=double,
-                                  site="https://acme.atlassian.net",
-                                  account="harness-bot@example.invalid",
-                                  credential=lambda: "token", project="PROJ",
-                                  owner="agent", owner_account="agent",
-                                  done_statuses=["Done"])))])
+        self.assertEqual([one.state for one in passed], ["CONFIRMED"], passed)
         self.assertEqual(len(double._comment_rows.get(self.PAGE) or []), 1,
                          "the page was written twice")
 
 
-class OldMove(Base):
-    """An old move of ours is not this move (r27 3).
+class OldMove(_LedgerBase):
+    """Somebody else's Done is not ours (r28's ruling): the whole path.
 
-    PROJ-7 is Done; our account moved it there once, it was reopened and moved to
-    Done again by somebody else. The history must show THIS move -- the newest
-    status change, by our account, from the word the intent stood on to the one
-    it meant -- not an older row that happens to end where we want to be.
+    The adapter alone answers "already in the state asked" and claims nothing;
+    the claim is the **writer's**, which knows when its attempt stood. PROJ-7
+    stood on In Progress when the write was attempted; by settle time it reads
+    Done, and the history shows the change was another account's. Nothing may be
+    confirmed as ours, and nothing sent a second time.
     """
 
     TICKET = "PROJ-7"
+    RECORD = "abcdef012345"
 
-    def adapter(self):
-        import selftest_gate
-        os.environ[selftest_gate.ENV] = jira_adapter.selftest_token()
-        self.addCleanup(os.environ.pop, selftest_gate.ENV, None)
-        world = jira_double.condition_world()
-        world["tickets"][self.TICKET] = {
-            "status": "Done",
-            "history": [
-                {"field": "status", "from": "In Progress", "to": "Done",
-                 "by": "harness-bot"},
-                {"field": "status", "from": "Done", "to": "In Progress",
-                 "by": "agent"},
-                {"field": "status", "from": "In Progress", "to": "Done",
-                 "by": "agent"}]}
-        double = jira_double.JiraHttpDouble(world, site="acme.atlassian.net")
-        return double, jira_adapter.JiraTrackerAdapter(
-            transport=double, site="https://acme.atlassian.net",
-            account="harness-bot@example.invalid", credential=lambda: "token",
-            project="PROJ", owner="agent", owner_account="agent",
-            done_statuses=["Done"])
+    def owner_comment(self):
+        return {"body": "DONE %s %s" % (self.TICKET, self.RECORD),
+                "by": "agent"}
 
-    def test_an_old_move_of_ours_does_not_prove_this_one(self):
-        _double, adapter = self.adapter()
-        out = adapter.transition(self.TICKET, "DONE", "jira:comment:1000",
-                                 "bvh:old-move-1")
-        self.assertNotEqual(
-            getattr(out, "state", None), "read_back",
-            "an older move of ours was read as this one: %r" % (out,))
+    def close(self, wrapper, intent_key, state="DONE"):
+        return wrapper.transition(self.TICKET, state,
+                                  source_id="jira:comment:1000",
+                                  intent_key=intent_key, ticket_key=self.TICKET,
+                                  record_hash=self.RECORD)
+
+    def test_somebody_elses_done_is_not_confirmed_as_ours(self):
+        import transition_wrapper
+        roots, _conn, double, _gate, gated, writer, register = self.project(
+            owner_comment=self.owner_comment())
+        double.transition_failures = 1          # the attempt wrote nothing
+        wrapper = transition_wrapper.TransitionWrapper(
+            writer, gated, owner_account="agent", register=register)
+        first = self.close(wrapper, "bvh:old-move-1")
+        self.assertFalse(first.confirmed, first)
+        # somebody else moves it to Done after our attempt
+        double.issues[self.TICKET]["fields"]["status"] = {"name": "Done"}
+        double._history_rows.setdefault(self.TICKET, []).append(
+            {"field": "status", "from": "In Progress", "to": "Done",
+             "by": "agent", "at": "2026-12-29T00:00:01"})
+        double.advance()
+        import lease_store
+        import remote_writes
+        import time as _time
+        later = _time.time() + 3600
+        restart = remote_writes.RemoteWriter(
+            roots.db, lane="s3j/probe",
+            policy={"scan": "secret-engine/v1", "fail_closed": False},
+            repo="example/name", settle_seconds=30,
+            sleep=lambda seconds: None,
+            lease_store=lease_store.LeaseStore(
+                roots.db, clock=lambda: remote_writes._iso(later)),
+            clock=lambda: later)
+        self.addCleanup(restart.close)
+        restart.reconcile(gated)
+        again = self.close(transition_wrapper.TransitionWrapper(
+            restart, gated, owner_account="agent", register=register),
+            "bvh:old-move-1")
+        self.assertFalse(again.confirmed,
+                         "somebody else's move was confirmed as ours: %r"
+                         % (again,))
+        moves = [one for one in double._history_rows.get(self.TICKET) or []
+                 if one.get("by") == "harness-bot"]
+        self.assertEqual(len(moves), 0, moves)
+
+
+class ClosedReopened(_LedgerBase):
+    """Closed by us, reopened, closed again: the second close moves it (r28 a)."""
+
+    TICKET = "PROJ-7"
+    RECORD = "abcdef012345"
+
+    def test_a_ticket_we_closed_once_and_somebody_reopened_moves_again(self):
+        import transition_wrapper
+        _roots, _conn, double, _gate, gated, writer, register = self.project(
+            owner_comment={"body": "DONE %s %s" % (self.TICKET, self.RECORD),
+                           "by": "agent"})
+        double._history_rows[self.TICKET] = [
+            {"field": "status", "from": "In Progress", "to": "Done",
+             "by": "harness-bot"},
+            {"field": "status", "from": "Done", "to": "In Progress",
+             "by": "agent"}]
+        wrapper = transition_wrapper.TransitionWrapper(
+            writer, gated, owner_account="agent", register=register)
+        out = wrapper.transition(self.TICKET, "DONE",
+                                 source_id="jira:comment:1000",
+                                 intent_key="bvh:reclose-1",
+                                 ticket_key=self.TICKET, record_hash=self.RECORD)
+        self.assertTrue(out.confirmed, "%s %s %s" % (out.state, out.code,
+                                                     out.why))
+        moves = [one for one in double._history_rows.get(self.TICKET) or []
+                 if one.get("by") == "harness-bot"]
+        self.assertEqual(len(moves), 2, moves)
+        self.assertEqual(double.issues[self.TICKET]["fields"]["status"]["name"],
+                         "Done")
+
+
+class LandedNoteLost(_LedgerBase):
+    """Our move landed, its note was lost, a person reopened: nothing sent (r28 b).
+
+    The store holds the attempt and no result. The ticket stands on the state the
+    intent expected (In Progress) because a person reopened it after our move;
+    the history shows our move to Done **since the attempt**, so the write landed
+    and was moved on -- a restart must send nothing and say so.
+    """
+
+    TICKET = "PROJ-7"
+    KEY = "bvh:close-lost-note-1"
+    BODY = "DONE"
+
+    def test_a_lost_note_and_a_reopen_send_nothing(self):
+        import time as _time
+        roots, _conn, double, _gate, gated, writer, _register = self.project()
+
+        def timeout(watched, intent_key):
+            raise TimeoutError("the client gave up before the answer")
+
+        writer.send(gated, timeout, kind="status_write", target=self.TICKET,
+                    body=self.BODY, key=self.KEY, ticket_key=self.TICKET,
+                    ttl_seconds=60, expected_version="")
+        # our move landed (the platform shows it after the attempt), the note was
+        # never written, and a person opened the ticket again
+        after = _time.strftime("%Y-%m-%dT%H:%M:%S", _time.gmtime(_time.time() + 1))
+        double.issues[self.TICKET]["fields"]["status"] = {"name": "In Progress"}
+        double._history_rows[self.TICKET] = [
+            {"field": "status", "from": "In Progress", "to": "Done",
+             "by": "harness-bot", "at": after},
+            {"field": "status", "from": "Done", "to": "In Progress",
+             "by": "agent", "at": after}]
+        double.advance()
+        import lease_store
+        import remote_writes
+        later = _time.time() + 3600
+        restart = remote_writes.RemoteWriter(
+            roots.db, lane="s3j/probe",
+            policy={"scan": "secret-engine/v1", "fail_closed": False},
+            repo="example/name", settle_seconds=30,
+            sleep=lambda seconds: None,
+            lease_store=lease_store.LeaseStore(
+                roots.db, clock=lambda: remote_writes._iso(later)),
+            clock=lambda: later)
+        self.addCleanup(restart.close)
+        before = len(double._history_rows.get(self.TICKET) or [])
+        outcomes = restart.reconcile(gated)
+        self.assertEqual(len(outcomes), 1, outcomes)
+        self.assertEqual(len(double._history_rows.get(self.TICKET) or []), before,
+                         "a transition was sent after the move had landed")
+        self.assertEqual(double.issues[self.TICKET]["fields"]["status"]["name"],
+                         "In Progress")
+        passed = [one for one in restart.intents() if one.key == self.KEY]
+        self.assertTrue(passed)
+        self.assertNotEqual(passed[0].state, "CONFIRMED", passed)
 
 
 class AutomationSummary(Base):
