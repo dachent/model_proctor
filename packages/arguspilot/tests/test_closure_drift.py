@@ -274,12 +274,20 @@ class Drift(Base):
             closure_drift.route(world.conn, world.tracker, world.words, "PROJ-7")
         self.assertEqual(caught.exception.code, closure_drift.ROUTE_REFUSED)
 
-    def test_a_route_on_a_missing_ledger_row_is_flagged(self):
-        """r35 (2): no ledger row is a state no action starts from."""
+    def test_a_route_on_a_missing_ledger_row_is_named_not_flagged(self):
+        """S3-O44: no ledger row is a state no action starts from — and the
+        module's own `no_ledger` row is the same fact, named.
+
+        The route is refused (`ticket_unknown`); the report records it as
+        `route_pending` and does not flag it, so the tick does not page a second
+        time for a ticket the same report already names.
+        """
         world = self.world(ledger={}, tracker={"PROJ-7": "In Progress"})
         report = world.check(routes=["PROJ-7"])
-        self.assertIn("route_refused", report.flags)
-        self.assertFalse(report.ok)
+        self.assertEqual(report.flags, (), report.as_dict())
+        self.assertIn(closure_drift.ROUTE_PENDING,
+                      [one["kind"] for one in report.rows], report.as_dict())
+        self.assertTrue(report.ok, report.as_dict())
 
     def test_a_route_from_a_state_with_no_action_is_flagged(self):
         """r35 (2): a state with no action is refused, and flagged.
@@ -450,6 +458,23 @@ class Closed(Base):
         with self.assertRaises(closure_drift.DriftRefused) as caught:
             closure_drift.route(world.conn, world.tracker, world.words, "PROJ-9")
         self.assertEqual(caught.exception.code, closure_drift.TICKET_UNKNOWN)
+
+    def test_a_route_on_a_ticket_with_no_ledger_row_is_named_not_paged(self):
+        """S3-O44: the `no_ledger` row is the same fact, and it is named.
+
+        The route is refused (`ticket_unknown`: nothing acts from nothing), and
+        the row is recorded as `route_pending`; it is not a flag, because the
+        module's own `no_ledger` row already says the tracker knows a ticket the
+        ledger does not, and a page for it repeated the same sentence each tick a
+        target could not start.
+        """
+        world = self.world(ledger={}, tracker={"PROJ-9": "In Progress"})
+        report = world.check(routes=["PROJ-9"])
+        self.assertEqual(report.flags, (), report.as_dict())
+        self.assertIn("no_ledger", [one["kind"] for one in report.rows])
+        self.assertIn(closure_drift.ROUTE_PENDING,
+                      [one["kind"] for one in report.rows])
+        self.assertTrue(report.ok, report.as_dict())
 
     def test_a_route_on_an_unclassified_word_refuses(self):
         world = self.world(ledger={"PROJ-7": "CODING"},

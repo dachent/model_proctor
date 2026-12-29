@@ -28,13 +28,16 @@ the same tick that read them (5 #30, CLO-4):
     route asked for them is never read as ok. A **plan-stage** state is the one
     exception, below: its missing action is the plan gate's own condition.
   * **`route_pending`** — a route asked for a ticket the ledger holds at a
-    **plan-stage** state (`PLAN_DRAFT`, `PLAN_PUBLISHED`) is named and **not**
-    flagged. Such a state has no action by design: the plan gate's own refusals
-    (`plan_publish_refused`, the council gate, the planner's pages) say what is
-    missing and what to do, and they say it per ticket. Flagging it here would
-    page the owner every time a lane's target cannot start while its plan is
-    still being drafted — a second page for a condition the plan gate already
-    owns, repeating the same sentence tick after tick (S3-O44).
+    **plan-stage** state (`PLAN_DRAFT`, `PLAN_PUBLISHED`), or holds no row for at
+    all, is named and **not** flagged. Such a state has no action by design: the
+    plan gate's own refusals (`plan_publish_refused`, the council gate, the
+    planner's pages) say what is missing and what to do, per ticket, and a ticket
+    the ledger never saw is the `no_ledger` row's own fact in the same report.
+    Flagging here paged the owner every time a lane's target could not start
+    while its plan was being drafted or while the ledger had no row — a second
+    page for a condition this module had already named, the same sentence every
+    tick (S3-O44). The route itself is still refused: `route()` raises
+    (`route_pending`, or `ticket_unknown` for a ticket with no row).
 
 **The done category is the project's, never this module's.** The words come from
 CFG-1's `tracker.statuses` through `core/project_config.py` (S-PLN-B): `load` is
@@ -514,9 +517,11 @@ def check(conn, adapter, words, tickets=None, routes=()):
                 rows.append({"ticket": ticket, "kind": "route_unjudged",
                              "tracker": word, "ledger": state, "word": word,
                              "detail": exc.detail})
-            elif exc.code == ROUTE_PENDING:
-                # S3-O44: a plan-stage state is the plan gate's turn. Named, not
-                # flagged: the gate's own refusals already page what is missing
+            elif exc.code in (ROUTE_PENDING, TICKET_UNKNOWN):
+                # S3-O44: a plan-stage state, and a ticket the ledger holds no
+                # row for, are the harness's own not-yet — the plan gate and the
+                # ledger's `no_ledger` row name them already. Named, not flagged:
+                # the tick pages only flags, so the route does not page twice.
                 rows.append({"ticket": ticket, "kind": ROUTE_PENDING,
                              "tracker": word, "ledger": state, "word": word,
                              "detail": exc.detail})
