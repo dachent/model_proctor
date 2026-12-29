@@ -275,6 +275,13 @@
             "description": "A full refs/heads name by git's own rules, with at most one trailing star (release/v1+hotfix is legal)."
           },
           "description": "CFG-2/MRG-4: the release refs the settings preflight reads, as full refs/heads names with at most one trailing star. Required and may be empty: a project that releases from no extra branch states that here."
+        },
+        "not_wanted": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "CFG-2/S3-O67: the settings the owner states as not wanted, by the preflight's own names. A mandatory setting named here is refused at the reading, by name; the check is never switched off."
         }
       }
     },

@@ -154,6 +154,68 @@ class Reading(GovCase):
                       report.dispatch["settings"]["detail"], report.dispatch)
 
 
+class NotWanted(GovCase):
+    """CFG-2 / S3-O67: the project's own "not wanted" list reaches the tick.
+
+    `settings.not_wanted` is the project config key (validated in
+    `core/project_config`); the shipped tick hands it to the reading, and a
+    mandatory setting named there refuses the start **by name**. The setting
+    stays mandatory: the list refuses it, it never takes the check out of the
+    reading.
+    """
+
+    def project(self, settings):
+        import copy
+        body = copy.deepcopy(gov_kit.PROJECT)
+        body["settings"] = settings
+        return body
+
+    def test_a_setting_the_project_states_as_not_wanted_refuses_the_dispatch(self):
+        report = self.tick(self.governor(project=self.project(
+            {"release_refs": [], "not_wanted": ["done_statuses"]})))
+        dispatch = report.dispatch
+        self.assertEqual(dispatch["started"], [], dispatch)
+        self.assertEqual(dispatch["settings"]["state"], "refused",
+                         dispatch["settings"])
+        self.assertEqual(dispatch["settings"]["setting"], "done_statuses",
+                         dispatch["settings"])
+        self.assertEqual(dispatch["settings"]["reason"], "not_wanted",
+                         dispatch["settings"])
+        refused = [one for one in dispatch["refused"]
+                   if one.get("target") == "t-1"]
+        self.assertEqual(len(refused), 1, dispatch["refused"])
+        self.assertIn("done_statuses", refused[0]["detail"], refused)
+
+    def test_the_same_project_without_the_list_dispatches(self):
+        # the twin: the list is the cause, and nothing else moved
+        report = self.tick(self.governor(project=self.project(
+            {"release_refs": []})))
+        self.assertEqual([one["target"] for one in report.dispatch["started"]],
+                         ["t-1"], report.dispatch)
+
+    def test_a_not_wanted_name_the_preflight_does_not_read_is_refused_by_name(self):
+        # the config is refused where the governor reads it, before any tick:
+        # the key exists, and the name is what is wrong -- named in the refusal
+        import tick
+        with self.assertRaises(tick.GovRefused) as caught:
+            self.governor(project=self.project(
+                {"release_refs": [], "not_wanted": ["no_such_setting"]}))
+        self.assertEqual(getattr(caught.exception, "code", None),
+                         "schema_refused", caught.exception)
+        text = str(caught.exception)
+        self.assertIn("no_such_setting", text)
+        self.assertIn("not a setting the preflight reads", text)
+
+    def test_a_not_wanted_that_is_not_a_list_is_refused(self):
+        import tick
+        with self.assertRaises(tick.GovRefused) as caught:
+            self.governor(project=self.project(
+                {"release_refs": [], "not_wanted": "done_statuses"}))
+        self.assertEqual(getattr(caught.exception, "code", None),
+                         "schema_refused", caught.exception)
+        self.assertIn("a list of setting names", str(caught.exception))
+
+
 class Retried(GovCase):
     """MRG-4 R24 (S3-N7 r14): three tries inside the tick, then once a minute.
 
