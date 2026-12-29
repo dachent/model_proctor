@@ -1304,6 +1304,29 @@ class CommittedData(_Temp):
         self.assertEqual(len(index["extra_rows"]), 14)
         self.assertEqual(len(index["five_one"]), 37)
 
+    def test_a_checked_part_has_no_remaining_and_a_test_is_a_list(self):
+        """audit-ja7 2.2/2.4: the rows' own shape, held by the registry.
+
+        A `checked` part carries no `remaining` (its status would contradict the
+        field), and every `test` is a list of strings — CTL-1 part 7 (the R11
+        clause "a module reached but with its result unused…") stored a bare
+        string, which a reader that iterates the field walks character by
+        character.
+        """
+        registry = json.loads((_ROOT / "docs/traceability/at-registry.json")
+                              .read_text(encoding="utf-8"))
+        problems = []
+        for at_id, entry in registry["entries"].items():
+            for index, part in enumerate(entry.get("parts") or [], 1):
+                refs = part.get("test")
+                if refs is not None and not isinstance(refs, list):
+                    problems.append("%s#%d: test is %r, not a list"
+                                    % (at_id, index, type(refs).__name__))
+                if part.get("checked_by") and part.get("remaining"):
+                    problems.append("%s#%d: checked and still remaining on %r"
+                                    % (at_id, index, part.get("remaining")))
+        self.assertEqual(problems, [], problems)
+
 
 if __name__ == "__main__":
     unittest.main()
