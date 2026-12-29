@@ -12,6 +12,8 @@ import json
 import os
 import re
 import shutil
+import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -22,8 +24,14 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[2]
 MODULE = ROOT / "core" / "scan_engine.py"
 
-# STO-6[3]: "in-repo fixtures carry no tool output". The roots are closed and
-# named; `docs/steps` is here because the step records embed their cases.
+sys.path.insert(0, str(ROOT / "core"))
+import fixture_scan as fixtures_module  # noqa: E402
+
+# STO-6[3] R24: "in-repo fixtures carry no tool output". The header list, the
+# roots and the scan live in one shipped module, fixture_scan: 227 file(s) read under 7 root(s); no tool output, which CI
+# and the pre-push gate list run as a command; these nodes import it, so a cut of
+# the list fails a shipped check and not only a test. This floor is the hand list
+# the check began with — a floor, never the source of the roots.
 FIXTURE_ROOTS = (
     ROOT / "evals" / "fixtures",
     ROOT / "harnesses" / "kimi-code" / "wirewatch" / "tests" / "fixtures",
@@ -31,47 +39,11 @@ FIXTURE_ROOTS = (
     ROOT / "packages" / "arguspilot" / "tests" / "fixtures",
     ROOT / "docs" / "steps",
 )
-
-# The block headers of a pasted tool transcript, as another harness or chat
-# record writes them. Closed and named: this repository records a tool call as
-# a `tool.call` / `tool.result` event (dots, its own schema), so none of these
-# shapes belongs in a fixture. A fixture that carried one would hand the
-# outbound gate a tool's raw text on every tick.
-TOOL_OUTPUT_HEADERS = (
-    ("function-calls", r"<function_calls>"),
-    ("function-results", r"<function_results>"),
-    ("tool-use-block", r"<tool_use>"),
-    ("tool-result-block", r"<tool_result>"),
-    ("tool-output-block", r"<tool_output>"),
-    ("chat-tool-role", r'"role"\s*:\s*"tool"'),
-    ("tool-use-record", r'"type"\s*:\s*"tool_use"'),
-    ("tool-result-record", r'"type"\s*:\s*"tool_result"'),
-    ("tool-output-line",
-     r"(?im)^[ \t]*(?:tool output|tool result|function output)[ \t]*:"),
-)
+TOOL_OUTPUT_HEADERS = fixtures_module.HEADERS
 
 
 def fixture_scan(roots):
-    """(hits, files read): [(path, header)] over every text file under roots.
-
-    A binary file (a NUL in its first block) is not a fixture body and is
-    skipped; `__pycache__` holds compiled copies, not fixtures.
-    """
-    hits, seen = [], 0
-    for root in roots:
-        for path in sorted(Path(root).rglob("*")):
-            if not path.is_file() or "__pycache__" in path.parts:
-                continue
-            data = path.read_bytes()
-            if b"\x00" in data[:8192]:
-                continue
-            seen += 1
-            text = data.decode("utf-8", errors="replace")
-            for name, pattern in TOOL_OUTPUT_HEADERS:
-                if re.search(pattern, text):
-                    hits.append((str(path), name))
-    return hits, seen
-
+    return fixtures_module.scan(roots)
 
 
 def load_engine():
@@ -341,8 +313,8 @@ class FixtureOutputTest(unittest.TestCase):
     the rest) still does, in the row, in the README and anywhere else.
     """
 
-    CORPUS_CLASS = "harness_session_behaviour"
-    SHAPE_HEADERS = ("chat-tool-role", "tool-use-record", "tool-result-record")
+    CORPUS_CLASS = fixtures_module.CORPUS_CLASS
+    SHAPE_HEADERS = fixtures_module.SHAPE_HEADERS
 
     @staticmethod
     def tracked_paths():
@@ -353,52 +325,23 @@ class FixtureOutputTest(unittest.TestCase):
         if done.returncode != 0:
             raise AssertionError("git ls-files refused: %s"
                                  % done.stderr.strip()[:300])
-        return [one for one in done.stdout.split("\0") if one]
+        return [one for one in done.stdout.split(chr(0)) if one]
 
     @classmethod
     def fixture_roots(cls):
         """The maximal directories that hold a tracked fixture body."""
-        from pathlib import PurePosixPath
-        holders = set()
-        for rel in cls.tracked_paths():
-            parts = PurePosixPath(rel).parts
-            if rel.endswith(".py") or len(parts) <= 1:
-                continue
-            at = None
-            for index, one in enumerate(parts[:-1]):
-                if one in ("fixtures", "behaviour", "corpus"):
-                    at = index
-                    break
-            if at is not None:
-                # the named tree itself, so a fixture folder added under it is
-                # walked without another entry anywhere
-                holders.add(str(ROOT.joinpath(*parts[:at + 1])))
-                continue
-            if "tests" in parts[:-1] or "evals" in parts[:-1] or \
-                    rel.startswith("docs/steps/"):
-                holders.add(str(ROOT.joinpath(*parts[:-1])))
-        roots = []
-        for one in sorted(holders):
-            if not any(Path(one).is_relative_to(Path(root))
-                       for root in roots):
-                roots.append(one)
-        return roots
+        return fixtures_module.roots(ROOT)
 
     @staticmethod
     def covers(roots, folder):
-        """Is `folder` inside a root, or a root inside it (a tree above it)?"""
+        """Is  inside a root, or a root inside it (a tree above it)?"""
         folder = Path(folder)
         return any(folder == Path(one) or folder.is_relative_to(Path(one))
                    or Path(one).is_relative_to(folder) for one in roots)
 
     @staticmethod
     def is_corpus_row(path):
-        try:
-            body = json.loads(Path(path).read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return False
-        return isinstance(body, dict) and \
-            body.get("class") == FixtureOutputTest.CORPUS_CLASS
+        return fixtures_module.is_corpus_row(path)
 
     def test_no_fixture_carries_a_tool_output_block(self):
         roots = self.fixture_roots()
@@ -437,6 +380,37 @@ class FixtureOutputTest(unittest.TestCase):
         self.assertEqual(seen, 2, "the binary file is not a fixture body")
         self.assertEqual([(Path(path).name, name) for path, name in hits],
                          [("pasted.md", "function-results")])
+
+    def test_the_shipped_check_refuses_a_planted_fixture(self):
+        # S3-O56: the list and the scan are a shipped check, not a test helper.
+        # CI and the pre-push gate list run `core/fixture_scan.py`; here the
+        # command is run over a fixture tree with one planted transcript, and
+        # its own answer (`fixture_tool_output`, exit 1) is what a cut of the
+        # header list would turn into a pass. Kept as comments: the seed
+        # runner reads the verbose verdict on the test's own line.
+        tmp = Path(tempfile.mkdtemp(prefix="fixture-shipped-"))
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        (tmp / "case.md").write_text("one case, hand-written\n", encoding="utf-8")
+        (tmp / "pasted.md").write_text(
+            "a case\n<function_results>\n{\"ok\": true}\n</function_results>\n",
+            encoding="utf-8")
+        done = subprocess.run(
+            [sys.executable, "-B", str(ROOT / "core" / "fixture_scan.py"),
+             "--folder", str(tmp), "--json"],
+            capture_output=True, text=True, timeout=180)
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        answer = json.loads(done.stdout)
+        self.assertEqual(answer["code"], "fixture_tool_output", answer)
+        self.assertEqual([(Path(one["path"]).name, one["header"])
+                          for one in answer["hits"]],
+                         [("pasted.md", "function-results")], answer)
+        (tmp / "pasted.md").unlink()
+        done = subprocess.run(
+            [sys.executable, "-B", str(ROOT / "core" / "fixture_scan.py"),
+             "--folder", str(tmp), "--json"],
+            capture_output=True, text=True, timeout=180)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertTrue(json.loads(done.stdout)["ok"])
 
     def test_every_header_matches_its_own_shape(self):
         """A header list emptied to go green, or one that sweeps in this

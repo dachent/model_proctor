@@ -142,6 +142,13 @@ jobs:
         run: |
           python core/placement.py --check
           if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: "In-repo fixtures carry no tool output (STO-6 R24)"
+        shell: pwsh
+        run: |
+          # The same command the pre-push gate list runs: the header list and the
+          # scan are shipped (core/fixture_scan.py), not a test helper.
+          python core/fixture_scan.py --repo . --json
+          if ($LASTEXITCODE -ne 0) { exit 1 }
       - name: "Seed runner: every seed fails on its violation, its twin passes (CTL-1)"
         shell: pwsh
         run: |
