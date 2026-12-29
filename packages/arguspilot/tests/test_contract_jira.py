@@ -1219,6 +1219,104 @@ class AutomationScopes(Base):
                          ("present", ""), stated)
 
 
+
+class LateLanding(_LedgerBase):
+    """A POST that lands after the client's timeout, with a sweep in between (r27 1).
+
+    The settle window covers a request still under way, not only the lagging
+    search: the client gave up at its timeout, the platform writes the comment a
+    moment later. A sweep inside the window sees an honest "not there" and must
+    send nothing -- an absence is final only after `settle_seconds`.
+    """
+
+    PAGE = "PROJ-1"
+    SUBJECT = "PROJ-7"
+    KEY = "bvh:page:s3j-late-1"
+    BODY = "a page about PROJ-7 that lands late"
+
+    def test_a_sweep_in_the_window_sends_nothing_and_the_late_post_is_one(self):
+        import time as _time
+        _roots, _conn, double, _gate, gated, writer, _register = self.project()
+
+        def timeout(watched, intent_key):
+            raise TimeoutError("the client gave up before the answer")
+
+        writer.send(gated, timeout, kind="comment", target=self.PAGE,
+                    body=self.BODY, key=self.KEY, ticket_key=self.SUBJECT,
+                    ttl_seconds=60)
+        writer.reconcile(gated)          # the sweep, inside the window
+        self.assertEqual(len(double._comment_rows.get(self.PAGE) or []), 0,
+                         "a sweep inside the settle window wrote the page")
+        # the platform writes it, after the client's timeout
+        gated.comment(self.PAGE, self.BODY, self.KEY)
+        self.assertEqual(len(double._comment_rows.get(self.PAGE) or []), 1)
+        # the window has passed: the sweep confirms, and writes no second one
+        import lease_store
+        import outbound_gate
+        import remote_writes
+        conn = _roots.migrated_store()
+        policy = {"scan": "secret-engine/v1", "fail_closed": False}
+        later = _time.time() + 3600
+        second = remote_writes.RemoteWriter(
+            _roots.db, lane="s3j/probe", policy=policy, repo="example/name",
+            settle_seconds=30, sleep=lambda seconds: None,
+            lease_store=lease_store.LeaseStore(_roots.db),
+            clock=lambda: later)
+        self.addCleanup(second.close)
+        second.reconcile(outbound_gate.OutboundGate(
+            conn=conn, lane="s3j/probe", policy=policy).gated_tracker(
+                jira_adapter.JiraTrackerAdapter(
+                    transport=double, site="https://acme.atlassian.net",
+                    account="harness-bot@example.invalid",
+                    credential=lambda: "token", project="PROJ", owner="agent",
+                    owner_account="agent", done_statuses=["Done"])))
+        passed = [one for one in second.intents() if one.key == self.KEY]
+        self.assertEqual([one.state for one in passed], ["CONFIRMED"], passed)
+        self.assertEqual(len(double._comment_rows.get(self.PAGE) or []), 1,
+                         "the page was written twice")
+
+
+class OldMove(Base):
+    """An old move of ours is not this move (r27 3).
+
+    PROJ-7 is Done; our account moved it there once, it was reopened and moved to
+    Done again by somebody else. The history must show THIS move -- the newest
+    status change, by our account, from the word the intent stood on to the one
+    it meant -- not an older row that happens to end where we want to be.
+    """
+
+    TICKET = "PROJ-7"
+
+    def adapter(self):
+        import selftest_gate
+        os.environ[selftest_gate.ENV] = jira_adapter.selftest_token()
+        self.addCleanup(os.environ.pop, selftest_gate.ENV, None)
+        world = jira_double.condition_world()
+        world["tickets"][self.TICKET] = {
+            "status": "Done",
+            "history": [
+                {"field": "status", "from": "In Progress", "to": "Done",
+                 "by": "harness-bot"},
+                {"field": "status", "from": "Done", "to": "In Progress",
+                 "by": "agent"},
+                {"field": "status", "from": "In Progress", "to": "Done",
+                 "by": "agent"}]}
+        double = jira_double.JiraHttpDouble(world, site="acme.atlassian.net")
+        return double, jira_adapter.JiraTrackerAdapter(
+            transport=double, site="https://acme.atlassian.net",
+            account="harness-bot@example.invalid", credential=lambda: "token",
+            project="PROJ", owner="agent", owner_account="agent",
+            done_statuses=["Done"])
+
+    def test_an_old_move_of_ours_does_not_prove_this_one(self):
+        _double, adapter = self.adapter()
+        out = adapter.transition(self.TICKET, "DONE", "jira:comment:1000",
+                                 "bvh:old-move-1")
+        self.assertNotEqual(
+            getattr(out, "state", None), "read_back",
+            "an older move of ours was read as this one: %r" % (out,))
+
+
 class AutomationSummary(Base):
     """The Automation API's rule summary: an opaque cursor, `links` and `data`.
 
