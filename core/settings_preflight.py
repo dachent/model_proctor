@@ -682,6 +682,17 @@ def _baseline(value):
     return out
 
 
+def known_settings():
+    """Every setting name this preflight reads or reports.
+
+    One source for the vocabulary a project's `settings.not_wanted` list may
+    name (CFG-2 / S3-O67): the mandatory settings of both kinds and the optional
+    ones; `owner_only:` names are matched by prefix.
+    """
+    return frozenset(stated_names("main") + TRACKER_SETTINGS
+                     + OPTIONAL_SETTINGS)
+
+
 def _declared(not_wanted):
     """The project's stated preferences, as {name: 'not wanted'}."""
     if not_wanted is None:
@@ -692,11 +703,11 @@ def _declared(not_wanted):
         _refuse("judge", ifc.ARGUMENT_MISSING,
                 "not_wanted is a list of setting names the project states as "
                 "not wanted")
+    known = known_settings()
     out = {}
     for name in list(not_wanted):
         _text("judge", "not_wanted", name)
-        if name not in (stated_names("main") + TRACKER_SETTINGS
-                        + OPTIONAL_SETTINGS) and not name.startswith(OWNER_ONLY):
+        if name not in known and not name.startswith(OWNER_ONLY):
             _refuse("judge", ifc.SCHEMA_REFUSED,
                     "%r is not a setting this preflight reads" % (name,))
         out[name] = "not wanted"

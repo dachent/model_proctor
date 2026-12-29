@@ -196,6 +196,7 @@ invented.
 | `publish.auto_publish_generated` | no | Whether a generated plan is published without asking. False when absent; true needs `credential_profile` and an open `plan` surface. |
 | `publish.credential_profile` | no | The credential profile that holds the issue-edit scope. |
 | `settings.release_refs` | yes | The release branches the settings preflight reads, as full `refs/heads/...` names with at most one trailing star. May be empty. |
+| `settings.not_wanted` | no | The settings the owner states as not wanted, by the preflight's own names (a name it does not read is refused when the config is read). A mandatory setting named here is refused at the reading, by name — the check is never taken out. |
 | `policy` | yes | The floors, restated for a policy block; the section is required and may be `{}`, and a value that weakens a floor is refused. |
 | `policy.verify_timeout_s` | no | The same floor restated; a value that weakens one is refused. |
 | `policy.stagnation_threshold` | no | The same floor restated; a value that weakens one is refused. |
