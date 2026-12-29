@@ -1260,13 +1260,13 @@ class AutomationScopes(Base):
                          ("absent", "1 enabled"), stated)
 
     def test_another_projects_rule_only_is_a_listing_that_was_read(self):
-        # the lead's ruling (r39): read completely, no rule reaches this
-        # project -- that IS the proof, and the value is empty
+        # the lead's ruling (r40): read completely, no rule reaches this project
+        # -- that IS the proof (present); the value text is the product's own
         adapter = self.adapter([self.rule(
             scopes=["ari:cloud:jira:%s:project/10002" % self.CLOUD])])
         stated = self.setting(adapter)
         self.assertEqual(stated.get("transition_automations_off"),
-                         ("present", ""), stated)
+                         ("present", "no enabled rule"), stated)
 
     def test_a_next_link_without_a_query_part_is_unknown(self):
         adapter = self.adapter(self.many(last_state="ENABLED"),
