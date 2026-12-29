@@ -650,7 +650,7 @@ class Ask(Base):
         again = world.do_ask([TICKET, SECOND])
         self.assertTrue(again.delivered, again.as_dict())
         asks = [one for one in world.tracker.comments[TICKET]
-                if (one.body or "").startswith("comment: %s" % TICKET)]
+                if "landed commit:" in (one.body or "") or "comment: %s" % TICKET in (one.body or "")]
         self.assertEqual(len(asks), 1)
 
     def test_the_ask_names_the_kind_of_comment_the_governor_can_read(self):
@@ -665,7 +665,7 @@ class Ask(Base):
         ask = world.do_ask([TICKET])
         self.assertTrue(ask.delivered, ask.as_dict())
         body = [one.body for one in world.tracker.comments[TICKET]
-                if (one.body or "").startswith("comment: %s" % TICKET)][-1]
+                if "landed commit:" in (one.body or "") or "comment: %s" % TICKET in (one.body or "")][-1]
         self.assertIn("not one restricted to a group or role", body)
 
     def test_a_batch_with_one_unrecorded_ticket_writes_nothing(self):
@@ -709,7 +709,7 @@ class ItemText(Base):
 
     def assertNothingPosted(self, world):
         asks = [one for one in world.tracker.comments[TICKET]
-                if (one.body or "").startswith("comment: %s" % TICKET)]
+                if "landed commit:" in (one.body or "") or "comment: %s" % TICKET in (one.body or "")]
         self.assertEqual(asks, [], "an ask was posted")
         rows = world.conn.execute(
             "SELECT COUNT(*) FROM remote_write_intents WHERE kind='comment'"
@@ -765,7 +765,7 @@ class ItemText(Base):
         ask = world.do_ask(TICKET)
         self.assertTrue(ask.delivered, ask.as_dict())
         posted = [one.body for one in world.tracker.comments[TICKET]
-                  if (one.body or "").startswith("comment: %s" % TICKET)]
+                  if "landed commit:" in (one.body or "") or "comment: %s" % TICKET in (one.body or "")]
         self.assertEqual(len(posted), 1)
         self.assertIn("- %s — receipt R-1" % RULE, posted[0])
         self.assertIn("- %s — receipt R-2" % GREEN, posted[0])
@@ -1169,8 +1169,9 @@ class Moved(Base):
         self.assertEqual(len(findings), 1)
         self.assertIn("record", findings[0].summary.lower())
         pages = [one for one in world.tracker.comments[TICKET]
-                 if (one.body or "").startswith("comment: %s" % TICKET)
-                 and "finding" in (one.body or "")]
+                 if "finding" in (one.body or "")
+                 and ("closed while a fact" in (one.body or "")
+                      or "landed commit:" in (one.body or ""))]
         self.assertTrue(pages, "no page named the finding")
 
     def test_a_verdict_that_moves_during_the_call_closes_with_a_finding(self):
@@ -1213,9 +1214,9 @@ class WholeAsk(Base):
         record = issued.record
         self.do_ask_delivers(world)
         body = [one for one in world.tracker.comments[TICKET]
-                if (one.body or "").startswith("comment: %s" % TICKET)][-1].body
+                if "landed commit:" in (one.body or "") or "comment: %s" % TICKET in (one.body or "")][-1].body
         expected = "\n".join([
-            "comment: %s " % TICKET,
+            "",
             "landed commit: %s" % record.landed_commit,
             "verdict: PASS",
             "acceptance items:",

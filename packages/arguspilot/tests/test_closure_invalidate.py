@@ -271,8 +271,10 @@ class World:
         self.tracker.tickets[ticket] = replace(view, body=view.body + extra)
 
     def bodies(self, ticket=TICKET, needle=None):
+        # the harness's own writes: everything but the owner's `DONE` line
         found = [one.body or "" for one in self.tracker.comments.get(ticket, [])
-                 if (one.body or "").startswith("comment: %s " % ticket)]
+                 if (one.body or "").strip()
+                 and not (one.body or "").startswith("DONE ")]
         return [one for one in found if needle is None or needle in one]
 
 
