@@ -974,13 +974,15 @@ class PageAboutTheSubject(_LedgerBase):
         writer = remote_writes.RemoteWriter(
             roots.db, lane="s3j/probe", policy=policy, repo="example/name",
             settle_seconds=30, sleep=lambda seconds: None,
-            lease_store=lease_store.LeaseStore(roots.db),
+            lease_store=lease_store.LeaseStore(
+                roots.db, clock=lambda: remote_writes._iso(later)),
             clock=lambda: later)
         self.addCleanup(writer.close)
         outcomes = writer.reconcile(gate.gated_tracker(adapter))
         self.assertEqual(len(outcomes), 1, outcomes)
         passed = [one for one in writer.intents() if one.key == self.KEY]
-        self.assertEqual([one.state for one in passed], ["CONFIRMED"], passed)
+        self.assertEqual([one.state for one in passed], ["CONFIRMED"],
+                         "%r / %r" % (passed, [one.why for one in outcomes]))
         after = double.snapshot()
         self.assertEqual(len(after["_comment_rows"].get(self.PAGE) or []), 1,
                          "the page was written twice")
@@ -1065,6 +1067,21 @@ class ClosingToDone(_LedgerBase):
         return transition_wrapper.TransitionWrapper(
             writer, gated, owner_account="agent", register=register)
 
+    def restarted(self, roots, double, gated):
+        """A writer whose clock is past the settle window (the retry's own)."""
+        import lease_store
+        import remote_writes
+        import time as _time
+        later = _time.time() + 3600
+        return remote_writes.RemoteWriter(
+            roots.db, lane="s3j/probe",
+            policy={"scan": "secret-engine/v1", "fail_closed": False},
+            repo="example/name", settle_seconds=30,
+            sleep=lambda seconds: None,
+            lease_store=lease_store.LeaseStore(
+                roots.db, clock=lambda: remote_writes._iso(later)),
+            clock=lambda: later)
+
     def test_the_close_lands_in_the_platforms_own_word(self):
         _roots, _conn, double, _gate, gated, writer, register = self.project(
             owner_comment={"body": "DONE %s %s" % (self.TICKET, self.RECORD),
@@ -1084,7 +1101,7 @@ class ClosingToDone(_LedgerBase):
         self.assertEqual([one.state for one in intents], ["CONFIRMED"])
 
     def test_a_kill_before_the_transition_writes_it_once(self):
-        _roots, _conn, double, _gate, gated, writer, register = self.project(
+        roots, _conn, double, _gate, gated, writer, register = self.project(
             owner_comment={"body": "DONE %s %s" % (self.TICKET, self.RECORD),
                            "by": "agent"})
         double.transition_failures = 1
@@ -1095,14 +1112,17 @@ class ClosingToDone(_LedgerBase):
                          "%s %s %s" % (first.state, first.code, first.why))
         self.assertFalse(first.confirmed)
         double.advance()
-        writer.reconcile(gated)
-        again = self.close(wrapper, "bvh:close-2")
+        restart = self.restarted(roots, double, gated)
+        self.addCleanup(restart.close)
+        restart.reconcile(gated)
+        again = self.close(self.wrapper(double, gated, restart, register),
+                           "bvh:close-2")
         self.assertTrue(again.confirmed,
                         "%s %s %s" % (again.state, again.code, again.why))
         self.assertEqual(len(double._history_rows.get(self.TICKET) or []), 1)
 
     def test_a_kill_after_the_transition_does_not_move_it_twice(self):
-        _roots, _conn, double, _gate, gated, writer, register = self.project(
+        roots, _conn, double, _gate, gated, writer, register = self.project(
             owner_comment={"body": "DONE %s %s" % (self.TICKET, self.RECORD),
                            "by": "agent"})
         double.transition_drop = 1
@@ -1115,8 +1135,11 @@ class ClosingToDone(_LedgerBase):
                          "%s %s %s" % (first.state, first.code, first.why))
         self.assertFalse(first.confirmed)
         double.advance()
-        writer.reconcile(gated)
-        again = self.close(wrapper, "bvh:close-3")
+        restart = self.restarted(roots, double, gated)
+        self.addCleanup(restart.close)
+        restart.reconcile(gated)
+        again = self.close(self.wrapper(double, gated, restart, register),
+                           "bvh:close-3")
         self.assertTrue(again.confirmed,
                         "%s %s %s" % (again.state, again.code, again.why))
         self.assertEqual(len(double._history_rows.get(self.TICKET) or []), 1)
@@ -1260,7 +1283,8 @@ class LateLanding(_LedgerBase):
         second = remote_writes.RemoteWriter(
             _roots.db, lane="s3j/probe", policy=policy, repo="example/name",
             settle_seconds=30, sleep=lambda seconds: None,
-            lease_store=lease_store.LeaseStore(_roots.db),
+            lease_store=lease_store.LeaseStore(
+                _roots.db, clock=lambda: remote_writes._iso(later)),
             clock=lambda: later)
         self.addCleanup(second.close)
         second.reconcile(outbound_gate.OutboundGate(
@@ -1271,7 +1295,17 @@ class LateLanding(_LedgerBase):
                     credential=lambda: "token", project="PROJ", owner="agent",
                     owner_account="agent", done_statuses=["Done"])))
         passed = [one for one in second.intents() if one.key == self.KEY]
-        self.assertEqual([one.state for one in passed], ["CONFIRMED"], passed)
+        self.assertEqual([one.state for one in passed], ["CONFIRMED"],
+                         [one.why for one in second.reconcile(outbound_gate
+                          .OutboundGate(conn=conn, lane="s3j/probe",
+                                        policy=policy).gated_tracker(
+                              jira_adapter.JiraTrackerAdapter(
+                                  transport=double,
+                                  site="https://acme.atlassian.net",
+                                  account="harness-bot@example.invalid",
+                                  credential=lambda: "token", project="PROJ",
+                                  owner="agent", owner_account="agent",
+                                  done_statuses=["Done"])))])
         self.assertEqual(len(double._comment_rows.get(self.PAGE) or []), 1,
                          "the page was written twice")
 
