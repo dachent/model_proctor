@@ -506,6 +506,48 @@ class Pins(unittest.TestCase):
             self.assertTrue(same_path(marker.get("kimi_code_home"),
                                       work.root / "out" / "home"), marker)
 
+    def test_the_child_sees_only_its_own_seeded_home(self):
+        """RUN-4#1: a real child in a home the launcher made, from inside.
+
+        What it sees: its own `KIMI_CODE_HOME`, holding exactly the skills the
+        run's pins seed, with the record beside them. What it must not see: a
+        skill of the caller's own Kimi home, which is not this home.
+        """
+        with _temp(prefix="lease-pins-see-") as tmp:
+            work = Harness(tmp)
+            (work.root / "brief.txt").write_text(TEXT, encoding="utf-8")
+            env = work.environ()
+            decoy_home = Path(env.get("HOME") or env.get("USERPROFILE")
+                              or str(work.root))
+            decoy = decoy_home / ".kimi-code" / "skills" / "a-decoy-skill"
+            decoy.mkdir(parents=True, exist_ok=True)
+            (decoy / "SKILL.md").write_text("# decoy\n", encoding="utf-8")
+            run = work.cli(work.start_args(
+                extra=["--out", "out", "--brief-file", "brief.txt",
+                       "--session-id", "s-1", "--output", "report.json",
+                       "--limit", "timeout_s=60"],
+                child=work.child() + ["{brief}"]), cwd=work.root, environ=env)
+            out, err = run.communicate(timeout=180)
+            self.assertEqual(run.returncode, 0, out + err)
+            payload = json.loads(out)
+            home = payload.get("child_home") or {}
+            self.assertEqual(home.get("state"), "seeded", home)
+            marker = work.marker()
+            path = Path(marker.get("kimi_code_home") or "")
+            self.assertTrue(same_path(path, work.root / "out" / "home"), marker)
+            record = json.loads((path / "skills.pins.json").read_text(
+                encoding="utf-8"))
+            pinned = sorted(record.get("skills") or ())
+            self.assertTrue(pinned, record)
+            # what it sees: exactly the run's pins, and their record beside them
+            self.assertEqual(marker.get("home_skills"), pinned, marker)
+            self.assertIn("skills.pins.json", marker.get("home_entries") or ())
+            # what it must not see: the caller's own skill
+            self.assertNotIn("a-decoy-skill", marker.get("home_skills") or ())
+            self.assertFalse((path / "skills" / "a-decoy-skill").exists())
+            self.assertTrue(same_path(decoy, decoy_home / ".kimi-code"
+                                      / "skills" / "a-decoy-skill"))
+
     def test_a_source_that_is_not_there_refuses_the_run(self):
         """RUN-4 has no exception: no pinned source, no child.
 

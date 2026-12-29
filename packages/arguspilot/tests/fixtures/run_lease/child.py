@@ -26,10 +26,19 @@ def main(argv=None):
                         help="the brief path the launcher passed")
     args = parser.parse_args(sys.argv[1:] if argv is None else list(argv))
 
+    home = os.environ.get("KIMI_CODE_HOME")
+    skills = None
+    if home:
+        folder = Path(home) / "skills"
+        skills = sorted(one.name for one in folder.iterdir())             if folder.is_dir() else []
     report = {"pid": os.getpid(), "cwd": os.getcwd(), "held": [],
               "brief": args.brief, "error": None,
-              # RUN-4: the launcher gives its child its own home
-              "kimi_code_home": os.environ.get("KIMI_CODE_HOME")}
+              # RUN-4: the launcher gives its child its own home, and this is
+              # what the child itself sees inside it
+              "kimi_code_home": home,
+              "home_skills": skills,
+              "home_entries": (sorted(one.name for one in Path(home).iterdir())
+                               if home and Path(home).is_dir() else [])}
     try:
         sys.path.insert(0, args.lib)
         import lease_store  # noqa: E402
