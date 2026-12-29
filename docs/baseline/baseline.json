@@ -4,11 +4,6 @@
     "skipped": 0,
     "failed": 0
   },
-  "evals/tests": {
-    "ran": 26,
-    "skipped": 1,
-    "failed": 0
-  },
   "harnesses/kimi-code/delegate/tests": {
     "ran": 288,
     "skipped": 0,
