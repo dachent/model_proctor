@@ -16,8 +16,10 @@ Red without its rule: take the `plan_home.OWNER`/`STRANGER` branch out of
 run, and the matching node below goes red.
 """
 import json
+import shutil
 import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 
@@ -65,12 +67,20 @@ class ARepairedHead(unittest.TestCase):
         state = one_state("bar-repair")
         reading = state.get("reading") or {}
         # the per-dialect facts first: a red head that is approved is named as
-        # that, not as "the state failed"
+        # that, not as "the state failed", and a refusal only for a missing
+        # receipt is not a red head (its own codes say why)
         for dialect in ("github", "bitbucket"):
             one = (reading.get("dialects") or {}).get(dialect) or {}
-            self.assertFalse((one.get("red") or {}).get("sees", {}).get(
-                "approved", False),
-                "the red head was approved on %s" % (dialect,))
+            red = (one.get("red") or {})
+            self.assertFalse(red.get("sees", {}).get("approved", False),
+                             "the red head was approved on %s" % (dialect,))
+            codes = list(red.get("prs") or ())
+            self.assertIn("run_not_success", codes,
+                          "%s: the red head was refused, but not for its run: "
+                          "%r" % (dialect, codes))
+            self.assertIn("job_not_success", codes,
+                          "%s: the red head was refused, but not for its job: "
+                          "%r" % (dialect, codes))
         self.assertTrue(state.get("ok"), json.dumps(reading, default=str)[:1500])
         for dialect in ("github", "bitbucket"):
             one = (reading.get("dialects") or {}).get(dialect) or {}
@@ -81,6 +91,48 @@ class ARepairedHead(unittest.TestCase):
             self.assertEqual(receipt.get("terminal_status"), "passed",
                              "%s: the approval does not stand on a passed "
                              "receipt at the repaired tree" % (dialect,))
+
+
+class AReceiptAtTheHeadThatDidNotPass(unittest.TestCase):
+    """R096's repair boundary: a head's receipt there, and not a pass.
+
+    The mission's own reading asks its SQL for the receipt's status, so it would
+    stay green if the bar's status compare went away. This node asks the bar's
+    own reader, through the shipped `_receipts_reader`, with a real store and a
+    row at the head's tree whose terminal status is `failed`: the refusal must
+    name that status, not "no receipt" and not "does not validate".
+    """
+
+    def test_the_bar_refuses_it_by_the_status_the_row_carries(self):
+        import bar_hook
+        import interfaces as ifc
+        import ledger as ledger_module
+        import receipt_store
+        import receipts as receipts_module
+
+        root = Path(tempfile.mkdtemp(prefix="bvh-receipt-"))
+        self.addCleanup(shutil.rmtree, str(root), True)
+        ledger = ledger_module.Ledger.create(root / "control.db")
+        self.addCleanup(ledger.close)
+        conn = ledger.connection()
+        ledger.create_ticket(conn, "PROJ-1", "an invented ticket")
+        tree = "a" * 40
+        receipt_store.ReceiptStore(ledger).issue(ifc.Receipt(
+            receipt_id="receipt-failed-1", ticket_key="PROJ-1",
+            acceptance_item=receipts_module.ITEM, assignment_id="a-1",
+            provider_kind="code_host_run", provider_id="run-1",
+            origin="code_host_run", input_hash="b" * 64, artifact_hash="c" * 64,
+            tree_hash=tree, observed_tree_hash=tree,
+            terminal_status="failed", verified_tree=tree, issued_by="governor",
+            issued_at="2026-12-29T00:00:00Z"))
+        read = bar_hook._receipts_reader(None, conn, ledger=ledger, host=None,
+                                         trees=lambda pr: tree)
+        refusals = read(types.SimpleNamespace(head_sha="d" * 40))
+        self.assertEqual(len(refusals), 1, refusals)
+        self.assertEqual(refusals[0].code, "receipt_missing", refusals[0])
+        self.assertIn("'failed'", str(refusals[0].detail),
+                      "the refusal does not name the status the row carries: %r"
+                      % (refusals[0].detail,))
 
 
 if __name__ == "__main__":
