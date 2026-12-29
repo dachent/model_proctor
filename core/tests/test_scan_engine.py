@@ -966,14 +966,29 @@ class GrammarTableTest(unittest.TestCase):
                                 "%s %s: %r" % (name, label, text))
 
     def test_a_name_with_trailing_punctuation_or_markdown_is_still_a_hit(self):
-        """73: `,` `)` `;` `.` after the value, and the marks a note wraps it in."""
+        """73/74: `,` `)` `;` `.`, the marks a note wraps it in, and a JSON array."""
         marks = ("%s=%s,", "%s=%s)", "%s=%s;", "%s=%s.",
-                 "`%s`: `%s`", "**%s:** %s")
+                 "`%s`: `%s`", "**%s:** %s", '{"%s": ["%s"]}')
         for name in self.NAMES:
             for shape in marks:
                 text = shape % (name, self.VALUES[0])
                 self.assertTrue(self.mod.scan_text(text).rules,
                                 "%s: %r" % (name, text))
+
+    def test_a_curl_pair_with_an_at_sign_or_a_continued_line_is_a_credential(self):
+        """74: Jira's own form — an email user, `@`/`/` in the password, and a
+        command broken with a trailing backslash."""
+        token = self.VALUES[0]
+        pair = "me@example.invalid:" + token
+        for text in ("curl -u " + pair + " https://x.atlassian.net",
+                     'curl -u "' + pair + '" https://x',
+                     "curl --user " + pair + " https://x",
+                     "curl --user=" + pair + " https://x",
+                     "curl -u admin:a" + "@bcdefghijklmnop https://x",
+                     "curl -u admin:ab" + "/cdefghijklmnop https://x",
+                     "curl -sS \\\n  -u " + pair + " \\\n  https://x"):
+            self.assertIn("basic-credential", self.mod.scan_text(text).rules,
+                          text)
 
     def test_a_quoted_curl_pair_is_a_credential(self):
         """73: `curl -u "user:pass"` and `--user='user:pass'`."""
@@ -1031,6 +1046,10 @@ class GrammarTableTest(unittest.TestCase):
                 "api_key = REDACTED",
                 "client_secret = EXAMPLE",
                 "password: ${PASS}",
+                # 74: a pattern in a note is not a bearer; docker's flag is
+                # not curl's
+                "Bearer [A-Za-z0-9._~+/=-]{20,}|BEGIN",
+                "docker -u root:secretpass",
                 # a note that ends a line with the word, and the next line's
                 # long word, is two lines and no assignment
                 "the token\nsupercalifragilisticexpialidocious"):
