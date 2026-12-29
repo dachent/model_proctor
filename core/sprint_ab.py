@@ -36,6 +36,7 @@ from ab_files import (_load, files_under, outputs_folder, plant,  # noqa: E402
 from ab_host import attempt_state, results_short  # noqa: E402
 import ab_table  # noqa: E402
 import quarantine  # noqa: E402
+import replay_suite  # noqa: E402
 from ab_git import AbRefused  # noqa: E402
 from ab_table import (ADDED, CHANGED, GONE, ITEM_RESULTS, MISSING,
                       NOT_MEASURED_ITEM, SAME, Declared, happening, judge_item,
@@ -275,7 +276,9 @@ def collect(spec_source) -> Dict[str, Any]:
             raise AbRefused("run_manifest_differs",
                             "%s was run on another manifest" % arm)
         # 72: the report names the folder as the machine that ran it saw it; a
-        # downloaded artifact holds that folder beside the report
+        # downloaded artifact holds that folder beside the report. When the
+        # name is already here the report's own spelling is kept, so a record
+        # collected before this change still agrees with its own collect (76).
         folder = outputs_folder(report["outputs"], path)
         runs[arm] = {"run_id": str(report["run_id"]),
                      "attempt": int(report["attempt"]),
@@ -285,7 +288,9 @@ def collect(spec_source) -> Dict[str, Any]:
                      "tests": dict(report["tests"]),
                      "files": dict(facts["tests_files"][side]),
                      "outputs": files_under(folder),
-                     "folder": str(folder),
+                     "folder": (report["outputs"]
+                                if Path(report["outputs"]) == folder
+                                else str(folder)),
                      "alias_of": arm_spec.get("alias_of")}
 
     saved_runs = named("host.runs", host_spec.get("runs"), "host_invalid")
@@ -779,6 +784,27 @@ def compare(record_source, waivers: Optional[Dict[str, str]] = None) -> Result:
     declared = Declared(facts, moved, outputs)
     for item, state in repeats.items():
         result.items[item] = NOT_MEASURED_ITEM
+    # 76/78: an output's own judgement is an item of the compare, under the name
+    # the owner waives, and every copy that EXISTS in an arm is judged by
+    # itself: one that is not the document it must be — half-written, a FAIL, a
+    # file new in the candidate — or one the manifest lists and that cannot be
+    # read, is `output:<path>`, not measured, and needs the owner's own waiver,
+    # whatever the path's own item says. Only a copy missing from an arm is
+    # covered by that arm's missing item.
+    for path in outputs:
+        if not replay_suite.is_replay_output(path):
+            continue          # a plain output keeps the compare's own rule
+        judged = []
+        for arm in (a, r, b):
+            if path not in (arm.get("outputs") or {}):
+                continue      # missing here: this arm's own item is the answer
+            try:
+                judged.append(replay_suite.judge_output(
+                    (Path(arm.get("folder") or "") / path).read_bytes()))
+            except OSError:
+                judged.append(replay_suite.UNUSABLE)   # listed, unreadable
+        if any(one != replay_suite.GOOD for one in judged):
+            result.items["output:%s" % path] = NOT_MEASURED_ITEM
     if failing_b:
         result.items.update({name: CHANGED for name in failing_b})
         return _stop(result, FAIL, "item_failed",
