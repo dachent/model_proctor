@@ -430,7 +430,8 @@ class Bodies(Base):
                 "fields": {"customfield_10001": "ours"}}))])
         transport.set_field("TEST-1", "assignment", "ours")
         wrote = [one for one in self.seam.calls if one["method"] == "PUT"][0]
-        self.assertEqual(wrote["body"]["fields"], {"assignment": "ours"})
+        self.assertEqual(wrote["body"]["fields"], {"customfield_10001": "ours"},
+                         "the write names the field by the id /field answered")
         self.assertEqual(transport.read_field("TEST-1", "assignment"), "ours")
         self.assertEqual([one["url"] for one in self.seam.calls
                           if one["url"].endswith("/field")].__len__(), 1,
@@ -598,7 +599,22 @@ class Limits(Base):
                            lambda: transport.comment("TEST-1", "a note"),
                            ifc.REQUEST_INVALID)
         self.assertNotIn(secret, str(exc), "a token is quoted in a refusal")
-        self.assertIn("[redacted]", str(exc))
+        self.assertNotIn("rejected", str(exc),
+                         "a named token means the platform's text is not quoted")
+
+    def test_a_named_token_on_any_line_leaves_the_whole_text_out(self):
+        # r27 (5): a finding on line 2 is still a finding -- no platform text
+        secret = "sk-live-9f8a7b6c5d4e3f2a1b0c"
+        transport = self.transport([(path_has("/issue/TEST-1/comment", ("POST",)),
+                                     Reply(400, {"errorMessages": [
+                                         "the project is archived\nkey %s"
+                                         % secret]}))])
+        exc = self.refused(transport,
+                           lambda: transport.comment("TEST-1", "a note"),
+                           ifc.REQUEST_INVALID)
+        self.assertNotIn(secret, str(exc))
+        self.assertNotIn("archived", str(exc),
+                         "a token on the second line still hides the text")
 
 
 class Settings(Base):
@@ -765,6 +781,66 @@ class Settings(Base):
         self.assertEqual(calls[1]["url"].split("?")[1], "cursor=page-two")
         for one in calls:
             self.assertIn("Authorization", one["headers"])
+
+    def test_a_rule_whose_scope_is_not_a_project_applies_here(self):
+        """r27 (6): only ALL scopes of other projects leave a rule out."""
+        transport = self.base()
+        transport.cloud_id = "the-cloud"
+        transport._http = Seam([
+            (path_has("/project/TEST/statuses"), self.statuses()),
+            (lambda method, url: url.endswith("/rest/api/3/project/TEST"),
+             Reply(200, {"id": "7", "key": "TEST"})),
+            (path_has("/workflows/search"), self.workflows()),
+            (lambda method, url: url.endswith("/rest/api/3/myself"),
+             Reply(200, {"accountId": "the-harness-account"})),
+            (lambda method, url: "api.atlassian.com" in url, Reply(200, {
+                "data": [{"state": "ENABLED",
+                          "ruleScopeARIs": ["ari:cloud:jira:the-cloud"]}],
+                "links": {}}))])
+        rows = {one["name"]: one for one in transport.settings()}
+        self.assertEqual(rows["transition_automations_off"]["state"], "absent",
+                         transport._http.calls)
+
+    def test_a_next_link_without_a_query_is_unknown(self):
+        transport = self.base()
+        transport.cloud_id = "the-cloud"
+        transport._http = Seam([
+            (path_has("/project/TEST/statuses"), self.statuses()),
+            (lambda method, url: url.endswith("/rest/api/3/project/TEST"),
+             Reply(200, {"id": "7", "key": "TEST"})),
+            (path_has("/workflows/search"), self.workflows()),
+            (lambda method, url: url.endswith("/rest/api/3/myself"),
+             Reply(200, {"accountId": "the-harness-account"})),
+            (lambda method, url: "api.atlassian.com" in url, Reply(200, {
+                "data": [],
+                "links": {"next": "https://api.atlassian.com/automation/public/"
+                                   "jira/the-cloud/rest/v1/rule/summary"}}))])
+        rows = {one["name"]: one for one in transport.settings()}
+        self.assertEqual(rows["transition_automations_off"]["state"], "unknown")
+
+    def test_a_relative_next_path_is_read_by_its_query(self):
+        transport = self.base()
+        transport.cloud_id = "the-cloud"
+        pages = [{"data": [], "links": {"next": "/rest/v1/rule/summary?cursor=two"}},
+                 {"data": [], "links": {}}]
+
+        def next_page():
+            return Reply(200, pages.pop(0))
+
+        transport._http = Seam([
+            (path_has("/project/TEST/statuses"), self.statuses()),
+            (lambda method, url: url.endswith("/rest/api/3/project/TEST"),
+             Reply(200, {"id": "7", "key": "TEST"})),
+            (path_has("/workflows/search"), self.workflows()),
+            (lambda method, url: url.endswith("/rest/api/3/myself"),
+             Reply(200, {"accountId": "the-harness-account"})),
+            (lambda method, url: "api.atlassian.com" in url, next_page)])
+        rows = {one["name"]: one for one in transport.settings()}
+        self.assertEqual(rows["transition_automations_off"]["state"], "present")
+        calls = [one for one in transport._http.calls
+                 if "api.atlassian.com" in one["url"]]
+        self.assertEqual(len(calls), 2, calls)
+        self.assertTrue(calls[1]["url"].endswith("?cursor=two"), calls[1]["url"])
 
     def test_a_page_limit_with_more_to_come_is_unknown(self):
         transport = self.base()

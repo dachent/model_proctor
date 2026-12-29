@@ -31,6 +31,7 @@ What the interface fixes, and what holds it here:
 Stdlib only, Python 3.10.
 """
 import base64
+import datetime
 import hashlib
 import json
 import os
@@ -97,6 +98,26 @@ def comment_body(key, text):
 def comment_note(key, text):
     """The note line of a comment; `comment_body` under its older name."""
     return comment_body(key, text)
+
+
+def comment_text(body, intent_key=None):
+    """The caller's own text of a posted comment: this adapter's marker off.
+
+    The inverse of `comment_body`, and the one function both sides use (r27 2):
+    `comment_body(key, text)` puts `comment: <ticket>` and the text on the first
+    line, with the key line after. Reading the platform's body back with this
+    gives the text the caller passed -- so a hash computed here is the platform's
+    answer, never this process's memory, and it holds across a restart. A caller
+    that passed a ready note keeps that note whole: the marker comes off once.
+    """
+    lines = (body or "").splitlines()
+    if lines and intent_key and lines[-1].strip().split(" ", 1)[0] == intent_key:
+        lines = lines[:-1]
+    if lines and lines[0].startswith("comment: "):
+        rest = lines[0][len("comment: "):]
+        parts = rest.split(" ", 1)
+        lines = [(parts[1] if len(parts) == 2 else "")] + lines[1:]
+    return "\n".join(lines)
 
 
 def plan_note(key, digest):
@@ -269,6 +290,27 @@ def _listing(answer):
 
 def _digest(text):
     return hashlib.sha256((text or "").encode("utf-8")).hexdigest()
+
+
+def _moment(value):
+    """Seconds since the epoch (UTC) of a timestamp, or None when unreadable."""
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        return float(text)
+    except ValueError:
+        pass
+    cleaned = text.replace("Z", "+00:00")
+    if re.search(r"[+-]\d{4}$", cleaned):
+        cleaned = cleaned[:-2] + ":" + cleaned[-2:]
+    try:
+        moment = datetime.datetime.fromisoformat(cleaned)
+    except ValueError:
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=datetime.timezone.utc)
+    return moment.timestamp()
 
 
 def blocks_link(configured=None):
@@ -732,18 +774,19 @@ class JiraHttpTransport:
         """Edit issue (`PUT /issue/{key}`); 409 is the concurrent edit.
 
         r23 (7): the body's shape is the field's own schema (editmeta) — ADF for
-        a rich field, the caller's string for a text field. r26 (a): editmeta is
-        keyed by the field's **id** (`customfield_10001`) while the config names a
-        display name, so the name is resolved to its id (`GET /field`) for that
-        read; the write itself names the field as the caller did — the endpoint
-        takes `"<id or name>"`.
+        a rich field, the caller's string for a text field. r26 (a)/r27 (4):
+        editmeta and the issue's `fields` are keyed by the field's **id** (the
+        OpenAPI's own example, `{"customfield_10000": ...}`), the config names a
+        display name, so the name is resolved to its id (`GET /field`) and both
+        the schema read and the write use it.
         """
-        schema = self._field_schema(key, self._field_id(field, "set_field"))
+        field_id = self._field_id(field, "set_field")
+        schema = self._field_schema(key, field_id)
         sent = adf(str(value or "")) if self._takes_adf(schema) else value
         self._request("PUT", "/issue/%s" % urllib.parse.quote(str(key), safe=""),
-                      call="set_field", body={"fields": {str(field): sent}},
+                      call="set_field", body={"fields": {field_id: sent}},
                       allow_empty=True)
-        return {"key": str(key), "field": str(field)}
+        return {"key": str(key), "field": field_id}
 
     def read_field(self, key, field):
         """Get issue's one field, as the adapter states it (text or empty).
@@ -1212,33 +1255,51 @@ class JiraHttpTransport:
             return ""
         if not isinstance(nxt, str):
             return None
-        query = urllib.parse.urlsplit(nxt).query if "://" in nxt \
-            else nxt.lstrip("?")
-        return query
+        # r27 (6): the query, whatever shape the link has -- absolute, a relative
+        # path with one, or the bare query. No query part = no cursor = unknown.
+        parts = urllib.parse.urlsplit(nxt)
+        query = parts.query
+        if not query and "=" in nxt and "/" not in nxt and "://" not in nxt:
+            query = nxt.lstrip("?")
+        return query or None
 
     def _automation_rules_of_project(self, rules):
-        """The rules whose own `ruleScopeARIs` are this project (or global)."""
+        """The rules whose own `ruleScopeARIs` reach this project.
+
+        r27 (6): a rule is left out only when ALL its scopes are project ARIs of
+        **other** projects -- any scope of this project, any non-project scope
+        (site-wide), or a scope that cannot be read keeps the rule in. An
+        unreadable scope list is unknown, never "another project's".
+        """
         try:
             project_id = self._project_id()
         except ifc.InterfaceRefused:
             return None
-        marker = "project/%s" % project_id
         out = []
         for one in rules:
             aris = one.get("ruleScopeARIs")
             if aris is None:
-                out.append(one)           # a global rule applies here
+                out.append(one)           # no scopes stated: it applies here
                 continue
             if not isinstance(aris, list):
                 return None
-            scopes = [str(entry) for entry in aris]
-            if not scopes:
+            if not aris:
                 out.append(one)
                 continue
-            if any(entry.endswith(marker) or ("/" + marker + "/") in entry + "/"
-                   for entry in scopes):
-                out.append(one)
+            scopes = [str(entry) for entry in aris]
+            projects = [self._scope_project(entry) for entry in scopes]
+            if all(pid and pid != project_id for pid in projects):
+                continue                  # every scope is another project's
+            out.append(one)
         return out
+
+    @staticmethod
+    def _scope_project(entry):
+        """The project id of a `...:project/<id>` ARI, or "" for any other scope."""
+        head, _sep, tail = str(entry).rpartition(":project/")
+        if not tail or not head:
+            return ""
+        return tail.split("/", 1)[0]
 
     def owner_account(self):
         """The owner's accountId as the config named it, or "" (r24 1).
@@ -1292,12 +1353,12 @@ def _state_map(states):
 
 
 def _masked(text):
-    """Text with anything the scanner names replaced, bounded (r25 6c).
+    """Text the platform said, or nothing when the scanner names anything (r27 5).
 
-    The platform's own error message is quoted in a refusal so an archived
-    project can be told from a screen error; anything in it that the outbound
-    scanner would name is masked first, and a scan that cannot be made leaves the
-    text out entirely.
+    The platform's own error message is quoted in a refusal so an archived project
+    can be told from a screen error; anything in it that the outbound scanner names
+    (a token on line 1 or line 9 alike) means the whole text is left out, and a
+    scan that cannot be made leaves it out too.
     """
     said = str(text or "").strip()
     if not said:
@@ -1307,13 +1368,8 @@ def _masked(text):
         result = scan_engine.scan_text(said)
     except Exception:                      # noqa: BLE001 - no text rather than a leak
         return ""
-    spans = sorted(((one.line, one.column, one.length)
-                    for one in getattr(result, "findings", ()) or ()),
-                   reverse=True)
-    for line, column, length in spans:
-        if line != 1:
-            continue           # bounded text: findings past line 1 leave it out
-        said = said[:max(column - 1, 0)] + "[redacted]" + said[column - 1 + (length or 0):]
+    if getattr(result, "findings", ()) or ():
+        return ""
     return said
 
 
@@ -1601,11 +1657,6 @@ class JiraTrackerAdapter:
         #: ticket's comments before it trusts the search. The answer is always a
         #: platform read; the memory only says where to look.
         self._seen = {}
-        #: For a comment this process wrote from a caller's **text** (not from a
-        #: ready note), the text itself: the writer hashed `text` + its key line,
-        #: and the found object must be hashed the same way (r26) -- the adapter's
-        #: own `comment: <ticket>` marker is not part of what was meant.
-        self._raw = {}
         self._bot = (getattr(transport, "scene", {}) or {}).get("bot", "agent")
         self._blocks = blocks_link(blocks_link_config)
         self._done = _statuses(done_statuses)
@@ -1878,16 +1929,40 @@ class JiraTrackerAdapter:
             answered = ""
         return answered or str(self._bot or "")
 
-    def moved_by_us(self, key, state):
-        """Did this harness's own account move `key` into `state`? (r26)
+    def moved_by_us(self, key, state, expected_version=None, not_before=None):
+        """Was the ticket's NEWEST status change this harness moving it to `state`?
 
-        The platform's change history, read at once (no search index), answered
-        by the account this credential writes as. A refusal is not an answer: the
-        caller treats it as "not known", never as ours.
+        r27 (3): the platform's change history, read at once (no search index),
+        and the move must be the last status change: by the account this
+        credential writes as, to the platform's word for `state`, from the word
+        for `expected_version` when one is stated, and not older than the attempt
+        (`not_before`) by more than five minutes of clock difference. An older
+        move of ours, reopened and then moved by somebody else, is not ours. A
+        refusal or an unreadable row is "not known", never "ours".
         """
-        return self._we_moved_it(key, state)
+        mover = self._mover()
+        if not mover:
+            return False
+        word = self._platform_word(state)
+        rows = [row for row in self._history(key)
+                if _text(row.get("field")).lower() == "status"]
+        if not rows:
+            return False
+        last = rows[-1]
+        if _text(last.get("to")) != word or _text(last.get("by")) != mover:
+            return False
+        if expected_version is not None \
+                and _text(last.get("from")) != self._platform_word(expected_version):
+            return False
+        if not_before:
+            moved_at = _moment(last.get("at_ms"))
+            began = _moment(not_before)
+            if moved_at is None or began is None or moved_at < began - 300:
+                return False
+        return True
 
     def _we_moved_it(self, key, state):
+        """Did our own account move this ticket to `state` at any time?"""
         mover = self._mover()
         if not mover:
             return False
@@ -1996,13 +2071,14 @@ class JiraTrackerAdapter:
             current = self.read_field(key, field)
             return ifc.Found(key=intent_key, remote_id=remote_id, kind=kind,
                              body_hash=_digest(current.value or ""))
-        if kind == "comment" and intent_key in self._raw:
-            # r26: the key was written from a caller's text by this process, and
-            # the writer hashed that text with its key line -- the object's own
-            # `comment: <ticket>` marker is the adapter's, not the caller's.
+        if kind == "comment":
+            # r27 (2): the hash is the PLATFORM's body with this adapter's own
+            # marker taken off -- the same function that puts it on -- so a
+            # comment cut or changed on the platform is not this write, and a
+            # restart (no memory) reads the same answer.
+            text = comment_text(body, intent_key)
             return ifc.Found(key=intent_key, remote_id=remote_id, kind=kind,
-                             body_hash=_digest(_body_with_key(
-                                 self._raw[intent_key], intent_key)))
+                             body_hash=_digest(_body_with_key(text, intent_key)))
         return ifc.Found(key=intent_key, remote_id=remote_id, kind=kind,
                          body_hash=_digest(body))
 
@@ -2035,10 +2111,10 @@ class JiraTrackerAdapter:
         if not _text(body).strip():
             raise ifc.InterfaceRefused(INTERFACE, "comment",
                                        ifc.ARGUMENT_MISSING, "no comment body")
-        note = body if kind_of_body(body) else comment_note(key, body)
-        if kind_of_body(body) is None:
-            # the caller's text, not a ready note: what the writer hashed
-            self._raw[intent_key] = body
+        # r27 (2): the marker is the adapter's own, put on exactly once -- so the
+        # platform's body, with that one marker off (`comment_text`), is the
+        # caller's text and the hash can be read back after a restart.
+        note = comment_note(key, body)
         try:
             row = self._row_for_key(intent_key, "comment")
         except ifc.InterfaceRefused as exc:

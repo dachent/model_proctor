@@ -312,8 +312,7 @@ CHANGE_TEXT = "the facts this record was issued for have moved"
 
 def _page(ticket, record, writer, adapter):
     """One page, keyed on the ticket and the record: the owner sees the change."""
-    body = jira_adapter.comment_note(
-        ticket,
+    body = (
         "\nthe closure record of %s is no longer current and has been cleared: "
         "%s.\nrecord: %s\nA Done is refused until a new record proves the "
         "ticket's acceptance text, its landed commit and its verdict again."

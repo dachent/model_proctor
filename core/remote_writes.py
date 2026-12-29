@@ -265,9 +265,6 @@ class Reading(NamedTuple):
     found: object
     compared: bool
     why: str
-    #: the ticket's own state settled the reading: absent while it stands on the
-    #: state before, or landed while it already reads the state meant (r26)
-    by_state: bool = False
 
 
 def _iso(stamp):
@@ -1057,18 +1054,25 @@ class RemoteWriter:
                     ours = False
                     if callable(mover):
                         try:
-                            ours = bool(mover(intent.target, state))
-                        except Exception:      # noqa: BLE001 - who moved it is unknown
+                            ours = bool(mover(intent.target, state,
+                                              intent.expected_version,
+                                              intent.created_at))
+                        except TypeError:
+                            try:
+                                ours = bool(mover(intent.target, state))
+                            except Exception:  # noqa: BLE001 - unknown, no guess
+                                ours = False
+                        except Exception:      # noqa: BLE001 - unknown, no guess
                             ours = False
                     if ours:
-                        # r26: the ticket reads the state this write meant, and
-                        # the platform's own history says this harness moved it
-                        # there -- the transition landed; only its note is not
-                        # visible yet (the search lags, the state does not).
+                        # r27 (3): the ticket reads the state this write meant,
+                        # and the platform's own history shows THIS move: the
+                        # newest status change, by our account, from the state it
+                        # stood on to the one meant, not older than the attempt.
                         return Reading("landed", None, False,
                                        f"the ticket reads {state!r} and this "
                                        f"harness moved it there: the write "
-                                       f"landed", True)
+                                       f"landed")
                     return Reading("doubt", None, False,
                                    f"the ticket already reads {state!r} while "
                                    f"neither the lookup nor the listing shows "
@@ -1085,15 +1089,13 @@ class RemoteWriter:
                                    f"nor the intended one ({state!r}): in doubt, "
                                    f"never absent, nothing is sent again")
                 if state is not None:
-                    # r26: the ticket reads exactly the state it stood on. A
-                    # state is not lagged the way a search is, so the write did
-                    # not land -- an absence the state itself settles, and the
-                    # settle window (which covers a lagging search) is not owed.
+                    # r27 (1): the ticket reads exactly the state it stood on, so
+                    # this transition did not land -- but the window still holds:
+                    # a request of ours under way may write a moment later.
                     return Reading("absent", None, False,
                                    f"not found, and the ticket still reads "
-                                   f"{reads!r}, the state it stood on", True)
-                return Reading("absent", None, False, "not found", 
-                               bool(uses_listing and listing is not None))
+                                   f"{reads!r}, the state it stood on")
+                return Reading("absent", None, False, "not found")
             return Reading("doubt", None, False,
                            f"the lookup answered {exc.code}: "
                            f"{(exc.detail or '')[:200]}")
@@ -1150,7 +1152,7 @@ class RemoteWriter:
             ) from None
         return marker.get("state") not in (None, "none")
 
-    def settle(self, adapter, intent, lease, state=None, sweep=False):
+    def settle(self, adapter, intent, lease, state=None):
         """One intent, one lookup: LANDED/CONFIRMED, NOT_FOUND, or doubt.
 
         Two questions, not one (r8 a3): the **target** is demanded unless this
@@ -1207,13 +1209,11 @@ class RemoteWriter:
             return self._land(stored, None, current, reading.why)
         if reading.verdict == "absent":
             _kinds, uses_listing = _expected(stored.kind, adapter)
-            # r26: an absence the ticket's own state or its own listing settled
-            # is final in a **sweep** -- those reads do not lag the way the
-            # search does. Inside an act (the send that just returned) the
-            # settle window still holds, so one close never writes twice.
-            return self._not_found(adapter, stored, lease, current,
-                                   uses_listing,
-                                   by_state=bool(reading.by_state and sweep))
+            # r27: the settle window covers a request STILL UNDER WAY (the client
+            # gave up at its timeout, the platform writes a moment later), not
+            # only a lagging search -- so an absence is final after
+            # `settle_seconds` whatever read it, in a sweep too.
+            return self._not_found(adapter, stored, lease, current, uses_listing)
         self._ensure_note(adapter, stored)
         if not attempted and not reading.compared:
             return self._doubt(
@@ -1512,7 +1512,7 @@ class RemoteWriter:
                                     "nothing is sent again"))
 
     def _not_found(self, adapter, stored, lease, current,
-                   uses_listing=False, by_state=False):
+                   uses_listing=False):
         if self._lease_process_lives(stored):
             return self._doubt(stored, "a process of the attempt's lease lives: "
                                        "in doubt", current)
@@ -1521,13 +1521,12 @@ class RemoteWriter:
             return self._doubt(stored, "the attempt never returned, so the mark "
                                        "is set now: in doubt",
                                self.result(stored.intent_id))
-        if not by_state:
-            age = self._clock() - _epoch(current.written_at)
-            if age < self.settle_seconds:
-                return self._doubt(stored, f"not found, but the call returned "
-                                           f"{age:.0f}s ago, under "
-                                           f"{self.settle_seconds:g}s: in doubt",
-                                   current)
+        age = self._clock() - _epoch(current.written_at)
+        if age < self.settle_seconds:
+            return self._doubt(stored, f"not found, but the call returned "
+                                       f"{age:.0f}s ago, under "
+                                       f"{self.settle_seconds:g}s: in doubt",
+                               current)
         self._sleep(SETTLE_GAP_SECONDS)
         try:
             _lookup(adapter, stored)
@@ -1822,8 +1821,7 @@ class RemoteWriter:
                 with self.holding() as lease:
                     self._held_owner = lease.owner_id
                     try:
-                        outcomes.append(self.settle(adapter, intent, lease,
-                                                    sweep=True))
+                        outcomes.append(self.settle(adapter, intent, lease))
                     finally:
                         self._held_owner = None
             except RemoteWriteRefused as exc:
