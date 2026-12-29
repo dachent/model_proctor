@@ -966,14 +966,29 @@ class GrammarTableTest(unittest.TestCase):
                                 "%s %s: %r" % (name, label, text))
 
     def test_a_name_with_trailing_punctuation_or_markdown_is_still_a_hit(self):
-        """73/74: `,` `)` `;` `.`, the marks a note wraps it in, and a JSON array."""
+        """73/74/77: `,` `)` `;` `.`, the marks a note wraps it in, a JSON array,
+        and a line end between the name and its value."""
         marks = ("%s=%s,", "%s=%s)", "%s=%s;", "%s=%s.",
-                 "`%s`: `%s`", "**%s:** %s", '{"%s": ["%s"]}')
+                 "`%s`: `%s`", "**%s:** %s", '{"%s": ["%s"]}',
+                 "%s\n= %s", "%s\n=\n%s", "%s:\n%s", "%s\n: %s")
         for name in self.NAMES:
             for shape in marks:
                 text = shape % (name, self.VALUES[0])
                 self.assertTrue(self.mod.scan_text(text).rules,
                                 "%s: %r" % (name, text))
+
+    def test_a_line_end_is_no_break_for_the_schemes(self):
+        """77: the gate joins fields with a newline; `bearer` crosses, `token` not."""
+        import base64
+        token = self.VALUES[0]
+        self.assertIn("bearer-token",
+                      self.mod.scan_text("bearer\n" + token).rules)
+        self.assertEqual(self.mod.scan_text("token\n" + token).rules, [])
+        self.assertEqual(self.mod.scan_text(
+            "the token\n" + "supercalifragilisticexpialidocious").rules, [])
+        basic = base64.b64encode(b"user:password").decode()
+        self.assertIn("basic-auth", self.mod.scan_text(
+            "Authorization:\nBasic " + basic).rules)
 
     def test_a_curl_pair_with_an_at_sign_or_a_continued_line_is_a_credential(self):
         """74: Jira's own form — an email user, `@`/`/` in the password, and a
@@ -989,6 +1004,23 @@ class GrammarTableTest(unittest.TestCase):
                      "curl -sS \\\n  -u " + pair + " \\\n  https://x"):
             self.assertIn("basic-credential", self.mod.scan_text(text).rules,
                           text)
+
+    def test_the_everyday_flag_and_empty_side_forms_are_credentials(self):
+        """78: `--token=<v>`, `--bearer=<v>`, `--oauth2-bearer=<v>`, and one
+        empty side when the other side is a token."""
+        import base64
+        token = self.VALUES[0]
+        for text in ("--token=" + token, "--bearer=" + token,
+                     "--oauth2-bearer=" + token,
+                     "curl -u " + token + ": https://x",
+                     "curl -u :" + token + " https://x",
+                     "https://:" + token + "@host/x",
+                     "Authorization: Basic " + base64.b64encode(
+                         (token + ":").encode()).decode()):
+            self.assertTrue(self.mod.scan_text(text).rules, text)
+        # a bare name writes no `=` and a word is no token on an empty side
+        self.assertEqual(self.mod.scan_text("token=" + token).rules, [])
+        self.assertEqual(self.mod.scan_text("curl -u word: https://x").rules, [])
 
     def test_a_quoted_curl_pair_is_a_credential(self):
         """73: `curl -u "user:pass"` and `--user='user:pass'`."""

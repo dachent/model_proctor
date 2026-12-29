@@ -68,12 +68,17 @@ _WORD = "KEY"      # a name in the join: no constant folding (54)
 # cost the square of its length (4k 0.09 s, 8k 0.39 s, 16k 1.41 s; 1 MiB an
 # hour). One run costs its own length once.
 _NAME = r"A-Za-z0-9_.\-"
-# The gap between a name, its sign and its value is ONE run: spaces (never a
-# line end), quotes of every kind, brackets and a backslash from escaped JSON.
-# The two sets are disjoint, so each character has exactly one way to match;
-# two runs beside each other would split a run of spaces in as many ways as it
-# has characters, which is the other half of the same fault.
+# The gap between a name, its sign and its value is ONE run: whitespace,
+# quotes of every kind, brackets and a backslash from escaped JSON.
+# 77: whitespace here includes a line end. The outbound gate joins the fields
+# of one write with a newline on purpose, so a name in one field and its
+# `= value` in the next are one assignment (`api_key\n= <key>`), and the
+# engine before O42 read them that way. The two sets are disjoint, so each
+# character has exactly one way to match; two runs beside each other would
+# split a run of spaces in as many ways as it has characters, which is the
+# other half of the same fault.
 _H = r"[^\S\r\n]"
+_SPACE = r"\s"
 # 73: a backtick and a Markdown `*` stand where a name or a value is marked
 # up (`API_KEY`: `…`, **password:** …), so the gap takes them too.
 _CLOSERS = r"[\"'`*\]\(\)\}\>]"
@@ -87,8 +92,11 @@ _B64 = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 # escaped-JSON form `\"api_key\": \"…\"`. A bare backslash ends the gap, so a
 # regex written as text (`bearer\s+…`) is not read as a name and a value.
 _ESC = r"\\[\\\"'\[\]]"
-_GAP = r"(?:%s|%s|%s)*" % (_H, _CLOSERS_OPEN, _ESC)
-_GAP_PLAIN = r"(?:%s|%s|%s)*" % (_H, _CLOSERS, _ESC)
+_GAP = r"(?:%s|%s|%s)*" % (_SPACE, _CLOSERS_OPEN, _ESC)
+_GAP_PLAIN = r"(?:%s|%s|%s)*" % (_SPACE, _CLOSERS, _ESC)
+# 78: a flag writes its value after `=`, one more disjoint set; `_bearer_ok`
+# refuses it for a name that is no flag, so `token=<v>` stays what it was.
+_GAP_FLAG = r"(?:%s|%s|%s|=)*" % (_SPACE, _CLOSERS, _ESC)
 _SIGN = r"[=:][=:]*>?"
 
 
@@ -204,26 +212,30 @@ RULES = (
      (r"(?i)(?<![%s])%s(?P<keyname>%s)%s%s%sbasic%s%s"
       % (_NAME, _name_word(_NAME_WORDS["basic-auth"]), _name_run(),
          _GAP_PLAIN, _SIGN, _GAP_PLAIN, _GAP_PLAIN, _value(8)))),
-    # 62/73/74: `curl -u`, `--user`, `--user=`, no space after the flag, a
+    # 62/73/74/78: `curl -u`, `--user`, `--user=`, no space after the flag, a
     # quoted pair (`curl -u "user:pass"`), and a URL that carries a user and a
     # password before its host. The curl arm has a value of its own: `@` is a
-    # URL's userinfo delimiter, never curl's, so `-u me@example.invalid:<token>`
-    # and a password carrying `@` or `/` are read; the URL arm is unchanged.
+    # URL's userinfo delimiter, never curl's, so a mail address may stand before
+    # the colon of a `-u` pair (`<mail>@<host>:<token>`), and a password may
+    # carry `@` or `/`. 78: one side may be empty
+    # (`-u <token>:`, `-u :<pat>`, `https://:<pat>@host`) when the other is long
+    # enough to be a token; `_pair_ok` decides, and the placeholders stay free.
     # The flag arm is judged afterwards against the command it stands in (`curl`
     # must be there, over continued lines), so `docker -u` is not a curl.
     ("basic-credential",
      (r"(?i)(?<![%s])(?:(?:-{1,3}user|-u)(?:=%s|%s)"
-      r"(?P<curl_value>[^:\s\\\"'`<>]+:[^\s\\\"'`<>]{3,})"
+      r"(?P<curl_value>[^:\s\\\"'`<>]*:[^\s\\\"'`<>]*)"
       r"|[a-z][a-z0-9+.-]{1,12}://"
-      r"(?P<value>[^:/\\\s@\"']+:[^@\\\s/\"']{3,}))"
+      r"(?P<value>[^:/\\\s@\"']*:[^@\\\s/\"']*))"
       % (_NAME, _GAP, _GAP))),
-    # 62/69/70: the scheme is a name token followed by a gap, one run each.
+    # 62/69/70/78: the scheme is a name token followed by a gap, one run each.
     # `Token` is a scheme only as a flag or where `Authorization` names the
-    # header (`_bearer_ok`); a bare `token` in prose is no bearer.
+    # header (`_bearer_ok`); a bare `token` in prose is no bearer. 78: a flag
+    # writes its value after `=` (`--token=<v>`, `--oauth2-bearer=<v>`).
     ("bearer-token",
      (r"(?i)(?<![%s])%s(?P<keyname>%s)%s%s"
       % (_NAME, _name_word(_NAME_WORDS["bearer-token"], piece=True),
-         _name_run(), _GAP_PLAIN, _value()))),
+         _name_run(), _GAP_FLAG, _value()))),
     ("aws-secret-access-key",
      _assigned(_NAME_WORDS["aws-secret-access-key"], floor=40)),
     ("provider-key-assignment", _assigned(_CRED_WORDS)),
@@ -518,7 +530,38 @@ def _basic_has_secret(value):
     except (ValueError, UnicodeDecodeError):
         return False
     user, colon, password = decoded.partition(":")
-    return bool(colon) and bool(user) and len(password.strip()) >= 3
+    if not colon:
+        return False
+    if user and password:
+        return len(password.strip()) >= 3
+    # 78: `Basic` of `<token>:` — one empty side, the other a token
+    return _token_like((user or password).strip())
+
+
+def _token_like(text):
+    """A long run of token characters: letters, digits and `._~+/=+-` (78)."""
+    return len(text) >= 16 and all(
+        one.isalnum() or one in "._~+/=+-" for one in text)
+
+
+def _pair_ok(value):
+    """A user and a password, or one empty side that is a token (78).
+
+    `curl -u <token>:` and `-u :<pat>` are everyday: the colon is there and one
+    side says nothing. Then the other side must be long enough to be a token —
+    the bearer rule's own floor — and shaped like one, because binary noise in
+    a compiled module is no more a token than a word is. A pair of placeholders
+    is documentation and stays free (64).
+    """
+    user, colon, password = (value or "").partition(":")
+    if not colon:
+        return False
+    if _placeholder_pair(value):
+        return False
+    user, password = user.strip(), password.strip()
+    if user and password:
+        return len(password) >= 3
+    return _token_like(user or password)
 
 
 def _basic_span(match):
@@ -604,19 +647,25 @@ def _basic_credential_ok(facts, start):
     return "://" in head or _curl_before(facts, start)
 
 
-def _bearer_ok(name, facts, start):
-    """`Bearer` anywhere; `Token` as a flag or under `Authorization` (69/70/75).
+def _bearer_ok(name, facts, start, gap=""):
+    """`Bearer` anywhere; `Token` as a flag or under `Authorization` (69/70/75/77).
 
     A line that ends with the word `token` and a long word on the next line is
-    no credential; `--token <value>` is a flag that names a credential; the
-    scheme `Token` otherwise belongs to an Authorization header, whose first
-    place on the line `_LineFacts` finds once.
+    no credential, so `token` never crosses a line end; `bearer` does, because
+    the outbound gate joins the fields of one write with a newline on purpose.
+    `--token <value>` is a flag that names a credential; the scheme `Token`
+    otherwise belongs to an Authorization header, whose first place on the line
+    `_LineFacts` finds once.
     """
     lowered = (name or "").lower()
+    if "=" in gap and not lowered.startswith("-"):
+        return False          # `token=<v>`: a flag writes `=`, a bare name not
     if "bearer" in lowered:
         return True
     if lowered.startswith("-"):
         return True
+    if "\n" in gap or "\r" in gap:
+        return False
     found = facts.first("authorization", facts.index(start))
     return found != -1 and found < start
 
@@ -661,18 +710,17 @@ def _scan_one(text, allow, allow_markers, path, reviewed=None):
                         continue
                 elif rule == "basic-credential":
                     # 62: the text is already user:password (curl -u, a URL's own);
-                    # 64: a pair of placeholders is documentation, not a secret
-                    user, colon, password = (value or "").partition(":")
-                    if not colon or not user or len(password.strip()) < 3:
-                        continue
-                    if _placeholder_pair(value):
+                    # 64: a pair of placeholders is documentation, not a secret;
+                    # 78: one empty side is a token when the other is long
+                    if not _pair_ok(value):
                         continue
                     if not _basic_credential_ok(facts, _basic_span(match)[1]):
                         continue
                 elif value is not None:
                     if rule == "bearer-token" and not _bearer_ok(
                             match.groupdict().get("keyname"), facts,
-                            match.start("value")):
+                            match.start("value"),
+                            source[match.end("keyname"):match.start("value")]):
                         continue
                     if _whole_token_marker(value, markers):
                         continue
