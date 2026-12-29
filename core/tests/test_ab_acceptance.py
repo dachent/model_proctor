@@ -143,7 +143,8 @@ class HonestSprints(Case):
         made += [renamed(CLOSE, SHUT), row(WEIGH, "newly_skipped"), row(POSIX, "changed"),
                  row(R1, "changed")]
         out["every kind"] = Evidence(line.pr(21, kinds, made)).set(WEIGH, "skipped") \
-            .set(POSIX, "skipped", "ar").output(R1, b'{"r1": 2}\n')
+            .set(POSIX, "skipped", "ar").output(
+                R1, lib._output("R1", verdict="PASS", status="fail"))
 
         line, main = shop.line(), None
         main = line.head
@@ -571,7 +572,8 @@ class Declared(Case):
             "added skip": sprint(NEW_TRAY, row(TRAY, "added"), row(CARRY, "newly_skipped"))
             .set(CARRY, "skipped"),
             "skip ends": sprint(NEW_SOURCE, row(POSIX, "changed")).set(POSIX, "skipped", "ar"),
-            "output changed": sprint(NEW_SOURCE, row(R3, "changed")).output(R3, b"\x00\xfe"),
+            "output changed": sprint(NEW_SOURCE, row(R3, "changed")).output(
+                R3, lib._output("R3", verdict="PASS", status="fail")),
             "output added": sprint(NEW_SOURCE, row(R3, "added")).output(R3, None, "ar"),
             "output dropped": sprint(NEW_SOURCE, row(R3, "dropped")).output(R3, None),
         }
@@ -649,7 +651,8 @@ class NotCovered(Case):
             "dropped file": sprint({LABEL: None}),
             "dropped under changed": sprint(shorter, row(CRATE, "changed")),
             "added": sprint(NEW_TRAY),
-            "output": sprint(NEW_SOURCE).output(R1, b"other"),
+            "output": sprint(NEW_SOURCE).output(
+                R1, lib._output("R1", verdict="PASS", status="fail")),
             "skip under changed": sprint(NEW_BASKET, row(BASKET, "changed"))
             .set(WEIGH, "skipped"),
             "skip for the file": sprint(NEW_BASKET, row(BASKET, "changed"),
@@ -773,8 +776,10 @@ class NoiseLateAndWaived(Case):
         line = shop.line().pr(11, {**NEW_BASKET, TEXT: "{}\n"}, late)
         out = {
             "noisy test": noisy,
-            "noisy output": quiet(shop).output(R3, b"noise", "r"),
-            "noise waived": quiet(shop).output(R3, b"noise", "r").waive(R3),
+            "noisy output": quiet(shop).output(
+                R3, lib._output("R3", verdict="PASS", status="fail"), "r"),
+            "noise waived": quiet(shop).output(
+                R3, lib._output("R3", verdict="PASS", status="fail"), "r").waive(R3),
             "late": after(), "late, waived": after().waive(BASKET),
             "rewritten": Evidence(line.pr(12, {path: json.dumps(late + [row(TEXT, "changed")])})),
             "waived": edited(shop).waive(BASKET),
@@ -1276,6 +1281,56 @@ class WaivedOutput(unittest.TestCase):
         out = evidence.go()
         self.assertEqual(out.verdict, NOT_MEASURED, str(out))
         self.assertIn("output:" + R1, json.dumps(out.json))
+
+    # 78: every copy that exists in an arm is judged by itself, whatever the
+    # path's own item says and however the arms differ
+
+    def test_a_candidate_copy_that_is_unusable_is_named_on_its_own(self):
+        """Red: B's half-written file is only `changed`, and a declared or
+        waived change lets an unusable output through."""
+        evidence = self.scene()
+        evidence.output(R1, lib._output("R1", verdict="FAIL"), arms="b")
+        evidence.waive(R1, source="github:comment:4712")
+        out = evidence.go()
+        self.assertEqual(out.verdict, NOT_MEASURED, str(out))
+        self.assertIn("output:" + R1, json.dumps(out.json))
+
+    def test_a_new_output_that_is_unusable_is_named_on_its_own(self):
+        """Red: a file new in B and half-written is only `added`, and its
+        waiver lets it through."""
+        evidence = self.scene()
+        evidence.output(R1, None, arms="ar")
+        evidence.output(R1, lib._output("R1", verdict="FAIL"), arms="b")
+        evidence.waive(R1, source="github:comment:4713")
+        out = evidence.go()
+        self.assertEqual(out.verdict, NOT_MEASURED, str(out))
+        self.assertIn("output:" + R1, json.dumps(out.json))
+
+    def test_a_listed_file_that_cannot_be_read_is_named_on_its_own(self):
+        """Red: a path the manifest lists and the folder no longer yields is
+        skipped without a word (the OS failure is the only part mocked)."""
+        import os
+        import pathlib
+        import sys
+        from unittest import mock
+        sys.path.insert(0, os.path.dirname(os.path.dirname(
+            os.path.abspath(__file__))))
+        import sprint_ab
+
+        class Unreadable(pathlib.Path):
+            _flavour = type(pathlib.Path())._flavour
+
+            def read_bytes(self):
+                if self.name == "r1.json":
+                    raise OSError("gone")
+                return pathlib.Path.read_bytes(self)
+
+        evidence = self.scene()
+        record = sprint_ab.collect(evidence.write())
+        with mock.patch.object(sprint_ab, "Path", Unreadable):
+            result = sprint_ab.compare(record)
+        self.assertEqual(result.verdict, NOT_MEASURED, str(result.items))
+        self.assertIn("output:" + R1, json.dumps(result.items))
 
 
 if __name__ == "__main__":

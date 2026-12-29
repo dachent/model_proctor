@@ -784,29 +784,27 @@ def compare(record_source, waivers: Optional[Dict[str, str]] = None) -> Result:
     declared = Declared(facts, moved, outputs)
     for item, state in repeats.items():
         result.items[item] = NOT_MEASURED_ITEM
-    # 76: an output's own judgement is an item of the compare, under the name
-    # the owner waives. A file missing from an arm, or one that differs between
-    # the arms, is already that path's own item (missing, changed, noise), and
-    # its waiver covers it; a file the three arms hold the same and that is not
-    # the document it must be is named on its own as `output:<path>`, so the
-    # owner sees it in the brief and no missing-file waiver covers it.
+    # 76/78: an output's own judgement is an item of the compare, under the name
+    # the owner waives, and every copy that EXISTS in an arm is judged by
+    # itself: one that is not the document it must be — half-written, a FAIL, a
+    # file new in the candidate — or one the manifest lists and that cannot be
+    # read, is `output:<path>`, not measured, and needs the owner's own waiver,
+    # whatever the path's own item says. Only a copy missing from an arm is
+    # covered by that arm's missing item.
     for path in outputs:
         if not replay_suite.is_replay_output(path):
             continue          # a plain output keeps the compare's own rule
-        if any(path not in (arm.get("outputs") or {}) for arm in (a, b)):
-            continue          # missing: the missing item is the judgement
-        copies = []
+        judged = []
         for arm in (a, r, b):
+            if path not in (arm.get("outputs") or {}):
+                continue      # missing here: this arm's own item is the answer
             try:
-                copies.append((Path(arm.get("folder") or "")
-                               / path).read_bytes())
+                judged.append(replay_suite.judge_output(
+                    (Path(arm.get("folder") or "") / path).read_bytes()))
             except OSError:
-                copies.append(None)
-        if any(one is None for one in copies) or len(set(copies)) != 1:
-            continue          # differing bytes: the path's own item decides
-        if replay_suite.judge_output(copies[0]) == replay_suite.GOOD:
-            continue
-        result.items["output:%s" % path] = NOT_MEASURED_ITEM
+                judged.append(replay_suite.UNUSABLE)   # listed, unreadable
+        if any(one != replay_suite.GOOD for one in judged):
+            result.items["output:%s" % path] = NOT_MEASURED_ITEM
     if failing_b:
         result.items.update({name: CHANGED for name in failing_b})
         return _stop(result, FAIL, "item_failed",
