@@ -71,6 +71,9 @@ class F(ja.SceneTransport):
         def go():
             if self.scene.get("not_offered"):
                 raise RuntimeError("not offered")
+            # r28: the platform states WHEN a move happened; the writer's
+            # "moved since the attempt" rule reads it
+            self.scene["now_ms"] = time.time()
             return ja.SceneTransport.transition(self, key, state)
         return self._w("transition", go)
 
@@ -293,7 +296,7 @@ class Mutants(Base):
     GUARDS = (
         ("jira_adapter.py", 'if rows is None:\n            return None'),
         ("jira_adapter.py", 'if intent_key_in(_body_of(row)) == intent_key]'),
-        ("jira_adapter.py", 'if ticket.state != word and not ours_before:'),
+        ("jira_adapter.py", 'if ticket.state != word:'),
         ("jira_adapter.py", 'if str(expected_version) != before.version:'),
         ("jira_adapter.py", 'if expected_version is None or str(expected_version)'
                             ' != current.version:'),
