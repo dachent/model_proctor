@@ -23,3 +23,10 @@ Tree: my own clone, detached at `effaf76c`, clean before and after every run. Cu
 **HOLDS for its own sentence** — a red PR and a green twin, both carrying the owner's approval, on both host forms: the red is refused naming `suites` beside `run_not_success`, the green passes with no reason, and each of the bar's rules (job, run) reds its own reason when cut (`audit-ja16`). It does **not** cover the double count the repair fixes: the scene's rule asks for one approval, so the repair is carried by no node — the gap is the scene's count, not the node's assertions.
 
 DONE
+
+## The lead's correction to finding 1
+
+The repair has a node: `RedGreenTwin.test_a_green_head_without_the_owners_approval_is_refused`
+(the rule asks for two approvals, the third PR has no owner's approval). With
+`len(counted) + 1` put back it is red on GitHub, `AssertionError: True is not
+false : []`, and green with the repair. Finding 1 ran only the first node.
