@@ -132,18 +132,29 @@ class Installed(unittest.TestCase):
         self.host.stdin.flush()
         return json.loads(self.host.stdout.readline())
 
-    def credentials(self, argv):
+    def credentials(self, argv, tracker_argv=None):
         path = self.tmp / "credentials.json"
+        profiles = {"code-host": argv,
+                    "jira": tracker_argv or [sys.executable, "-c", "print()"]}
         path.write_text(json.dumps({"profile": "code-host",
-                                    "profiles": {"code-host": argv}}),
-                        encoding="utf-8")
+                                    "profiles": profiles}), encoding="utf-8")
         return path
 
     def transports(self):
+        # r24 (13)/r33: the tracker's transport is the shipped REST v3 one; the
+        # installer refuses `tracker_transport`, and the code host keeps its own
         path = self.tmp / "transports.json"
         path.write_text(json.dumps({
-            "tracker_transport": "kimi_fixtures:tracker_transport",
             "code_transport": "kimi_fixtures:code_transport"}), encoding="utf-8")
+        return path
+
+    def tracker(self):
+        """The tracker's own names, as the owner sets them for a Jira site."""
+        path = self.tmp / "tracker.json"
+        path.write_text(json.dumps({
+            "tracker_site": "https://bvh-install-selftest.atlassian.net",
+            "tracker_account": "selftest@example.invalid",
+            "tracker_credential_profile": "jira"}), encoding="utf-8")
         return path
 
     def settings(self):
@@ -186,6 +197,7 @@ class Installed(unittest.TestCase):
              "--project", str(self.project),
              "--credentials", str(self.credentials(argv)),
              "--transports", str(self.transports()),
+             "--tracker", str(self.tracker()),
              "--settings", str(self.settings())],
             capture_output=True, text=True, encoding="utf-8", timeout=420,
             cwd=str(_REPO), env=self.env())
@@ -204,10 +216,12 @@ class Installed(unittest.TestCase):
                                    ["--config", config_path, "--once"]),
             capture_output=True, text=True, encoding="utf-8", timeout=300,
             cwd=str(_REPO), env=self.env())
-        try:
-            return done, json.loads(done.stdout)
-        except ValueError:
-            self.fail("no JSON report: %r" % (done.stderr[-800:],))
+        for stream in (done.stdout, done.stderr):
+            try:
+                return done, json.loads(stream)
+            except ValueError:
+                continue
+        self.fail("no JSON report: %r" % (done.stderr[-800:],))
 
     # -- the proof ---------------------------------------------------------
     def test_the_installed_form_starts_and_ticks(self):
@@ -228,21 +242,23 @@ class Installed(unittest.TestCase):
                          "argv only: no value is written")
         self.assertTrue(body["project_sha256"])
         done, report = self.first_tick(path)
-        self.assertEqual(done.returncode, 0,
-                         (done.stderr[-800:], json.dumps(report)[:1200]))
-        self.assertEqual(report["adapters"]["family"], "kimi-code")
-        self.assertEqual(report["adapters"]["tracker"], "JiraTrackerAdapter")
-        # the installed config pages once through the tracker: the whole path —
-        # family, gate, remote-write intents, the recorded platform
-        paged = [one for one in report["pages"]
-                 if one.get("code") == "release_changed"]
-        self.assertEqual(len(paged), 1, report["pages"])
+        # r33: the tracker is the shipped REST v3 one, so the release reaches the
+        # network and is refused before any request -- the credential profile the
+        # owner's mapping holds answers nothing, and the refusal names it. That is
+        # the furthest honest point offline: the site rule is https://<label>
+        # .atlassian.net, and no switch in the product points it at 127.0.0.1
+        # (the injected seam is refused outside the selftest token).
+        self.assertNotEqual(done.returncode, 0)
+        self.assertEqual(report.get("state"), "refused", report)
+        self.assertEqual(report.get("code"), "adapter_refused", report)
+        self.assertIn("credential profile 'jira' answered nothing",
+                      report.get("detail") or "", report)
+        # the stand-in's scene was never touched: nothing was written
         body_scene = json.loads(self.scene_path.read_text(encoding="utf-8"))
         comments = [row for ticket in body_scene["tickets"].values()
                     for row in ticket.get("comments") or ()
                     if "bvh:page:" in row["body"]]
-        self.assertEqual(len(comments), 1,
-                         "one page, written once: %s %s" % (comments, paged))
+        self.assertEqual(comments, [])
         # and the hash the installer wrote is the rule: a changed file is refused
         import adapters
         import interfaces as ifc

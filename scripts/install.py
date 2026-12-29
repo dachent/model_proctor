@@ -444,6 +444,12 @@ def main(argv=()):
         help="with --governor-release: a JSON file naming this machine's "
              "transports (module:attr)")
     parser.add_argument(
+        "--tracker", type=Path, default=None,
+        help="with --governor-release: a JSON file with the tracker's own names "
+             "(tracker_site https://<label>.atlassian.net, tracker_account, "
+             "tracker_credential_profile) -- the shipped REST v3 tracker, never "
+             "a transport factory")
+    parser.add_argument(
         "--settings", type=Path, default=None,
         help="with --governor-release: a JSON file of the governor settings an "
              "owner sets (targets, page_ticket, roster, cap, ...)")
@@ -490,6 +496,8 @@ def main(argv=()):
             forwarded += ["--credentials", str(args.credentials)]
         if args.transports is not None:
             forwarded += ["--transports", str(args.transports)]
+        if args.tracker is not None:
+            forwarded += ["--tracker", str(args.tracker)]
         if args.settings is not None:
             forwarded += ["--settings", str(args.settings)]
         if args.state_root is not None:
