@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import tempfile
+import time
 import unittest
 import uuid
 from pathlib import Path
@@ -775,6 +776,107 @@ class EveryRuleTest(unittest.TestCase):
         result = self.mod.scan_text("sk-\u200b" + "a" * 30)
         places = [(f.rule, f.column, f.length) for f in result.findings]
         self.assertEqual(len(places), len(set(places)), places)
+
+
+class InvisibleScaleTest(unittest.TestCase):
+    """68: an agent can fill a file with invisible characters; cost stays linear.
+
+    The mistake this guards against: a per-character test that rebuilds the
+    set of dropped positions makes a text with k invisibles cost k times its
+    length. At 1 MiB and 20,000 soft hyphens that is minutes, and the gate
+    never answers. The limit is generous on purpose — it fails a quadratic,
+    not a slow machine.
+    """
+
+    LIMIT = 60.0
+    MIB = 1 << 20
+
+    def setUp(self):
+        self.mod = load_engine()
+        self.tail = uuid.uuid4().hex + uuid.uuid4().hex[:8]
+        self.key = "".join(["s", "k", "-", "live", "-"]) + self.tail
+
+    def _body(self):
+        return ("abcdefghij" * (self.MIB // 10 + 1))[: self.MIB]
+
+    def _scan_within(self, text, label):
+        start = time.time()
+        result = self.mod.scan_text(text)
+        took = time.time() - start
+        self.assertLess(took, self.LIMIT, "%s took %.1fs" % (label, took))
+        self.assertIn("openai-style-key", result.rules, label)
+
+    def test_a_megabyte_without_invisible_characters(self):
+        self._scan_within(self._body() + " " + self.key, "none")
+
+    def test_a_megabyte_with_one_invisible_character(self):
+        text = self._body() + " " + "sk-live-" + "\u00ad" + self.tail
+        self._scan_within(text, "one")
+
+    def test_a_megabyte_with_twenty_thousand_invisible_characters(self):
+        chars = list(self._body())
+        step = len(chars) // 20000
+        for pos in range(0, len(chars), step):
+            chars[pos] = "\u00ad"
+        self._scan_within("".join(chars) + " " + self.key, "many")
+
+    def test_a_megabyte_of_only_invisible_characters(self):
+        self._scan_within("\u00ad" * self.MIB + " " + self.key, "all")
+
+
+class NameShapesTest(unittest.TestCase):
+    """67: a credential word anywhere in the name, in every assignment shape."""
+
+    NAMES = ("API_KEY", "FIREWORKS_API_KEY_PROD", "AZURE_CLIENT_SECRET_V2",
+             "AWS_SECRET_ACCESS_KEY", "AWS_SECRET_ACCESS_KEY_PROD",
+             "API_KEY_BACKUP", "JIRA_API_TOKEN", "MY_CLIENT_SECRET_9",
+             "auth_token_v2", "STRIPE_SECRET_KEY") 
+    SHAPES = {
+        "env": "%s=%s",
+        "json": '{"%s": "%s"}',
+        "escaped": 'payload = "{\\"%s\\": \\"%s\\"}"',
+        "yaml": "%s: %s",
+        "header": "X-Value: %s: %s",
+        "curl": "curl -H '%s: %s' https://x",
+    }
+
+    def setUp(self):
+        self.mod = load_engine()
+        self.value = "%032x" % 0x0123456789abcdef0123456789abcdef
+
+    def test_every_name_in_every_shape(self):
+        for name in self.NAMES:
+            for label, template in self.SHAPES.items():
+                text = template % (name, self.value)
+                self.assertTrue(self.mod.scan_text(text).rules,
+                                "%s %s: %r" % (name, label, text))
+
+    def test_the_harmless_twins_stay_free(self):
+        for text in ("API_KEY_NAME=prod-key-name-doc", "token_count=5",
+                     "api_key_name = default_provider_setting",
+                     "secret_santa_list=names-of-six-people",
+                     'note "the api key is in the vault"'):
+            self.assertEqual(self.mod.scan_text(text).rules, [], text)
+        self.assertEqual(self.mod.scan_text(
+            "api_key = fw_fixture_not_a_key").rules, [])
+        self.assertEqual(self.mod.scan_text(
+            '{"password": "synthetic-password-12345"}').rules, [])
+
+    def test_every_user_flag_spelling_and_escaped_basic(self):
+        import base64
+        pair = "admin:" + self.value
+        encoded = base64.b64encode(pair.encode()).decode()
+        for text in ("curl -u " + pair, "curl --user " + pair,
+                     "curl --user=" + pair,
+                     'payload = "{\\"Authorization\\": \\"Basic '
+                     + encoded + '\\"}"'):
+            self.assertTrue(self.mod.scan_text(text).rules, text)
+        # every invisible character of category Cf can hide a token
+        for invisible in ("\u00ad", "\u200b", "\u200d", "\u2060", "\ufeff",
+                          "\u2063"):
+            text = "sk-" + invisible + "a" * 30
+            self.assertIn("openai-style-key", self.mod.scan_text(text).rules,
+                          repr(invisible))
 
 
 if __name__ == "__main__":

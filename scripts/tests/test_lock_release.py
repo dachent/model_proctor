@@ -663,5 +663,84 @@ class EveryEntry(unittest.TestCase):
         self.assertIn("probe outcome possible", result["reason"])
 
 
+    def test_the_decision_needs_a_file_probed_at_all(self):
+        """jc-7 (2): the owner try refused and **no file** — a folder is not a lock.
+
+        `test_an_empty_release_is_never_set` cannot isolate the `files >= 1` term
+        (an empty release also has no owner file, so the owner try is
+        `not_attempted` first). This one fakes the owner try refused and leaves
+        no file: only the term decides.
+        """
+        result = self.mod.decide_lock({
+            "acl_applied": True, "probe": {"outcome": "refused"},
+            "owner_probe": {"outcome": "refused"},
+            "entries": {"probed": 1, "folders": 1, "files": 0, "allowed": [],
+                        "allowed_count": 0, "untried": [],
+                        "untried_count": 0}})
+        self.assertFalse(result["set"], result)
+        self.assertIn("holds no file", result["reason"])
+
+
+    def test_a_file_added_after_apply_lock_is_probed(self):
+        """jc-7 r24 (1): the walk is taken afresh, never from the apply's map.
+
+        A file that appears between `apply_lock` and the probe carries no deny ACE
+        and is writable; passing `record["targets"]` down freezes the set the lock
+        *saw*, so the file is never probed and the lock can read set. Here the
+        apply's map is made to lack a file the folder holds (the frozen set), and
+        the walk must still reach it.
+        """
+        late = self.release / "late.txt"
+        late.write_text("late\n", encoding="utf-8")
+        real = self.mod.apply_lock
+
+        def apply_without_late(release, principal=None):
+            record = real(release, principal)
+            record["targets"].pop(str(late), None)   # the map the lock *saw*
+            return record
+
+        self.mod.apply_lock = apply_without_late
+        try:
+            result = self.mod.set_lock(self.release)
+            self.locked = True
+            self.previous = result.get("previous")
+        finally:
+            self.mod.apply_lock = real
+        self.assertIn(str(late),
+                      [one["path"] for one in self.mod._targets(self.release)],
+                      "the file is in the folder")
+        self.assertEqual(result["entries"]["probed"], 7, result["entries"])
+        self.assertEqual(result["entries"]["files"], 5, result["entries"])
+
+    def test_an_untried_probe_is_tried_again(self):
+        """jc-7 r24 (2): a file held for a moment is tried again, not called untried.
+
+        A scanner or another process holding one file makes its probe answer
+        neither refused nor allowed; a few tries inside a short limit decide it.
+        """
+        self.lock()
+        real = self.mod.probe_write
+        target = str(self.release / "sub" / "second.txt")
+        calls = {"n": 0}
+
+        def flaky(path):
+            if str(path) == target and calls["n"] < 2:
+                calls["n"] += 1
+                return {"target": str(path), "operation": "write",
+                        "write_attempted": True, "method": "append",
+                        "outcome": "unknown", "detail": "sharing violation"}
+            return real(path)
+
+        self.mod.probe_write = flaky
+        try:
+            entries = self.mod.probe_release(self.release)
+        finally:
+            self.mod.probe_write = real
+        self.assertEqual(calls["n"], 2, calls)
+        self.assertEqual(entries["untried_count"], 0, entries)
+        self.assertEqual(entries["refused"], entries["probed"], entries)
+        self.assertTrue(self.decision(entries)["set"], entries)
+
+
 if __name__ == "__main__":
     unittest.main()
