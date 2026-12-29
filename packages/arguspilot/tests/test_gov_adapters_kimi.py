@@ -161,6 +161,64 @@ class Build(World):
         self.assertEqual(family.tracker._transport.owner, "the-owner")
         self.assertEqual(family.tracker.platform_word("DONE"), "Done")
 
+    def test_the_project_s_word_is_sent_and_its_read_back_confirms(self):
+        """r37 (audit-jb14 5): `tracker.states` in a READ-BACK, end to end.
+
+        An invented project: its done word is `Erledigt`, and the harness's DONE
+        is that word. The transition sends the PROJECT's word (never the harness
+        one), the read-back of `Erledigt` confirms it -- and a platform that
+        answers another word is not confirmed, by name.
+        """
+        self.project = fx.project_file(self.tmp, tracker={
+            "kind": "jira", "url": "https://tracker.example.test/jira",
+            "project": "DEMO", "owner": "the-owner",
+            "states": {"DONE": "Erledigt"},
+            # two done words: the harness's DONE is NOT the only one, so the
+            # one-word default cannot stand in for the project's own map (the
+            # node is red when `states` is dropped)
+            "statuses": {"workable": ["In Progress"],
+                         "done": ["Erledigt", "Geschlossen"],
+                         "held": ["Waiting"]}},
+            selection={"keys": ["DEMO-1"]})
+        self.write_scene(key="DEMO-1", state="In Progress")
+        family = self.build()
+        delivery = family.tracker.transition("DEMO-1", "DONE",
+                                             "jira:comment:1", "bvh:r37:one")
+        self.assertEqual(delivery.state, "read_back", delivery)
+        self.assertEqual(delivery.read_back, "Erledigt",
+                         "the read-back is the project's word")
+        self.assertEqual(self.sent_words(), ["Erledigt"],
+                         "the platform was sent the project's word, never DONE")
+
+    def test_another_word_in_the_read_back_is_not_confirmed_by_name(self):
+        self.project = fx.project_file(self.tmp, tracker={
+            "kind": "jira", "url": "https://tracker.example.test/jira",
+            "project": "DEMO", "owner": "the-owner",
+            "states": {"DONE": "Erledigt"},
+            # two done words: the harness's DONE is NOT the only one, so the
+            # one-word default cannot stand in for the project's own map (the
+            # node is red when `states` is dropped)
+            "statuses": {"workable": ["In Progress"],
+                         "done": ["Erledigt", "Geschlossen"],
+                         "held": ["Waiting"]}},
+            selection={"keys": ["DEMO-1"]})
+        # the platform takes the call and keeps its own word: KEEP_STATE
+        self.write_scene(key="DEMO-1", state="In Progress",
+                         ticket={"keep_state": True})
+        family = self.build()
+        delivery = family.tracker.transition("DEMO-1", "DONE",
+                                             "jira:comment:1", "bvh:r37:two")
+        self.assertEqual(delivery.state, "mismatch", delivery)
+        self.assertIn("In Progress", delivery.mismatch or "")
+        self.assertIn("Erledigt", delivery.mismatch or "")
+
+    def sent_words(self, key="DEMO-1"):
+        """The status words the stand-in was asked to move to (its history)."""
+        body = json.loads(self.scene_path.read_text(encoding="utf-8"))
+        ticket = body["tickets"][key]
+        return [one.get("to") for one in ticket.get("history") or ()
+                if one.get("field") == "status"]
+
     def test_one_construction_is_reused_and_no_second_copy_is_made(self):
         """The family hands out the same three objects; nothing builds a copy."""
         family = self.build()
