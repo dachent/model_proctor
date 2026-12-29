@@ -19,6 +19,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import gov_kit  # noqa: E402
 
@@ -328,8 +329,24 @@ class InstalledTick(_InstalledWorld):
         self.assertNotIn("tracker_transport", block)
         self.assertTrue(body["project_sha256"])
         # the stand-in: the page ticket and a board it can answer
+        import host_instances
         import jira_double
         import tick
+        # the governor runs in this process: without the test's own user folder
+        # it would read the bearer and the instances of the user's real host
+        own = mock.patch.dict(os.environ, self.env())
+        own.start()
+        self.addCleanup(own.stop)
+        # (the default places are read once, when the module is first loaded)
+        places = mock.patch.multiple(
+            host_instances, DEFAULT_ROOT=self.instances,
+            DEFAULT_TOKEN=self.home / ".kimi-code" / "server.token")
+        places.start()
+        self.addCleanup(places.stop)
+        seen = host_instances.HostInstances()
+        for place in (seen.root, seen.token_path):
+            self.assertIn(self.home.resolve(), Path(place).resolve().parents,
+                          "the tick would read a host outside the test's folder")
         world = jira_double.condition_world()
         world["tickets"][self.PAGE_TICKET] = {"status": "CODING"}
         double = jira_double.JiraHttpDouble(
@@ -342,10 +359,7 @@ class InstalledTick(_InstalledWorld):
             raw = governor._raw_tracker
             raw._transport._http = double
             self.assertEqual(type(raw).__name__, "JiraTrackerAdapter")
-            # r35: the installer's project file names the Jira project, and the
-            # adapter must carry it -- today `gov/adapters.py:526` drops it (see
-            # the report): the tick below is red until that line reads the
-            # validated config's mapping
+            # the project file's own Jira project reaches the adapter
             self.assertEqual(raw._transport.project, "PROJ",
                              "the project's own tracker.project did not reach "
                              "the adapter")
