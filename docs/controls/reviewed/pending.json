@@ -5,11 +5,10 @@
     {
       "family": "merge",
       "controls": [
-        "ctl-mrg-1-required-jobs",
         "ctl-mrg-4-restriction-drift"
       ],
       "owner_step": "S3-O24",
-      "reason": "the SCENE was already repaired once (the drift compares the rest of the value beside an equal count, S3-O24); no reviewer record is owed until a fresh scene breaks again"
+      "reason": "the SCENE was already repaired once (the drift compares the rest of the value beside an equal count, S3-O24); no reviewer record is owed until a fresh scene breaks again. ctl-mrg-1-required-jobs is narrowed out: reviewed-neon7's record (ctl-mrg-1-required-jobs.json) is in place"
     },
     {
       "family": "custody",
