@@ -1,0 +1,16 @@
+{
+  "at": "2026-12-24T17:37:39",
+  "consumer_tests": [],
+  "definitions": {
+    "dataclass:SettingView": "2c79d31fb0e34b49fcbb96d4f29464a563cef52c14b35af81ac0e901e6d76769",
+    "interface:CodeHost": "5908d8336e244a504d3b7f2e7f980deab53ad9715950ae63cef0f94db9076ec8",
+    "interface:TrackerAdapter": "af3dbedbce0dc36eea6d0d667868cda762fcda09fe5b41d57ab211c3077c81f3",
+    "refusals:CodeHost": "5586ddf26dc8a10767d4421834b0638e875cc5dec9e9694b8bc239051b8839be",
+    "refusals:TrackerAdapter": "6a60e09be68e8d2d152ec595e86144b24d67500da3d66afb9dae0ea483dba3c1",
+    "suite:contract": "ebee72145e439bbc2b22d7d887a3eafb18b2ed5fe5e0b6d8c26b0dab017a8bb6"
+  },
+  "hash": "3b3b6606fdbecd22f9393f833b708ac9406c968309b603eb316c380ddb50fc67",
+  "lead": "lead session, 2026-12-24 (R-S2-1)",
+  "reason": "S-PLN-A/TRK-2: the CFG-2 settings read and PLN-4's field write on the frozen adapters",
+  "removed": []
+}

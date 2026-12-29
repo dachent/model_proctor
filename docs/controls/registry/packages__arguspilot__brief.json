@@ -1,0 +1,76 @@
+{
+  "schema": "bvh.controls.registry/1",
+  "module": "packages/arguspilot/brief.py",
+  "controls": [
+    {
+      "id": "ctl-run-2-brief-parts",
+      "requirement": "AUT-2",
+      "owner_step": "S10",
+      "module": "packages/arguspilot/brief.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/packages/arguspilot/brief.py",
+        "write",
+        "--text-file",
+        "{tree}/text.md",
+        "--folder",
+        "{tree}/out",
+        "--session-id",
+        "s-1",
+        "--output",
+        "report.json",
+        "--json"
+      ],
+      "seed": {
+        "files": {
+          "text.md": "first line\nsecond line\n"
+        },
+        "expect_exit": 4,
+        "expect_code": "brief_incomplete"
+      },
+      "twin": {
+        "files": {
+          "text.md": "first line\nsecond line\n"
+        },
+        "args": [
+          "--limit",
+          "timeout_s=600"
+        ],
+        "expect_exit": 0
+      },
+      "acceptance_test": "packages/arguspilot/tests/test_brief.py::Parts::test_a_brief_without_its_parts_is_refused",
+      "note": "a brief that does not say what bounds the run is refused; the same brief with its limits is written and its digest read back from the file"
+    },
+    {
+      "id": "ctl-run-2-argv-target",
+      "requirement": "RUN-2",
+      "owner_step": "S10",
+      "module": "packages/arguspilot/brief.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/packages/arguspilot/brief.py",
+        "argv",
+        "--target",
+        "run.cmd",
+        "--json"
+      ],
+      "seed": {
+        "args": [],
+        "expect_exit": 4,
+        "expect_code": "cmd_target_refused"
+      },
+      "twin": {
+        "args": [
+          "--target",
+          "report.py",
+          "--arg=--suite"
+        ],
+        "expect_exit": 0
+      },
+      "acceptance_test": "packages/arguspilot/tests/test_brief.py::Wrapper::test_a_batch_file_and_a_shell_are_refused_as_the_target",
+      "note": "a batch file is refused as the target (a shell would cut its arguments), with the program to name instead; an ordinary program with an option-shaped argument builds the argv unchanged"
+    }
+  ]
+}

@@ -1,0 +1,46 @@
+{
+  "schema": "bvh.controls.registry/1",
+  "module": "core/assignment.py",
+  "controls": [
+    {
+      "id": "ctl-pln-4-assignment",
+      "requirement": "PLN-4",
+      "owner_step": "S-PLN",
+      "module": "core/assignment.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/assignment.py"
+      ],
+      "seed": {
+        "files": {
+          "accepting.py": "import interfaces as ifc\n\nView = ifc.FieldView\n\n\nclass AcceptsReplay:\n    # reads a version, writes, then shows another value: the write is overwritten\n\n    def __init__(self):\n        self.value = None\n        self.version = \"0\"\n        self.notes = []\n\n    def read_field(self, key, field):\n        if self.value is None:\n            return View(\"\", \"0\")\n        return View(self.value, self.version)\n\n    def read_comments(self, key):\n        return list(self.notes)\n\n    def set_field(self, key, field, value, expected_version, intent_key):\n        self.version = \"v1\"\n        self.value = value + \"-other\"\n        self.notes.append(ifc.Comment(\"c-1\", \"author-1\",\n                                      \"2026-12-24T00:00:00\", body=value,\n                                      key=intent_key))\n        return ifc.Delivery(\"read_back\", key=intent_key,\n                            remote_id=\"field:\" + field, read_back=self.value)\n"
+        },
+        "args": [
+          "--probe",
+          "PROJ-1",
+          "--tracker",
+          "{tree}/accepting.py:AcceptsReplay",
+          "--lane",
+          "s1/pln-d"
+        ],
+        "expect_exit": 1,
+        "expect_code": "version_conflict"
+      },
+      "twin": {
+        "files": {},
+        "args": [
+          "--probe",
+          "PROJ-1",
+          "--tracker",
+          "{repo}/core/tests/fakes/fake_tracker.py:FakeTracker",
+          "--lane",
+          "s1/pln-d"
+        ],
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_assignment.py::Cli::test_an_adapter_that_keeps_another_value_is_refused",
+      "note": "PLN-4: a field write reads its version, writes over it and reads the field back; an adapter that keeps another value is refused version_conflict ('landed and overwritten'), and the shipped fake passes the same entry point through mint, write, verify and a second use. The control makes its own key: none is on the command line (D7)."
+    }
+  ]
+}

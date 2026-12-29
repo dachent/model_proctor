@@ -37,6 +37,13 @@ a refusal:
     is now `deferred` must carry its own `defer_reason`, and a run without a base
     is `base_missing` unless it says `--local` (the report then says `base: local`).
     A base that is not a commit is `base_unreadable`.
+  * a **blocking gate must be calibrated** (CTL-6). The calibration record
+    `docs/controls/calibration.json` is read here through
+    `core/gate_calibration.py`: a record that is empty, unreadable or fails one
+    of its own rules is this check's problem with that code, and a record
+    deleted from a tree whose base carried it is `records_none`. A tree that
+    ships no record, and had none at its base, carries no gate this check could
+    calibrate and is silent.
 
 The files are read through `core/gate_base.py`, so an empty, missing, unreadable
 or wrongly shaped one fails with the counts.
@@ -60,6 +67,7 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 import gate_base  # noqa: E402
+import gate_calibration  # noqa: E402
 
 # The controls this module ships; core/control_registry.py scans it.
 CONTROLS = (
@@ -71,6 +79,7 @@ CONTROLS = (
     "ctl-1-entry-point-not-module",
     "ctl-1-twin-not-distinct",
     "ctl-1-pending-shape",
+    "ctl-6-calibration-input-missing",
 )
 
 SCHEMA = "bvh.controls.registry/1"
@@ -79,11 +88,12 @@ RETIRED_SCHEMA = "bvh.controls.retired/1"
 REGISTRY_DIR = "docs/controls/registry"
 EXEMPT_DIR = "docs/controls/exempt"
 RETIRED_PATH = "docs/controls/retired.json"
+CALIBRATION_PATH = "docs/controls/calibration.json"
 MARKER = "CONTROLS"
 STATES = ("live", "deferred")
 ENTRY_FIELDS = ("id", "requirement", "owner_step", "module", "state",
                 "entry_point", "seed", "twin", "acceptance_test")
-SEED_FIELDS = ("files", "files_bytes", "dirs", "git_init", "args",
+SEED_FIELDS = ("files", "files_bytes", "dirs", "git_init", "args", "paths",
                "expect_exit", "expect_code", "expect_text")
 ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9-]{2,63}$")
 TEST_PATTERN = re.compile(r"^(?P<path>[^:]+\.py)::(?P<cls>[A-Za-z_][\w.]*)::"
@@ -308,6 +318,18 @@ def _seed_problems(entry_id, spec, label, require_expectation=True, is_twin=Fals
                            or not all(isinstance(item, str) for item in spec["args"])):
         problems.append({"id": entry_id, "code": "control_registry_shape",
                          "detail": f"{label}.args must be a list of strings"})
+    if "paths" in spec:
+        # a root of core/paths.py moved into the seed's own tree, so a seed never
+        # reads what the workstation has installed; nothing else of the
+        # environment can be set, and nothing outside the tree can be named
+        rows = spec["paths"]
+        if not isinstance(rows, dict) or not all(
+                re.fullmatch(r"[a-z_]+", str(key)) and isinstance(value, str)
+                and re.fullmatch(r"[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*", value)
+                for key, value in rows.items()):
+            problems.append({"id": entry_id, "code": "control_registry_shape",
+                             "detail": f"{label}.paths must map a root's name to a "
+                                       f"folder inside the seed tree"})
     if "git_init" in spec and not isinstance(spec["git_init"], bool):
         problems.append({"id": entry_id, "code": "control_registry_shape",
                          "detail": f"{label}.git_init must be true or false"})
@@ -470,6 +492,67 @@ def _load_retired(root):
                                   f"{row!r} needs an id and a reason")
         out[row["id"]] = row["reason"]
     return out
+
+
+def _tracked_at_base(root, base, relative):
+    """True when `base` carries the file, False when it does not, None unreadable.
+
+    `None` never refuses by itself: an unreadable base is already a refusal of
+    the run (`_base_ids`), and a tree that is not a git repository (a fixture)
+    has no base to ask.
+    """
+    if not base:
+        return None
+    try:
+        listing = subprocess.run(
+            ["git", "-C", root, "ls-tree", "-r", "--name-only", base, "--",
+             relative], capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if listing.returncode != 0:
+        return None
+    return bool((listing.stdout or "").strip())
+
+
+def _calibration_problems(root, base):
+    """CTL-6: a blocking gate that is not calibrated refuses this check.
+
+    The record is `docs/controls/calibration.json`, the array
+    `core/gate_calibration.py` reads. A tree that carries no record and had none
+    at its base is silent: a repository that ships no calibration ships no gate
+    this check can calibrate. A record deleted from a base that had one is
+    `records_none` (forgetting a calibration is a refusal), and a record that is
+    present is read and judged in full, so an empty, unreadable or uncalibrated
+    one is the problem's own code from `gate_calibration`, never a green.
+    """
+    resolved = repo_root(root)
+    path = os.path.join(resolved, *CALIBRATION_PATH.split("/"))
+    if not os.path.isfile(path):
+        if _tracked_at_base(resolved, base, CALIBRATION_PATH):
+            return [{"code": "records_none",
+                     "detail": f"{CALIBRATION_PATH} is gone from a tree whose base "
+                               f"carried it; an empty calibration file proves "
+                               f"nothing"}]
+        return []
+    try:
+        records = gate_calibration.load(path, base_dir=resolved)
+        verdict = gate_calibration.evaluate_all(records, base_dir=resolved)
+    except gate_calibration.GateRefused as exc:
+        return [{"code": exc.code,
+                 "detail": f"{CALIBRATION_PATH}: {exc.detail or exc.code}"}]
+    except gate_base.InputRefused as exc:
+        return [{"code": getattr(exc, "code", "records_none"),
+                 "detail": f"{CALIBRATION_PATH} cannot be read: {exc}"}]
+    if verdict["ok"]:
+        return []
+    bad = [one for one in verdict["verdicts"]
+           if one["blocking"] and not one["calibrated"]]
+    detail = "; ".join(f"{one['gate']}: {one['detail']}" for one in bad) \
+        or verdict["detail"]
+    return [{"code": verdict["code"],
+             "detail": f"a blocking gate is not calibrated "
+                       f"({verdict['calibrated']} of {verdict['blocking']} "
+                       f"blocking): {detail}"}]
 
 
 def _registry_files(root):
@@ -926,6 +1009,10 @@ def check(root=None, path=None, base=None, local=False, release=False):
     # exist, a step the plan does not have or an id that is registered anyway is
     # a refusal of its own.
     report["problems"].extend(_pending_problems(pending, registered, root))
+
+    # CTL-6: only a calibrated gate blocks. The record is read here, on the
+    # shipped check, so an uncalibrated blocking gate reds the control registry.
+    report["problems"].extend(_calibration_problems(root, base))
 
     # A check CLI with no markers must be a reviewed exemption.
     unexempted = [rel for rel in check_clis if rel not in exempt]

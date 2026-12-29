@@ -166,6 +166,27 @@ class RecordingTracker:
             self._refuse("read_plan", ifc.ARGUMENT_MISSING)
         return ifc.PlanView(locator="comment:1", digest="d", version="v1")
 
+    def set_field(self, key, field, value, expected_version, intent_key):
+        self._record("set_field", (key, field, value, expected_version,
+                                   intent_key))
+        if not key or not field or not value:
+            self._refuse("set_field", ifc.ARGUMENT_MISSING)
+        if not intent_key:
+            self._refuse("set_field", ifc.INTENT_KEY_REQUIRED)
+        self.written[intent_key] = value
+        return ifc.Delivery("written", key=intent_key, remote_id="TF-1",
+                            read_back=value)
+
+    def read_field(self, key, field):
+        self._record("read_field", (key, field))
+        if not key or not field:
+            self._refuse("read_field", ifc.ARGUMENT_MISSING)
+        return ifc.FieldView("", "0")
+
+    def read_settings(self):
+        self._record("read_settings", ())
+        return [ifc.SettingView("owner_only_done", "present", "owner only")]
+
     def validate_delivery(self, key, expected):
         self._record("validate_delivery", (key, expected))
         if not key or expected is None:
@@ -251,6 +272,10 @@ class RecordingCodeHost:
         self._record("required_checks", (ref,))
         return []
 
+    def read_settings(self, ref):
+        self._record("read_settings", (ref,))
+        return [ifc.SettingView("pr_only", "present")]
+
     def runs_for_commit(self, repo, sha):
         self._record("runs_for_commit", (repo, sha))
         return []
@@ -264,13 +289,13 @@ class RecordingCodeHost:
         return expected
 
 
-TRACKER_WRITES = ("comment", "transition", "publish_plan")
+TRACKER_WRITES = ("comment", "transition", "publish_plan", "set_field")
 CODE_HOST_WRITES = ("create_branch", "update_branch", "open_pr", "merge",
                     "post_check", "approve", "revoke_approval")
 CODE_HOST_READS = ("read_head", "tree_of", "read_blob", "compare", "pr_state",
                    "lookup_by_key", "list_prs", "read_pr_comments",
-                   "required_checks", "runs_for_commit", "read_run",
-                   "validate_delivery")
+                   "required_checks", "read_settings", "runs_for_commit",
+                   "read_run", "validate_delivery")
 
 
 class _Base(unittest.TestCase):
@@ -502,6 +527,8 @@ class WritesTest(_Base):
                                                     digest="d", version="v1",
                                                     body="plan " + secret),
                              "v1", "bvh:3"),
+            "set_field": ("PROJ-1", "assignment", "assignment " + secret,
+                          "0", "bvh:4"),
         }[name]
 
     def test_every_tracker_write_is_scanned(self):
@@ -597,6 +624,8 @@ class WritesTest(_Base):
         tracker.list_ready({"keys": ["PROJ-1"]})
         tracker.read_comments("PROJ-1")
         tracker.read_plan("PROJ-1")
+        tracker.read_settings()
+        tracker.read_field("PROJ-1", "assignment")
         tracker.validate_delivery("PROJ-1", ifc.Delivery("written", key="bvh:1"))
         host = gate.gated_code_host(self.host)
         for name in CODE_HOST_READS:
@@ -665,7 +694,13 @@ class ContractTest(_Base):
     """
 
     def fresh_tracker(self):
-        """One gated adapter on its own migrated store; the suite seeds itself."""
+        """One gated adapter on its own migrated store; the suite seeds itself.
+
+        The double is the repository's strict one (`adapter_doubles.StrictTracker`):
+        the gate's contract leg needs an adapter that meets the whole suite,
+        scenarios and their fixtures included, so that a failure here is the
+        gate's and not the double's.
+        """
         tmp = Path(tempfile.mkdtemp(prefix="bvh-outbound-gate-contract-"))
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
         conn = store.open_store(tmp / "control.db", create=True)
@@ -676,7 +711,10 @@ class ContractTest(_Base):
         incidents_migrate.import_json(conn, source)
         contract_suite.seed(conn)
         gate = gate_mod.OutboundGate(conn=conn, lane="s1/a", policy=PERMISSIVE)
-        return gate.gated_tracker(RecordingTracker())
+        inner = adapter_doubles.StrictTracker()
+        proxy = gate.gated_tracker(inner)
+        proxy.contract_seed = inner.contract_seed
+        return proxy
 
     def test_the_gated_tracker_adapter_meets_the_frozen_contract(self):
         contract_suite.check_interface(
@@ -698,7 +736,7 @@ class ContractTest(_Base):
 # the scanner, the lane identity and a refusal that carries no outbound text.
 # ---------------------------------------------------------------------------
 
-TRACKER_WRITES = ("comment", "transition", "publish_plan")
+TRACKER_WRITES = ("comment", "transition", "publish_plan", "set_field")
 CODE_HOST_WRITES = ("create_branch", "update_branch", "open_pr", "merge",
                     "post_check", "approve", "revoke_approval")
 WRITES = {"TrackerAdapter": TRACKER_WRITES, "CodeHost": CODE_HOST_WRITES}
@@ -706,6 +744,7 @@ WRITES = {"TrackerAdapter": TRACKER_WRITES, "CodeHost": CODE_HOST_WRITES}
 TEXT_CARRYING = (("TrackerAdapter", "comment", "body"),
                  ("TrackerAdapter", "transition", "source_id"),
                  ("TrackerAdapter", "publish_plan", "plan.body"),
+                 ("TrackerAdapter", "set_field", "value"),
                  ("CodeHost", "open_pr", "title"),
                  ("CodeHost", "open_pr", "body"),
                  ("CodeHost", "merge", "message"),
@@ -723,6 +762,8 @@ def kwargs_for(name):
             plan=ifc.PlanView(locator="comment:1", digest="d", version="v1",
                               body="plan"),
             expected_version="v1", intent_key="bvh:1"),
+        "set_field": dict(key="PROJ-1", field="assignment", value="v",
+                          expected_version="0", intent_key="bvh:1"),
         "create_branch": dict(name="topic", rev="rev", intent_key="bvh:1"),
         "update_branch": dict(name="topic", rev="rev", expected_sha="old",
                               intent_key="bvh:1"),
@@ -902,12 +943,12 @@ class ArgumentScanTest(_WriteCase):
 
     def reads(self, interface):
         return {"TrackerAdapter": ("read_ticket", "list_ready", "lookup_by_key",
-                                   "read_comments", "read_plan",
-                                   "validate_delivery"),
+                                   "read_comments", "read_plan", "read_settings",
+                                   "read_field", "validate_delivery"),
                 "CodeHost": ("read_head", "tree_of", "read_blob", "compare",
                              "pr_state", "lookup_by_key", "list_prs",
                              "read_pr_comments", "required_checks",
-                             "runs_for_commit", "read_run",
+                             "read_settings", "runs_for_commit", "read_run",
                              "validate_delivery")}[interface]
 
     def test_a_non_text_argument_of_the_wrong_type_is_refused(self):
@@ -1647,6 +1688,59 @@ class GatedContractTest(_Base):
                 finally:
                     gate_mod.sqlite3 = real_sqlite
                 self.assertEqual(caught.exception.code, ifc.LOCK_HELD)
+
+
+class FieldWriteThroughRemoteWriterTest(unittest.TestCase):
+    """LED-4: the field write is a remote write, and a lost reply leaves one object.
+
+    The write goes through `RemoteWriter` with kind `field_write`, and the gate in
+    front of the adapter. The adapter lands the field and then loses its reply;
+    the writer's lookup decides, so the store ends with one object found by its
+    key rather than a retry that would write a second one.
+    """
+
+    def setUp(self):
+        import test_remote_writes as p03
+        p03.remote_writes._CALLS.clear()
+        p03.remote_writes._LEFTOVERS.clear()
+        self.p03 = p03
+        self.tmp = Path(tempfile.mkdtemp(prefix="bvh-field-write-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.project = p03.Project(self.tmp)
+        self.addCleanup(self.project.close)
+
+    def test_a_field_write_lands_once_and_a_lost_reply_settles_by_its_key(self):
+        p03 = self.p03
+        remote_writes = p03.remote_writes
+
+        class LostReply(p03.Remote):
+            """Lands the field, then the reply is lost."""
+
+            def set_field(self, key, field, value, expected_version,
+                          intent_key):
+                objects = self._load()
+                objects["F-1"] = {"remote_id": "F-1", "key": intent_key,
+                                  "ticket": key, "field": field,
+                                  "body": value, "kind": "field"}
+                self._save(objects)
+                raise RuntimeError("the reply was lost")
+
+        remote = LostReply(self.project.remote_path, kind="field")
+        gated = self.project.gate.gated_tracker(remote)
+
+        def call(watched, intent_key):
+            return watched.set_field("PROJ-1", "assignment", "permit-9", "0",
+                                     intent_key)
+
+        outcome = self.project.writer.send(
+            gated, call, kind="field_write", target="PROJ-1", body="permit-9",
+            key="bvh:field-1", expected_version="0",
+            key_placement="field:assignment")
+        self.assertEqual(outcome.intent.state, "CONFIRMED", outcome.why)
+        self.assertEqual(outcome.result.outcome, "LANDED", outcome.why)
+        self.assertEqual(list(remote.objects()), ["F-1"],
+                         "a lost reply made a second object")
+        self.assertEqual(remote.lookup_by_key("bvh:field-1").kind, "field")
 
 
 class WatchedStoreTest(_WriteCase):

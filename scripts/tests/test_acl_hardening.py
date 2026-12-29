@@ -77,6 +77,7 @@ class ExplicitAceTest(unittest.TestCase):
         # previously-installed roster looks like, and what /inheritance:r
         # cannot touch.
         self.m._icacls(str(self.f), "/grant", "*S-1-5-11:(M)")
+        self.m._icacls(str(self.f), "/grant", "*S-1-3-4:(F)")
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
@@ -92,7 +93,7 @@ class ExplicitAceTest(unittest.TestCase):
     def test_broad_principals_are_removed(self):
         list(self.m.harden_acl(self.f, self.principal))
         acl = self._acl()
-        for name in ("Authenticated Users", "Everyone"):
+        for name in ("Authenticated Users", "Everyone", "OWNER RIGHTS"):
             self.assertNotIn(name, acl,
                              f"{name} survived hardening — this is the #63 bug")
 

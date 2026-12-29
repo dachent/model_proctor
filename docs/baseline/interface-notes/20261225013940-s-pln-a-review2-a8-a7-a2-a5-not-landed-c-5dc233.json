@@ -1,0 +1,13 @@
+{
+  "at": "2026-12-25T01:39:40",
+  "consumer_tests": [],
+  "definitions": {
+    "suite:contract": "82a5773af232fe46cf5625d5f71d434d7fe4965b13c728bc509788ac613974d8",
+    "table:remote_write_results": "e96a3d7fc43b164a3da856b54de8a1687c4e421d7a14bb490879fdae77887d4d",
+    "vocabulary:remote_write_outcome": "a3dd21232956a3ba97753cb864a611594045723fc69e231dc14f2ce79c6e866e"
+  },
+  "hash": "6ec805cda4c93ecc2fada2e087ddf8a0b4a540e1b01785d2336225385b569c08",
+  "lead": "lead session, 2026-12-25 (spa3 A8/A7)",
+  "reason": "S-PLN-A review2 A8/A7/A2-A5: NOT_LANDED_CONFLICT, a versionless field write refused, the suite's polls",
+  "removed": []
+}

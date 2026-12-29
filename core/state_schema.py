@@ -113,8 +113,12 @@ REMOTE_WRITE_TRANSITIONS = {
 # LED-4: every kind of remote write the harness makes, a page included.
 REMOTE_WRITE_KINDS = ("comment", "plan_publish", "pr_open", "pr_merge",
                       "prompt", "approval", "push", "status_write",
-                      "anchor_post", "custody_export", "page")
-REMOTE_WRITE_OUTCOMES = ("LANDED", "NOT_FOUND", "OUTCOME_UNKNOWN", "REFUSED")
+                      "anchor_post", "custody_export", "page", "field_write")
+# A write that did not land is not a landing: `NOT_LANDED_CONFLICT` is its own
+# end (review2 A8), so a reader who asks "landed?" is not told yes by a row whose
+# `read_back` says otherwise.
+REMOTE_WRITE_OUTCOMES = ("LANDED", "NOT_LANDED_CONFLICT", "NOT_FOUND",
+                         "OUTCOME_UNKNOWN", "REFUSED")
 
 # STO-2 and GOV-6 name these resources: a worktree, the test suite, an A/B run,
 # a host session, a CI slot, and the one remote-write holder per repo. The
@@ -367,12 +371,49 @@ class Migration(NamedTuple):
     statements: tuple
 
 
-CONTROL_VERSION = 2
+CONTROL_VERSION = 4
 TRACE_VERSION = 1
 
 
 def _in(column, values):
     return "%s IN (%s)" % (column, ", ".join("'%s'" % v for v in values))
+
+
+def _remote_write_results_ddl(table="remote_write_results"):
+    """The result table's DDL, by name: one text for the create and a rebuild."""
+    return ("""CREATE TABLE %s (
+        intent_id TEXT PRIMARY KEY NOT NULL
+            REFERENCES remote_write_intents(intent_id),
+        outcome TEXT NOT NULL CHECK (%s),
+        remote_id TEXT,
+        remote_url TEXT,
+        read_back TEXT,
+        body_hash TEXT,
+        written_at TEXT,
+        confirmed_at TEXT,
+        reconcile_seq INTEGER CHECK (%s)
+    )""" % (table, _in("outcome", REMOTE_WRITE_OUTCOMES),
+            _int_or_null("reconcile_seq")))
+
+
+def _remote_write_intents_ddl(table="remote_write_intents"):
+    """The intent table's DDL, by name: one text for the create and for a rebuild."""
+    return ("""CREATE TABLE %s (
+        intent_id TEXT PRIMARY KEY NOT NULL,
+        key TEXT NOT NULL UNIQUE,
+        kind TEXT NOT NULL CHECK (%s),
+        state TEXT NOT NULL DEFAULT 'INTENDED' CHECK (%s),
+        target TEXT NOT NULL,
+        key_placement TEXT NOT NULL,
+        ticket_key TEXT,
+        run_id TEXT,
+        body_hash TEXT NOT NULL,
+        body_ref TEXT,
+        created_by TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        CHECK (key LIKE 'bvh:%%')
+    )""" % (table, _in("kind", REMOTE_WRITE_KINDS),
+            _in("state", REMOTE_WRITE_STATES)))
 
 
 def _nonneg(column):
@@ -555,33 +596,8 @@ def _control_statements():
     # LED-4: the intent row written before the remote call (carrying its
     # lifecycle state and the key the remote object will carry) and the result
     # row written after it.
-    s.append("""CREATE TABLE remote_write_intents (
-        intent_id TEXT PRIMARY KEY NOT NULL,
-        key TEXT NOT NULL UNIQUE,
-        kind TEXT NOT NULL CHECK (%s),
-        state TEXT NOT NULL DEFAULT 'INTENDED' CHECK (%s),
-        target TEXT NOT NULL,
-        key_placement TEXT NOT NULL,
-        ticket_key TEXT,
-        run_id TEXT,
-        body_hash TEXT NOT NULL,
-        body_ref TEXT,
-        created_by TEXT NOT NULL,
-        created_at TEXT NOT NULL,
-        CHECK (key LIKE 'bvh:%%')
-    )""" % (_in("kind", REMOTE_WRITE_KINDS), _in("state", REMOTE_WRITE_STATES)))
-    s.append("""CREATE TABLE remote_write_results (
-        intent_id TEXT PRIMARY KEY NOT NULL
-            REFERENCES remote_write_intents(intent_id),
-        outcome TEXT NOT NULL CHECK (%s),
-        remote_id TEXT,
-        remote_url TEXT,
-        read_back TEXT,
-        body_hash TEXT,
-        written_at TEXT,
-        confirmed_at TEXT,
-        reconcile_seq INTEGER CHECK (%s)
-    )""" % (_in("outcome", REMOTE_WRITE_OUTCOMES), _int_or_null("reconcile_seq")))
+    s.append(_remote_write_intents_ddl())
+    s.append(_remote_write_results_ddl())
     # B5: a result is written once (its primary key is the intent id, and the
     # generated guards refuse a replace); once the intent is CONFIRMED or
     # ABANDONED, neither the intent nor its result changes again.
@@ -1819,8 +1835,120 @@ _USAGE_KEYS = (
         BEGIN SELECT RAISE(ABORT, 'usage_correction_missing'); END""",
 )
 
+def objects_naming(table, migrations=None):
+    """The statements that describe one table, in the migrations' order.
+
+    The table's own DDL first, then its indexes and triggers. A migration that
+    **rebuilds** a table (create `<t>_new`, copy, drop, rename) drops those
+    objects with the table, so it re-runs the rest of this tuple after the
+    rename; `state_schema.objects_naming(t)[1:]` is that tail. A rebuild
+    migration re-runs the same statements, so each statement is listed **once**:
+    the tuple is the set of objects that describe the table, not the order their
+    text happens to appear in.
+    """
+    migrations = tuple(migrations if migrations is not None
+                      else CONTROL_MIGRATIONS)
+    named = re.compile(r"(?:^|\s)ON\s+[\"`\[]?%s[\"`\]]?\s*[\s(]"
+                       % re.escape(table), re.I)
+    table_ddl = re.compile(r"CREATE\s+TABLE\s+[\"`\[]?%s[\"`\]]?\s*\("
+                           % re.escape(table), re.I)
+    # a later migration may *add* to the table instead of recreating it; the
+    # ALTER is part of what the table is, in the order the migrations run it
+    altered = re.compile(r"ALTER\s+TABLE\s+[\"`\[]?%s[\"`\]]?\s"
+                         % re.escape(table), re.I)
+    out = []
+    seen = set()
+    for migration in migrations:
+        for statement in migration.statements:
+            if not (table_ddl.search(statement) or named.search(statement)
+                    or altered.search(statement)):
+                continue
+            if statement in seen:
+                continue
+            seen.add(statement)
+            out.append(statement)
+    return tuple(out)
+
+
+# The write's own expectation, stored with the intent (review2 W1): the version
+# it stands on and the state or value digest it means to set. A resend reads them
+# from the row, so nobody re-reads the version for a retry and nobody can hand in
+# a different one for the same key.
+_INTENT_EXPECTATIONS = (
+    "ALTER TABLE remote_write_intents ADD COLUMN expected_version TEXT",
+    "ALTER TABLE remote_write_intents ADD COLUMN intended_value TEXT",
+)
+
+_INITIAL = (Migration(1, "initial", _INITIAL_CONTROL),)
+
+
+def _drop_triggers(statements):
+    """`DROP TRIGGER` for the triggers these statements create, by name."""
+    out = []
+    for statement in statements:
+        match = re.search(r"CREATE\s+TRIGGER\s+[\"`\[]?(\w+)", statement, re.I)
+        if match:
+            out.append("DROP TRIGGER %s" % match.group(1))
+    return out
+
+
+# The result table's triggers name the intents table in their bodies, so they
+# cannot outlive the swap: they are dropped before it and recreated after.
+_NAMING_INTENTS = tuple(
+    statement for statement in objects_naming("remote_write_results", _INITIAL)[1:]
+    if "remote_write_intents" in statement)
+
+# A closed CHECK cannot be altered, so the intent table is rebuilt the way the
+# schema's own rule has it: create `<t>_new` with the new DDL, copy every row,
+# drop the old table, rename the new one into its place, and re-run the objects
+# that the drop took with it (`objects_naming(t)[1:]`). Foreign keys are off for
+# the migration and checked before its commit; no row is lost, and a store of the
+# version before is migrated by `upgrade_with_copy` or refused, never read as one
+# of this version.
+_FIELD_WRITES = (
+    *_drop_triggers(_NAMING_INTENTS),
+    # copy-first, not rename: SQLite stores the text a rename leaves, which is
+    # `CREATE TABLE "remote_write_intents"` (quoted), and every reader that puts
+    # the name back into the stored DDL — backup.py's rebuild, for one — works on
+    # the plain text. The new table is created from the plain DDL, so a store
+    # this migration touched holds the plain text like every other table.
+    _remote_write_intents_ddl("remote_write_intents_seed"),
+    "INSERT INTO remote_write_intents_seed (intent_id, key, kind, state, target, "
+    "key_placement, ticket_key, run_id, body_hash, body_ref, created_by, "
+    "created_at) SELECT intent_id, key, kind, state, target, key_placement, "
+    "ticket_key, run_id, body_hash, body_ref, created_by, created_at "
+    "FROM remote_write_intents",
+    "DROP TABLE remote_write_intents",
+    _remote_write_intents_ddl(),
+    "INSERT INTO remote_write_intents (intent_id, key, kind, state, target, "
+    "key_placement, ticket_key, run_id, body_hash, body_ref, created_by, "
+    "created_at) SELECT intent_id, key, kind, state, target, key_placement, "
+    "ticket_key, run_id, body_hash, body_ref, created_by, created_at "
+    "FROM remote_write_intents_seed",
+    "DROP TABLE remote_write_intents_seed",
+    *objects_naming("remote_write_intents", _INITIAL)[1:],
+    *_NAMING_INTENTS,
+    # the results table's outcome CHECK takes the new value; copied the same way,
+    # with its own triggers put back from the plain DDL
+    _remote_write_results_ddl("remote_write_results_seed"),
+    "INSERT INTO remote_write_results_seed (intent_id, outcome, remote_id, "
+    "remote_url, read_back, body_hash, written_at, confirmed_at, reconcile_seq) "
+    "SELECT intent_id, outcome, remote_id, remote_url, read_back, body_hash, "
+    "written_at, confirmed_at, reconcile_seq FROM remote_write_results",
+    "DROP TABLE remote_write_results",
+    _remote_write_results_ddl(),
+    "INSERT INTO remote_write_results (intent_id, outcome, remote_id, "
+    "remote_url, read_back, body_hash, written_at, confirmed_at, reconcile_seq) "
+    "SELECT intent_id, outcome, remote_id, remote_url, read_back, body_hash, "
+    "written_at, confirmed_at, reconcile_seq FROM remote_write_results_seed",
+    "DROP TABLE remote_write_results_seed",
+    *objects_naming("remote_write_results", _INITIAL)[1:],
+)
+
 CONTROL_MIGRATIONS = (Migration(1, "initial", _INITIAL_CONTROL),
-                      Migration(CONTROL_VERSION, "usage keys", _USAGE_KEYS))
+                      Migration(2, "usage keys", _USAGE_KEYS),
+                      Migration(3, "field writes", _FIELD_WRITES),
+                      Migration(4, "intent expectations", _INTENT_EXPECTATIONS))
 TRACE_MIGRATIONS = (Migration(TRACE_VERSION, "initial", _INITIAL_TRACE),)
 
 # What each requirement needs from the store. A caller that cannot find one of
@@ -1987,6 +2115,7 @@ def _open_readonly(path):
     writing.
     """
     path = Path(path)
+    conn = None
     try:
         conn = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True,
                                isolation_level=None, timeout=1.0)
@@ -1994,7 +2123,11 @@ def _open_readonly(path):
         conn.execute("SELECT count(*) FROM sqlite_master").fetchone()
         return conn, None
     except sqlite3.DatabaseError:
-        pass
+        # a file that is not a database: the handle this open already made is
+        # closed before the copy is inspected, so no read-only connection
+        # outlives the refusal (a caller that keeps the refusal would keep it)
+        if conn is not None:
+            conn.close()
     temporary = Path(tempfile.mkdtemp(prefix="bvh-inspect-"))
     copy = temporary / path.name
     shutil.copyfile(path, copy)
@@ -2351,32 +2484,6 @@ def expected_signature(migrations=None):
         mem.close()
     _GOLDEN[key] = found
     return dict(found)
-
-
-def objects_naming(table, migrations=None):
-    """The statements that describe one table, in the migrations' order.
-
-    The table's own DDL first, then its indexes and triggers. A migration that
-    **rebuilds** a table (create `<t>_new`, copy, drop, rename) drops those
-    objects with the table, so it re-runs the rest of this tuple after the
-    rename; `state_schema.objects_naming(t)[1:]` is that tail.
-    """
-    migrations = tuple(migrations or CONTROL_MIGRATIONS)
-    named = re.compile(r"(?:^|\s)ON\s+[\"`\[]?%s[\"`\]]?\s*[\s(]"
-                       % re.escape(table), re.I)
-    table_ddl = re.compile(r"CREATE\s+TABLE\s+[\"`\[]?%s[\"`\]]?\s*\("
-                           % re.escape(table), re.I)
-    # a later migration may *add* to the table instead of recreating it; the
-    # ALTER is part of what the table is, in the order the migrations run it
-    altered = re.compile(r"ALTER\s+TABLE\s+[\"`\[]?%s[\"`\]]?\s"
-                         % re.escape(table), re.I)
-    out = []
-    for migration in migrations:
-        for statement in migration.statements:
-            if (table_ddl.search(statement) or named.search(statement)
-                    or altered.search(statement)):
-                out.append(statement)
-    return tuple(out)
 
 
 def schema_signature(conn):

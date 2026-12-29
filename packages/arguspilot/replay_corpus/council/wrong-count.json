@@ -1,0 +1,80 @@
+{
+  "schema": "bvh.council.case/1",
+  "case_id": "wrong-count-t1-plan",
+  "synthesized": true,
+  "note": "SYNTHESIZED: its expected call count is wrong on purpose.",
+  "seed": 0,
+  "artifact": {
+    "kind": "plan",
+    "tier": "T1",
+    "sha256": "8ed9dcd9837bb387701fa0d66ab6c7ba5871de885314709cb5143d9c818c9387"
+  },
+  "author": {
+    "id": "author-1",
+    "family": "family-a"
+  },
+  "reviewers": [
+    {
+      "id": "r1",
+      "model": "model-1",
+      "route": "primary",
+      "chain": [
+        {
+          "model": "model-1",
+          "family": "family-b"
+        }
+      ]
+    }
+  ],
+  "chair": null,
+  "text_lines": [
+    "Invented line one: the list is empty.",
+    "Invented line two: the list has three rows.",
+    "Invented line three: nothing else is claimed."
+  ],
+  "contradiction": {
+    "id": "cx-1",
+    "line": 2,
+    "statement": "Invented planted line."
+  },
+  "rounds": [
+    {
+      "text_lines": [
+        "Invented line one: the list is empty.",
+        "Invented line two: the list has three rows.",
+        "Invented line three: nothing else is claimed."
+      ],
+      "artifact_sha256": "8ed9dcd9837bb387701fa0d66ab6c7ba5871de885314709cb5143d9c818c9387",
+      "replies": {
+        "r1": {
+          "type": "review",
+          "review": {
+            "reviewer_id": "r1",
+            "artifact_sha256": "8ed9dcd9837bb387701fa0d66ab6c7ba5871de885314709cb5143d9c818c9387",
+            "verdict": "PASS",
+            "findings": [],
+            "contradiction_lines": [
+              2,
+              4
+            ],
+            "model": "model-1",
+            "route": "primary"
+          }
+        }
+      }
+    }
+  ],
+  "final_text_lines": [
+    "Invented line one: the list is empty.",
+    "Invented line two: the list has three rows.",
+    "Invented line three: nothing else is claimed."
+  ],
+  "final_artifact_sha256": "8ed9dcd9837bb387701fa0d66ab6c7ba5871de885314709cb5143d9c818c9387",
+  "expected": {
+    "rounds": 1,
+    "calls": 2,
+    "verdict": "PASS",
+    "action": "NONE",
+    "extra_read": false
+  }
+}

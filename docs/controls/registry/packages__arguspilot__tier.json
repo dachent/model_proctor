@@ -1,0 +1,84 @@
+{
+  "schema": "bvh.controls.registry/1",
+  "module": "packages/arguspilot/tier.py",
+  "controls": [
+    {
+      "id": "cou-1-input-refused",
+      "requirement": "COU-1",
+      "owner_step": "S8",
+      "module": "packages/arguspilot/tier.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/packages/arguspilot/tier.py",
+        "admission"
+      ],
+      "seed": {
+        "files": {
+          "empty.json": ""
+        },
+        "args": [
+          "--declared",
+          "T1",
+          "--declaration",
+          "{tree}/empty.json"
+        ],
+        "expect_exit": 2,
+        "expect_code": "tier_input_empty"
+      },
+      "twin": {
+        "files": {
+          "decl.json": "{\"blast_radius\": \"own_branch\", \"data\": \"repo_code\", \"undo_hours\": \"<=2\"}"
+        },
+        "args": [
+          "--declared",
+          "T1",
+          "--declaration",
+          "{tree}/decl.json"
+        ],
+        "expect_exit": 0
+      },
+      "acceptance_test": "packages/arguspilot/tests/test_tier.py::Entry::test_an_empty_declaration_refuses_with_its_code",
+      "note": "an empty declaration is no declaration: the tier is not guessed low, the shipped entry point refuses by code; the clean twin reads the same shape and answers T1"
+    },
+    {
+      "id": "cou-1-foreign-field-refused",
+      "requirement": "COU-1",
+      "owner_step": "S8",
+      "module": "packages/arguspilot/tier.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/packages/arguspilot/tier.py",
+        "admission"
+      ],
+      "seed": {
+        "files": {
+          "foreign.json": "{\"blast_radius\": \"own_branch\", \"data\": \"repo_code\", \"undo_hours\": \"<=2\", \"surprise\": true}"
+        },
+        "args": [
+          "--declared",
+          "T1",
+          "--declaration",
+          "{tree}/foreign.json"
+        ],
+        "expect_exit": 2,
+        "expect_code": "tier_declaration_refused"
+      },
+      "twin": {
+        "files": {
+          "decl.json": "{\"blast_radius\": \"own_branch\", \"data\": \"repo_code\", \"undo_hours\": \"<=2\"}"
+        },
+        "args": [
+          "--declared",
+          "T1",
+          "--declaration",
+          "{tree}/decl.json"
+        ],
+        "expect_exit": 0
+      },
+      "acceptance_test": "packages/arguspilot/tests/test_tier.py::Merge::test_a_foreign_declaration_field_is_refused",
+      "note": "a declaration with a field the rule does not know is not read as if the field were absent; the clean twin carries the three rows and answers"
+    }
+  ]
+}

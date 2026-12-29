@@ -1,0 +1,12 @@
+{
+  "at": "2026-12-24T18:52:48",
+  "consumer_tests": [],
+  "definitions": {
+    "dataclass:RunView": "5ef5e059595c16a00dd27a86bfc5b8dc703b510aea135662775002ef1732e46e",
+    "suite:contract": "666a59cd2a5bd6f895d280f2dfecf1a680ec941fa9a1c31e3f1c964b1ffd5349"
+  },
+  "hash": "2f9e78c3a2ae7d04ece47b0240b5a0217522dbe06fcd7e130b7e33e887ed076d",
+  "lead": "lead session, 2026-12-24 (read_plan, CFG-2 #4/#5, RunView)",
+  "reason": "S-PLN-A: read_plan answers an empty home, done statuses per name, RunView.started_at (lead rulings)",
+  "removed": []
+}

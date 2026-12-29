@@ -1,0 +1,90 @@
+{
+  "schema": "bvh.controls.registry/1",
+  "module": "packages/arguspilot/closure_record.py",
+  "controls": [
+    {
+      "id": "ctl-s6-verbatim-item",
+      "requirement": "AUT-7",
+      "owner_step": "S6",
+      "module": "packages/arguspilot/closure_record.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/packages/arguspilot/closure_record.py",
+        "--scene",
+        "{tree}/scene.json"
+      ],
+      "seed": {
+        "files": {
+          "scene.json": "{\n  \"case\": \"issue\",\n  \"description\": \"## Acceptance\\n- every ticket shows its own acceptance text verbatim\\n- the suite is green\",\n  \"landed_commit\": \"3333333333333333333333333333333333333333\",\n  \"landed_tree\": \"7777777777777777777777777777777777777777\",\n  \"receipts\": [\n    {\n      \"id\": \"R-2\",\n      \"acceptance_item\": \"the suite is green\"\n    }\n  ],\n  \"verdict\": {\n    \"id\": \"V-1\",\n    \"verdict\": \"PASS\",\n    \"paths\": [\n      \"pkg/a.py\"\n    ],\n    \"a_tree\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n    \"b_tree\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"\n  },\n  \"residual\": []\n}\n"
+        },
+        "expect_exit": 1,
+        "expect_code": "item_unbound"
+      },
+      "twin": {
+        "files": {
+          "scene.json": "{\n  \"case\": \"issue\",\n  \"description\": \"## Acceptance\\n- every ticket shows its own acceptance text verbatim\\n- the suite is green\",\n  \"landed_commit\": \"3333333333333333333333333333333333333333\",\n  \"landed_tree\": \"7777777777777777777777777777777777777777\",\n  \"receipts\": [\n    {\n      \"id\": \"R-1\",\n      \"acceptance_item\": \"every ticket shows its own acceptance text verbatim\"\n    },\n    {\n      \"id\": \"R-2\",\n      \"acceptance_item\": \"the suite is green\"\n    }\n  ],\n  \"verdict\": {\n    \"id\": \"V-1\",\n    \"verdict\": \"PASS\",\n    \"paths\": [\n      \"pkg/a.py\"\n    ],\n    \"a_tree\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n    \"b_tree\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"\n  },\n  \"residual\": []\n}\n"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "packages/arguspilot/tests/test_closure_record.py::Verbatim::test_a_proxy_receipt_for_the_owner_rule_item_is_refused",
+      "note": "a receipt for another item is a proxy and binds nothing: the owner's verbatim rule is an acceptance item of its own (AUT-7, OM1-16)"
+    },
+    {
+      "id": "ctl-s6-record-verdict",
+      "requirement": "AB-1",
+      "owner_step": "S6",
+      "module": "packages/arguspilot/closure_record.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/packages/arguspilot/closure_record.py",
+        "--scene",
+        "{tree}/scene.json"
+      ],
+      "seed": {
+        "files": {
+          "scene.json": "{\n  \"case\": \"issue\",\n  \"description\": \"## Acceptance\\n- every ticket shows its own acceptance text verbatim\\n- the suite is green\",\n  \"landed_commit\": \"3333333333333333333333333333333333333333\",\n  \"landed_tree\": \"7777777777777777777777777777777777777777\",\n  \"receipts\": [\n    {\n      \"id\": \"R-1\",\n      \"acceptance_item\": \"every ticket shows its own acceptance text verbatim\"\n    },\n    {\n      \"id\": \"R-2\",\n      \"acceptance_item\": \"the suite is green\"\n    }\n  ],\n  \"verdict\": {\n    \"id\": \"V-1\",\n    \"verdict\": \"INCOMPLETE\",\n    \"paths\": [\n      \"pkg/a.py\"\n    ],\n    \"a_tree\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n    \"b_tree\": null\n  },\n  \"residual\": []\n}\n"
+        },
+        "expect_exit": 1,
+        "expect_code": "verdict_not_usable"
+      },
+      "twin": {
+        "files": {
+          "scene.json": "{\n  \"case\": \"issue\",\n  \"description\": \"## Acceptance\\n- every ticket shows its own acceptance text verbatim\\n- the suite is green\",\n  \"landed_commit\": \"3333333333333333333333333333333333333333\",\n  \"landed_tree\": \"7777777777777777777777777777777777777777\",\n  \"receipts\": [\n    {\n      \"id\": \"R-1\",\n      \"acceptance_item\": \"every ticket shows its own acceptance text verbatim\"\n    },\n    {\n      \"id\": \"R-2\",\n      \"acceptance_item\": \"the suite is green\"\n    }\n  ],\n  \"verdict\": {\n    \"id\": \"V-1\",\n    \"verdict\": \"PASS\",\n    \"paths\": [\n      \"pkg/a.py\"\n    ],\n    \"a_tree\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n    \"b_tree\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"\n  },\n  \"residual\": []\n}\n"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "packages/arguspilot/tests/test_closure_record.py::Verdict::test_a_verdict_that_does_not_close_is_refused",
+      "note": "no record without a comparable, closing A/B verdict or the owner's per-item waivers (AB-1); INCOMPLETE is no verdict and cannot be waived"
+    },
+    {
+      "id": "ctl-s6-residual-unowned",
+      "requirement": "CLO-3",
+      "owner_step": "S6",
+      "module": "packages/arguspilot/closure_record.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/packages/arguspilot/closure_record.py",
+        "--scene",
+        "{tree}/scene.json"
+      ],
+      "seed": {
+        "files": {
+          "scene.json": "{\n  \"case\": \"issue\",\n  \"description\": \"## Acceptance\\n- every ticket shows its own acceptance text verbatim\\n- the suite is green\",\n  \"landed_commit\": \"3333333333333333333333333333333333333333\",\n  \"landed_tree\": \"7777777777777777777777777777777777777777\",\n  \"receipts\": [\n    {\n      \"id\": \"R-1\",\n      \"acceptance_item\": \"every ticket shows its own acceptance text verbatim\"\n    },\n    {\n      \"id\": \"R-2\",\n      \"acceptance_item\": \"the suite is green\"\n    }\n  ],\n  \"verdict\": {\n    \"id\": \"V-1\",\n    \"verdict\": \"PASS\",\n    \"paths\": [\n      \"pkg/a.py\"\n    ],\n    \"a_tree\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n    \"b_tree\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"\n  },\n  \"residual\": [\n    {\n      \"ticket\": \"PROJ-7\",\n      \"what\": \"an unpushed commit\"\n    }\n  ]\n}\n"
+        },
+        "expect_exit": 1,
+        "expect_code": "residual_unowned"
+      },
+      "twin": {
+        "files": {
+          "scene.json": "{\n  \"case\": \"issue\",\n  \"description\": \"## Acceptance\\n- every ticket shows its own acceptance text verbatim\\n- the suite is green\",\n  \"landed_commit\": \"3333333333333333333333333333333333333333\",\n  \"landed_tree\": \"7777777777777777777777777777777777777777\",\n  \"receipts\": [\n    {\n      \"id\": \"R-1\",\n      \"acceptance_item\": \"every ticket shows its own acceptance text verbatim\"\n    },\n    {\n      \"id\": \"R-2\",\n      \"acceptance_item\": \"the suite is green\"\n    }\n  ],\n  \"verdict\": {\n    \"id\": \"V-1\",\n    \"verdict\": \"PASS\",\n    \"paths\": [\n      \"pkg/a.py\"\n    ],\n    \"a_tree\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n    \"b_tree\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"\n  },\n  \"residual\": [\n    {\n      \"ticket\": \"PROJ-7\",\n      \"what\": \"an unpushed commit\",\n      \"owner\": \"PROJ-9\"\n    }\n  ]\n}\n"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "packages/arguspilot/tests/test_closure_record.py::Residual::test_an_unowned_residual_refuses_the_record",
+      "note": "a residual with no open owning ticket holds the record: the set is the store's, not the closer's list (CLO-3)"
+    }
+  ]
+}

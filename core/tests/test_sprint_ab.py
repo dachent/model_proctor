@@ -263,5 +263,75 @@ class Survivors(unittest.TestCase):
         self.assertEqual(out.reason, "unattributed_commit")
 
 
+class StartedAt(unittest.TestCase):
+    """The arm report's `started_at` is outside everything the verdict reads.
+
+    `scripts/run_report.py` writes it (the earliest moment its suite reports name),
+    and `ab_spec` orders last runs by it. A verdict must not depend on it: the same
+    spec with the field, without it, and with a time that differs by one byte gives
+    the same answer, no `started_at` item, and no change in what is declared. A,
+    made by the tools of main, may lack it altogether.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.shop = lib.Shop()
+        line = cls.shop.line()
+        line.pr(1, {lib.TEXT: '{"label": 2}\n'})
+        cls.shop.flush()
+        cls.evidence = lib.Evidence(line)
+        cls.spec = json.loads(Path(cls.evidence.write()).read_text(encoding="utf-8"))
+        cls.copies = cls.shop.folder("started-at")
+
+    def tearDownClass(cls):
+        cls.shop.close()
+
+    tearDownClass = classmethod(tearDownClass)
+
+    def _with(self, arms):
+        """The spec whose named arms carry these `started_at` values (or none)."""
+        spec = json.loads(json.dumps(self.spec))
+        for arm, when in arms.items():
+            report = json.loads(Path(spec["runs"][arm]["report"]).read_text(
+                encoding="utf-8"))
+            path = Path(self.copies) / ("%s-%s.json" % (
+                arm, (when or "none").replace(":", "").replace("-", "")))
+            if when is None:
+                report.pop("started_at", None)
+            else:
+                report["started_at"] = when
+            path.write_text(json.dumps(report), encoding="utf-8")
+            spec["runs"][arm]["report"] = str(path)
+        return spec
+
+    def _verdict(self, spec):
+        out = sprint_ab.compare(sprint_ab.collect(spec))
+        return out.verdict, out.reason, dict(out.items), list(out.declared), \
+            list(out.undeclared)
+
+    def test_the_verdict_is_the_same_with_and_without_the_field(self):
+        bare = self._with({"reference": None, "repeat": None, "candidate": None})
+        fielded = self._with({"reference": "2026-12-01T00:00:00Z",
+                              "repeat": "2026-12-01T00:00:30Z",
+                              "candidate": "2026-12-01T01:00:00Z"})
+        other = self._with({"reference": "2026-12-01T00:00:01Z",
+                            "repeat": "2026-12-01T00:00:31Z",
+                            "candidate": "2026-12-01T01:00:01Z"})
+        first = self._verdict(bare)
+        self.assertTrue(first[0] in ("PASS", "FAIL"), first)
+        self.assertEqual(self._verdict(fielded), first)
+        self.assertEqual(self._verdict(fielded), first)
+        self.assertEqual(self._verdict(other), first, "a byte-different time moved "
+                                                      "the verdict or an item")
+        self.assertNotIn("started_at", first[2])
+
+    def test_a_made_by_the_tools_of_main_may_lack_it(self):
+        mixed = self._with({"reference": None, "repeat": None,
+                            "candidate": "2026-12-01T01:00:00Z"})
+        first = self._verdict(self._with({"reference": None, "repeat": None,
+                                          "candidate": None}))
+        self.assertEqual(self._verdict(mixed), first)
+
+
 if __name__ == "__main__":
     unittest.main()

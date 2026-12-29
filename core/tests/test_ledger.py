@@ -684,6 +684,36 @@ class Rows(Base):
                                 "PASS", 2)
         self.assertEqual(store.plan_digest(conn, "PROJ-1"), "e" * 64)
 
+    def test_a_plan_locator_moves_only_on_the_step_to_published(self):
+        store = self.make()
+        conn = store.connection()
+        store.record_plan(conn, "PLAN-1", "PROJ-1", "ticket:PROJ-1:draft",
+                          "d" * 64, state="DRAFT", at=NOW)
+        # the plan is published somewhere the drafter did not know: the step
+        # that publishes it is the one step that can set the locator
+        store.advance_plan(conn, "PLAN-1", "PUBLISHED", 1, at=NOW,
+                           locator="tracker:PROJ-1/comment/9")
+        row = conn.execute("SELECT state, locator, published_at FROM plans "
+                           "WHERE id='PLAN-1'").fetchone()
+        self.assertEqual(tuple(row),
+                         ("PUBLISHED", "tracker:PROJ-1/comment/9", NOW))
+        store.advance_plan(conn, "PLAN-1", "VERIFIED", 2, at=NOW)
+        self.assertEqual(conn.execute("SELECT locator FROM plans WHERE "
+                                      "id='PLAN-1'").fetchone()[0],
+                         "tracker:PROJ-1/comment/9",
+                         "no later step clears or moves the locator")
+        # a locator on any other step is refused, and changes nothing
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            store.advance_plan(conn, "PLAN-1", "DRAFT", 3, at=NOW,
+                               locator="tracker:PROJ-1/comment/10")
+        self.assertEqual(caught.exception.code, ifc.ILLEGAL_TRANSITION)
+        with self.assertRaises(ifc.InterfaceRefused):
+            store.advance_plan(conn, "PLAN-1", "SUPERSEDED", 3, at=NOW,
+                               locator="   ")
+        self.assertEqual(conn.execute("SELECT locator FROM plans WHERE "
+                                      "id='PLAN-1'").fetchone()[0],
+                         "tracker:PROJ-1/comment/9")
+
     def test_a_plan_round_records_its_verdict_and_hash(self):
         store = self.make()
         conn = store.connection()

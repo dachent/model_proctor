@@ -1,0 +1,32 @@
+{
+  "schema": "bvh.perf.claim/1",
+  "claim_id": "PC-M-6d1f0a2c9b7e4a51",
+  "statement": "the second arm does less work for its run than the first",
+  "arms": [
+    "arm-a",
+    "arm-b"
+  ],
+  "measurement": {
+    "measurement_id": "M-6d1f0a2c9b7e4a51",
+    "definitional_id": "D-2",
+    "attempt_no": 2,
+    "script_path": "packages/arguspilot/tests/fixtures/perf/time_pair.py",
+    "script_sha256": "d1fd28ed23e4b1db1b53b4ad4928ac7796eb63597611f0621e24bc8a9e46651d",
+    "script_commit": "e37f753c93cb73ff0e76365fffa72087c5eabad4",
+    "run_by": "the measurement runner",
+    "started_at": "2026-12-24T09:00:00Z",
+    "ended_at": "2026-12-24T09:04:00Z",
+    "results": {
+      "arm-a": {
+        "steps": 9000,
+        "output_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "arm-b": {
+        "steps": 2000,
+        "output_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      }
+    },
+    "discriminating": true,
+    "refused_reason": null
+  }
+}

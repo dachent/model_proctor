@@ -1,0 +1,16 @@
+{
+  "schema": "bvh.launch/1",
+  "lock": "../../versions.lock.json",
+  "control_db": "control.db",
+  "credentials": {},
+  "surfaces": {
+    "preflight": {
+      "enabled": true,
+      "producer": "../../core/preflight.py"
+    },
+    "run_lease": {
+      "enabled": true,
+      "producer": "../../core/lease_store.py"
+    }
+  }
+}

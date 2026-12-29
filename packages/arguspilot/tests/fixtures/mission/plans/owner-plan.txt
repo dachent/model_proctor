@@ -1,0 +1,3 @@
+## Implementation Plan
+Status: APPROVED
+1. One lane reads the fixture board and holds the owner's plan as it stands.

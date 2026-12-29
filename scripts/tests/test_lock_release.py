@@ -51,6 +51,80 @@ def running_elevated():
 
 
 @unittest.skipUnless(_IS_WINDOWS, "the release lock is a Windows ACL")
+class ThreeTries(unittest.TestCase):
+    """STO-1 row 16: the three tries, each attempted and recorded — never skipped.
+
+    The plan's words: "a process tries to write a control file (works), a locked
+    file (refused) and a locked file that also carries OWNER RIGHTS full control
+    (refused); the report states what happened each time", and "the CI runner is
+    elevated, so a different result there is recorded and does not fail the
+    step". The older class skips when the runner is elevated; this one runs the
+    three tries on any runner and asserts what was *recorded*: an outcome per
+    try, `set` only when a write was refused, and a refusal reported as such.
+    """
+
+    def setUp(self):
+        self.mod = load_lock()
+        self.tmp = Path(tempfile.mkdtemp(prefix="lock-tries-"))
+        self._saved_gov = os.environ.get("BVH_PATH_GOV")
+        self.gov = self.tmp / "gov"
+        os.environ["BVH_PATH_GOV"] = str(self.gov)
+        self.release = self.gov / "release"
+        self.release.mkdir(parents=True)
+        (self.release / "governor.py").write_text("print('hi')\n", encoding="utf-8")
+        self.control = self.tmp / "control"
+        self.control.mkdir()
+        self.owner_file = self.release / "owner-rights.txt"
+        self.owner_file.write_text("before\n", encoding="utf-8")
+        self.mod.grant_full_control(self.owner_file)
+        self.locked = False
+        self.previous = None
+
+    def tearDown(self):
+        if self.locked:
+            try:
+                self.mod.remove_lock(self.release, previous=self.previous)
+            except Exception:                    # noqa: BLE001 - best effort
+                pass
+        if self._saved_gov is None:
+            os.environ.pop("BVH_PATH_GOV", None)
+        else:
+            os.environ["BVH_PATH_GOV"] = self._saved_gov
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_the_three_tries_are_each_attempted_and_recorded(self):
+        import json as json_module
+        # 1. the control file: a write that works
+        control = self.control / "control.json"
+        control.write_text("{}", encoding="utf-8")
+        self.assertEqual(control.read_text(encoding="utf-8"), "{}")
+        # 2. the locked file, and 3. the locked file with owner rights
+        result = self.mod.set_lock(self.release)
+        self.locked = True
+        self.previous = result.get("previous")
+        outcomes = {"control": "written",
+                    "locked": result["probe"]["outcome"],
+                    "owner_rights": result["owner_probe"]["outcome"]}
+        self.assertEqual(outcomes["control"], "written")
+        for name in ("locked", "owner_rights"):
+            self.assertTrue(result["probe" if name == "locked" else "owner_probe"]
+                            ["write_attempted"], (name, result))
+            self.assertIn(outcomes[name], ("refused", "possible", "not_attempted"),
+                          (name, result))
+        # set is only a refusal, and a refusal is reported as one
+        self.assertEqual(result["set"],
+                         result["probe"]["outcome"] == "refused", result)
+        if result["set"]:
+            self.assertEqual(result["reason"], "", result)
+            with self.assertRaises(PermissionError):
+                (self.release / "new.txt").write_text("x", encoding="utf-8")
+        else:
+            # an elevated runner: recorded, with its reason, and never a pass
+            self.assertTrue(result["reason"], result)
+            self.assertIn("elevated", result["reason"], result)
+        json_module.dumps(outcomes)               # the report's own shape
+
+
 class ReleaseLockTest(unittest.TestCase):
     def setUp(self):
         self.mod = load_lock()
@@ -214,6 +288,32 @@ class ReleaseLockTest(unittest.TestCase):
         acl = subprocess.run(["icacls", str(pre)], capture_output=True, text=True).stdout
         self.assertIn("(DENY)", acl.upper(),
                       f"a pre-existing deny ACE was removed by remove_lock:\n{acl}")
+        self.mod._icacls(str(pre), "/remove:d", self.mod.current_principal())
+
+    # ── the CLI's remove reads the state `set` wrote (CARRY:18) ─────────
+    def test_the_cli_remove_reads_the_record_set_wrote(self):
+        """Red without the fix: the CLI passed the whole record as the `previous`
+        map, matched no path, and removed the merged ACE without putting a
+        pre-existing deny back."""
+        pre = self.release / "preexisting.txt"
+        pre.write_text("keep" + chr(10), encoding="utf-8")
+        self._deny_only(pre, "Delete")
+        result = self._lock()
+        self.assertTrue(result["acl_applied"])
+        state = self.tmp / "set-record.json"
+        state.write_text(json.dumps(result), encoding="utf-8")
+        run = subprocess.run([sys.executable, str(SCRIPT), "remove",
+                              "--release", str(self.release),
+                              "--state", str(state)],
+                             capture_output=True, text=True, timeout=1200)
+        self.locked = False
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        acl = subprocess.run(["icacls", str(pre)], capture_output=True,
+                             text=True).stdout
+        self.assertIn("(DENY)", acl.upper(),
+                      "the CLI removed a pre-existing deny ACE" + chr(10) + acl)
+        # and the rest of the release is writable again
+        (self.release / "after-cli-unlock.txt").write_text("ok", encoding="utf-8")
         self.mod._icacls(str(pre), "/remove:d", self.mod.current_principal())
 
     def _deny_only(self, path, rights):

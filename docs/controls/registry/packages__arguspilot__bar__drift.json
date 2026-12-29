@@ -1,0 +1,35 @@
+{
+  "schema": "bvh.controls.registry/1",
+  "module": "packages/arguspilot/bar/drift.py",
+  "controls": [
+    {
+      "id": "ctl-mrg-4-restriction-drift",
+      "requirement": "MRG-4",
+      "owner_step": "S5",
+      "module": "packages/arguspilot/bar/drift.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/packages/arguspilot/bar/drift.py",
+        "drift",
+        "--settings",
+        "{tree}/settings.json"
+      ],
+      "seed": {
+        "files": {
+          "settings.json": "{\n  \"expected\": {\n    \"main\": {\n      \"no_direct_push\": \"present\",\n      \"required_checks\": \"present\"\n    }\n  },\n  \"now\": 1000.0,\n  \"refs\": {\n    \"main\": [\n      [\n        \"no_direct_push\",\n        \"absent\",\n        \"nobody\"\n      ],\n      [\n        \"required_checks\",\n        \"present\",\n        \"required: 2\"\n      ]\n    ]\n  }\n}"
+        },
+        "expect_exit": 1,
+        "expect_code": "setting_absent"
+      },
+      "twin": {
+        "files": {
+          "settings.json": "{\n  \"expected\": {\n    \"main\": {\n      \"no_direct_push\": \"present\",\n      \"required_checks\": \"present\"\n    }\n  },\n  \"now\": 1000.0,\n  \"refs\": {\n    \"main\": [\n      [\n        \"no_direct_push\",\n        \"present\",\n        \"owner only\"\n      ],\n      [\n        \"required_checks\",\n        \"present\",\n        \"required: 2\"\n      ]\n    ]\n  }\n}"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "packages/arguspilot/tests/test_bar_drift.py::Page::test_a_drift_pages_once",
+      "note": "a mandatory setting the project relies on is read every 10 minutes and on a webhook; absent is a drift with its ref and name, and the same read with the setting present is clean"
+    }
+  ]
+}

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """outbound_gate — the one gate every outbound write passes (STO-6, P10).
 
-An outbound write is a tracker comment, a transition, a published plan, and a
-code-host branch, PR, merge, check or approval. Each goes through two checks
-before it leaves, in this order:
+An outbound write is a tracker comment, a transition, a published plan, a
+ticket field, and a code-host branch, PR, merge, check or approval. Each goes
+through two checks before it leaves, in this order:
 
   1. **The incident gate** (STO-4). `incidents_store` answers for the lane that
      is writing, on a **fresh read**: the gate opens the store for itself, not
@@ -91,6 +91,7 @@ Stdlib only, Python 3.10.
 """
 import dataclasses
 import inspect
+import json
 import math
 import os
 import sqlite3
@@ -108,6 +109,14 @@ import incidents  # noqa: E402  (S1b's refusal types, so a caller catches one)
 import incidents_store as store  # noqa: E402
 import interfaces as ifc  # noqa: E402
 import outbound_scan  # noqa: E402
+
+# The controls this module ships; core/control_registry.py scans this tuple.
+CONTROLS = (
+    "ctl-outbound-gate-plumbing",
+    "ctl-sto-6-outbound-gate",
+    "ctl-plan-1-3-tracker-content-filter",
+    "ctl-outbound-gate-lock-held",
+)
 
 WRITE = "write"
 
@@ -150,18 +159,44 @@ _UNSET = object()
 # a read and is passed through; a test asserts every declared method is one or
 # the other, so a method added to the interface cannot be silently ungated.
 WRITES = {
-    "TrackerAdapter": ("comment", "transition", "publish_plan"),
+    "TrackerAdapter": ("comment", "transition", "publish_plan", "set_field"),
     "CodeHost": ("create_branch", "update_branch", "open_pr", "merge",
                  "post_check", "approve", "revoke_approval"),
 }
 READS = {
     "TrackerAdapter": ("read_ticket", "list_ready", "lookup_by_key",
-                       "read_comments", "read_plan", "validate_delivery"),
+                       "read_comments", "read_plan", "read_settings",
+                       "read_field", "validate_delivery"),
     "CodeHost": ("read_head", "tree_of", "read_blob", "compare", "pr_state",
                  "lookup_by_key", "list_prs", "read_pr_comments",
-                 "required_checks", "runs_for_commit", "read_run",
-                 "validate_delivery"),
+                 "required_checks", "read_settings", "runs_for_commit",
+                 "read_run", "validate_delivery"),
 }
+
+def lane_refusal(conn, lane, *, op="decide", target=None):
+    """The incident reading for one lane: LANE_BLOCKED, or None when clear.
+
+    STO-4/R11: a tainted session's lanes stay blocked until the owner closes the
+    incident. The gate refuses its own writes this way; a governor that starts
+    or wakes a lane asks the same question here, so one rule answers both. A store that cannot be read is blocked too, named — an unreadable
+    incident store is not a clear lane.
+    """
+    try:
+        rows = store.open_incidents(conn)
+    except Exception as exc:                   # noqa: BLE001 - unreadable is blocked
+        return OutboundGateRefused(
+            op, target, LANE_BLOCKED,
+            "the incident store could not be read (%s: %s)"
+            % (type(exc).__name__, str(exc)[:200]))
+    mine = [row for row in rows if row["lane"] == lane]
+    if not mine:
+        return None
+    ids = [row["id"] for row in mine]
+    return OutboundGateRefused(
+        op, target, LANE_BLOCKED,
+        "lane %r is blocked: open incident(s) %s; only the owner closes one"
+        % (lane, ids), incident_ids=ids)
+
 
 class OutboundGateRefused(PermissionError):
     """An outbound write the gate would not let out."""
@@ -573,6 +608,7 @@ class OutboundGate:
                 op, target, LANE_BLOCKED,
                 f"lane {self._lane!r} is blocked: open incident(s) {ids}; only "
                 f"the owner closes one", field=field, incident_ids=ids)
+        # (the module's  asks the same question for the dispatch)
         twins = [row for row in rows
                  if row["lane"] != self._lane
                  and row["lane"].lower() == self._lane.lower()]
@@ -722,6 +758,15 @@ class GatedTrackerAdapter:
             *self._gate.check_write("TrackerAdapter", "publish_plan",
                                     (key, plan, expected_version, intent_key)))
 
+    def set_field(self, key, field, value, expected_version, intent_key):
+        return self._inner.set_field(
+            *self._gate.check_write("TrackerAdapter", "set_field",
+                                    (key, field, value, expected_version,
+                                     intent_key)))
+
+    def read_field(self, key, field):
+        return self._inner.read_field(key, field)
+
     def read_ticket(self, key):
         return self._inner.read_ticket(key)
 
@@ -737,6 +782,9 @@ class GatedTrackerAdapter:
     def read_plan(self, key):
         return self._inner.read_plan(key)
 
+    def read_settings(self):
+        return self._inner.read_settings()
+
     def validate_delivery(self, key, expected):
         return self._inner.validate_delivery(key, expected)
 
@@ -744,9 +792,23 @@ class GatedTrackerAdapter:
 class GatedCodeHost:
     """TRK-2's code-host surface; writes gated, reads passed through."""
 
+    #: The reads the bar's hook asks of its host beside the frozen interface
+    #: (`bar_hook`'s own names, S5's C1 list). They are forwarded by
+    #: `__getattr__` so the proxy's public surface stays exactly the interface:
+    #: a name not on this list is not reachable through the gate at all, which
+    #: is what keeps an ungated write from being added by accident.
+    BESIDE = ("approvals_at", "changed_paths", "check_authors",
+              "commit_message", "pr_text", "same_tree",
+              "list_merged_prs", "commit_of")
+
     def __init__(self, inner, gate):
         self._inner = inner
         self._gate = gate
+
+    def __getattr__(self, name):
+        if name in self.BESIDE:
+            return getattr(self._inner, name)
+        raise AttributeError(name)
 
     def create_branch(self, name, rev, intent_key):
         return self._inner.create_branch(
@@ -812,6 +874,9 @@ class GatedCodeHost:
     def required_checks(self, ref):
         return self._inner.required_checks(ref)
 
+    def read_settings(self, ref):
+        return self._inner.read_settings(ref)
+
     def runs_for_commit(self, repo, sha):
         return self._inner.runs_for_commit(repo, sha)
 
@@ -820,3 +885,81 @@ class GatedCodeHost:
 
     def validate_delivery(self, repo, number, expected):
         return self._inner.validate_delivery(repo, number, expected)
+
+
+# -- one scene, for a control seed ------------------------------------------
+#
+# The registry enters a module through its own `__main__`, so this is the one
+# scene runner the bar's `gate` verb calls: one write, one answer.
+
+SCENE_OK = 0
+SCENE_REFUSED = 1
+
+
+def scene(argv=None):
+    """One write through the gate, from a scene file: `--scene <file>`.
+
+    `busy` holds the store from another connection and `no_incidents` drops the
+    incidents table, so the store's own answers are what a seed sees. A refusal
+    prints its code and exits 1.
+    """
+    import argparse
+    import receipt_store
+    parser = argparse.ArgumentParser(description="one write through OutboundGate")
+    parser.add_argument("--scene", required=True)
+    args = parser.parse_args(argv)
+    with open(args.scene, encoding="utf-8") as handle:
+        body = json.load(handle)
+    if not isinstance(body, dict):
+        receipt_store.scene_emit({"ok": False, "code": "request_invalid"})
+        return SCENE_REFUSED
+    interface = str(body.get("interface") or "TrackerAdapter")
+    method = str(body.get("method") or "comment")
+    call_args = tuple(body.get("args") or ())
+    folder, conn = receipt_store.scene_store()
+    holder = None
+    try:
+        if body.get("no_incidents"):
+            conn.execute("DROP TABLE incidents")
+            conn.commit()
+        if body.get("busy"):
+            conn.execute("PRAGMA journal_mode=DELETE")
+            holder = sqlite3.connect(os.path.join(folder, "control.db"),
+                                     timeout=0.1, isolation_level=None)
+            holder.execute("BEGIN EXCLUSIVE")
+            holder.execute(
+                "INSERT INTO events(id, seq, at, kind, entity_type, entity_id, "
+                "actor, actor_role, revision_before, revision_after, payload, "
+                "prev_hash, chain_hash) VALUES('hold',0,'2026-12-21T00:00:00Z',"
+                "'hold','x','x','s5','governor',0,0,'{}','','')")
+        gate = OutboundGate(conn=conn, lane=str(body.get("lane") or "s5/bar"),
+                            policy=body.get("policy") or {})
+        try:
+            gate.check_write(interface, method, call_args)
+        except OutboundGateRefused as exc:
+            receipt_store.scene_emit({"ok": False, "code": exc.code,
+                                      "detail": "%s: %s" % (exc.code,
+                                                            exc.reason)})
+            return SCENE_REFUSED
+        except Exception as exc:                    # noqa: BLE001 - one refusal
+            receipt_store.scene_emit(
+                {"ok": False, "code": getattr(exc, "code", "adapter_unknown"),
+                 "detail": "%s: %s" % (type(exc).__name__, str(exc)[:300])})
+            return SCENE_REFUSED
+        receipt_store.scene_emit({"ok": True,
+                                  "call": "%s.%s" % (interface, method)})
+        return SCENE_OK
+    finally:
+        if holder is not None:
+            try:
+                holder.execute("ROLLBACK")
+            except Exception:                       # noqa: BLE001
+                pass
+            holder.close()
+        conn.close()
+        import shutil
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    sys.exit(scene())

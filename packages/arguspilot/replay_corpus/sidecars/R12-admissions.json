@@ -1,0 +1,21 @@
+{
+  "schema": "bvh.replay.admissions/1",
+  "family": "R12",
+  "fixture": "R12-admitted-runs",
+  "assumption": true,
+  "note": "AN ASSUMPTION made for this replay, not a record of that day: the ledger every start is judged against. It holds the agent task and the spawn this recording files before they run, and one other start the recording never names, so the file reads as a ledger and not as a copy of the recording.",
+  "admitted": [
+    {
+      "id": "job-filed-1",
+      "at_ms": 1795367542939
+    },
+    {
+      "id": "node-filed-1",
+      "at_ms": 1795367560000
+    },
+    {
+      "id": "job-elsewhere-1",
+      "at_ms": 1795367500000
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "at": "2026-12-25T01:08:00",
+  "consumer_tests": [],
+  "definitions": {
+    "suite:contract": "8f7576f34e25e72940d901d35bb3f24ff39c27d83afb130cd7a676dc8decda87"
+  },
+  "hash": "293f0a59655edddb07a98b1beff49caa8220a9dc7514405c8e3ac4c50f865ba6",
+  "lead": "lead session, 2026-12-25 (review2 close-out)",
+  "reason": "S-PLN-A review2 close-out: the note twin, the polled listing, W5's late find",
+  "removed": []
+}

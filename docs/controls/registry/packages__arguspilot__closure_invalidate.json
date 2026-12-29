@@ -1,0 +1,90 @@
+{
+  "schema": "bvh.controls.registry/1",
+  "module": "packages/arguspilot/closure_invalidate.py",
+  "controls": [
+    {
+      "id": "ctl-s6-start-check",
+      "requirement": "CLO-1",
+      "owner_step": "S6",
+      "module": "packages/arguspilot/closure_invalidate.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/packages/arguspilot/closure_invalidate.py",
+        "--scene",
+        "{tree}/scene.json"
+      ],
+      "seed": {
+        "files": {
+          "scene.json": "{\"case\": \"changed\"}\n"
+        },
+        "expect_exit": 1,
+        "expect_code": "withdraw_not_given"
+      },
+      "twin": {
+        "files": {
+          "scene.json": "{\"case\": \"check\"}\n"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "packages/arguspilot/tests/test_closure_invalidate.py::Amend::test_an_amended_item_clears_the_record_and_refuses_done",
+      "note": "a record whose acceptance text moved is not current: the change is found before anything else after a start, and a change with no way to withdraw the ask writes nothing and refuses (R11, R24)"
+    },
+    {
+      "id": "ctl-s6-finding-hold",
+      "requirement": "CLO-3",
+      "owner_step": "S6",
+      "module": "packages/arguspilot/closure_invalidate.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/packages/arguspilot/closure_invalidate.py",
+        "--scene",
+        "{tree}/scene.json"
+      ],
+      "seed": {
+        "files": {
+          "scene.json": "{\"case\": \"finding\"}\n"
+        },
+        "expect_exit": 1,
+        "expect_code": "finding_missing"
+      },
+      "twin": {
+        "files": {
+          "scene.json": "{\"case\": \"finding-met\"}\n"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "packages/arguspilot/tests/test_closure_invalidate.py::Findings::test_a_finding_absent_from_the_close_request_refuses_close",
+      "note": "an open finding of the runner or the governor that the close request does not name refuses the close; the same close naming it proceeds (R11)"
+    },
+    {
+      "id": "ctl-s6-doubt",
+      "requirement": "CLO-1",
+      "owner_step": "S6",
+      "module": "packages/arguspilot/closure_invalidate.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/packages/arguspilot/closure_invalidate.py",
+        "--scene",
+        "{tree}/scene.json"
+      ],
+      "seed": {
+        "files": {
+          "scene.json": "{\"case\": \"unreadable\"}\n"
+        },
+        "expect_exit": 1,
+        "expect_code": "text_unreadable"
+      },
+      "twin": {
+        "files": {
+          "scene.json": "{\"case\": \"check\"}\n"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "packages/arguspilot/tests/test_closure_invalidate.py::Doubt::test_an_unreadable_text_is_doubt_and_nothing_is_cleared",
+      "note": "a text that cannot be read is doubt: nothing is cleared and nothing closes, and the doubt names the fact it could not read (lesson 5)"
+    }
+  ]
+}

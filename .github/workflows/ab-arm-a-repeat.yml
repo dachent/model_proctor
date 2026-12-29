@@ -1,0 +1,75 @@
+# Arm A of the sprint A/B compare, second run: the base tree's suites once more,
+# by the candidate's own scripts/run_report.py. It is the noise floor the compare
+# reads beside the reference: one push starts this file and ab-arm-a.yml, so the
+# two runs have two run ids and nobody presses a button. Same trigger, same
+# permissions, same read of docs/ab/arm-a-base.txt.
+name: AB arm A repeat
+
+on:
+  push:
+    branches: ["ab/arm-a/**"]
+
+permissions:
+  contents: read
+
+jobs:
+  repeat:
+    name: repeat
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          # The base commit must be here: it is checked out beside this one.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.10"
+      - name: The base commit, then its tree in a second folder
+        shell: pwsh
+        run: |
+          $base = (Get-Content docs/ab/arm-a-base.txt -TotalCount 1).Trim()
+          if ($base -notmatch '^[0-9a-f]{40}$') { Write-Host "no 40-hex base commit: '$base'"; exit 1 }
+          git cat-file -e "$base^{commit}"
+          if ($LASTEXITCODE -ne 0) { Write-Host "base $base is not in this history"; exit 1 }
+          git merge-base --is-ancestor $base HEAD
+          if ($LASTEXITCODE -ne 0) { Write-Host "base $base is not an ancestor of HEAD"; exit 1 }
+          $base_dir = Join-Path $env:RUNNER_TEMP "base"
+          git worktree add --detach $base_dir $base
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          "AB_BASE=$base" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "AB_BASE_DIR=$base_dir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Every suite of the manifest, on the base tree
+        shell: pwsh
+        run: |
+          $manifest = Get-Content docs/ab/manifest.json -Raw | ConvertFrom-Json
+          New-Item -ItemType Directory -Force -Path test-reports, evals/replay/out | Out-Null
+          $red = 0
+          foreach ($s in $manifest.suites) {
+            if (-not (Test-Path (Join-Path $env:AB_BASE_DIR $s))) { Write-Host "absent at the base: $s"; continue }
+            Write-Host "=== $s ==="
+            $report = "test-reports/$($s.Replace('/', '__')).json"
+            python scripts/run_report.py run --root $env:AB_BASE_DIR --suite $s --out $report 2>&1 | Tee-Object -Variable out
+            if ($LASTEXITCODE -ne 0) { $red = 1; Write-Host "SUITE RED (its report carries it): $s" }
+          }
+          if ($red -eq 1) { Write-Host "at least one suite is red; the reports carry each result" }
+      - name: One report for this arm
+        shell: pwsh
+        run: |
+          $corpus = if (Test-Path (Join-Path $env:AB_BASE_DIR "packages/arguspilot/replay_corpus/fixtures")) { Join-Path $env:AB_BASE_DIR "packages/arguspilot/replay_corpus/fixtures" } else { "packages/arguspilot/replay_corpus/fixtures" }
+          python packages/arguspilot/replay_outputs.py produce --corpus $corpus --out evals/replay/out
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          python scripts/run_report.py join --manifest docs/ab/manifest.json --manifest-at HEAD --suites test-reports --outputs evals/replay/out --run-id ${{ github.run_id }} --attempt ${{ github.run_attempt }} --sha $env:AB_BASE --out report.json
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $r = Get-Content report.json -Raw | ConvertFrom-Json -AsHashtable
+          Write-Host "report status=$($r.status) tests=$($r.tests.Count) sha=$($r.sha) tree_sha=$($r.tree_sha) manifest=$($r.manifest_sha256) absent=$($r.absent -join ',')"
+      - name: Keep this arm's reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ab-arm-a-${{ github.run_id }}-${{ github.run_attempt }}-repeat
+          path: |
+            test-reports/
+            report.json
+          if-no-files-found: warn

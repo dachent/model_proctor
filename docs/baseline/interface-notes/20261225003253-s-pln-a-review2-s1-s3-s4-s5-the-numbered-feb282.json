@@ -1,0 +1,11 @@
+{
+  "at": "2026-12-25T00:32:53",
+  "consumer_tests": [],
+  "definitions": {
+    "suite:contract": "50a5733feed8742265b54266e852c226b117d2a799b666b2e4eee0316356530e"
+  },
+  "hash": "b608391f91eadae43c1766784ae6bfa1bec4f2c3fbf79ebc6b059529ffae0974",
+  "lead": "lead session, 2026-12-24 (review2 S1/S3/S4/S5)",
+  "reason": "S-PLN-A review2 S1/S3/S4/S5: the numbered sentences, opaque tokens, one bounded wait",
+  "removed": []
+}

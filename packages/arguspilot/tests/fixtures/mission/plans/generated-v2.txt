@@ -1,0 +1,3 @@
+## Implementation Plan
+Status: DRAFT
+1. One lane reads the fixture board; the repair is one file and one check.

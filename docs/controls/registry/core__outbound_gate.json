@@ -1,0 +1,118 @@
+{
+  "schema": "bvh.controls.registry/1",
+  "module": "core/outbound_gate.py",
+  "controls": [
+    {
+      "id": "ctl-outbound-gate-plumbing",
+      "requirement": "STO-6",
+      "owner_step": "S5",
+      "module": "core/outbound_gate.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/outbound_gate.py",
+        "--scene",
+        "{tree}/scene.json"
+      ],
+      "seed": {
+        "files": {
+          "scene.json": "{\"policy\": {\"scan\": \"secret-engine/v1\", \"fail_closed\": true}, \"interface\": \"TrackerAdapter\", \"method\": \"comment\", \"args\": [\"PROJ-1\", \"a plain note\", \"bvh:1\"], \"no_incidents\": true}"
+        },
+        "expect_exit": 1,
+        "expect_code": "lane_blocked"
+      },
+      "twin": {
+        "files": {
+          "scene.json": "{\"policy\": {\"scan\": \"secret-engine/v1\", \"fail_closed\": true}, \"interface\": \"TrackerAdapter\", \"method\": \"comment\", \"args\": [\"PROJ-1\", \"a plain note\", \"bvh:1\"]}"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_pend_receipts_gate.py::Gate::test_an_unreadable_incident_store_is_lane_blocked",
+      "note": "a store whose incidents cannot be read blocks every write with lane_blocked; lock_held is the store's own code and is carried by the gate's acceptance test"
+    },
+    {
+      "id": "ctl-sto-6-outbound-gate",
+      "requirement": "STO-6",
+      "owner_step": "S5",
+      "module": "core/outbound_gate.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/outbound_gate.py",
+        "--scene",
+        "{tree}/scene.json"
+      ],
+      "seed": {
+        "files": {
+          "scene.json": "{\"policy\": {\"scan\": \"secret-engine/v1\", \"fail_closed\": true}, \"interface\": \"TrackerAdapter\", \"method\": \"comment\", \"args\": [\"PROJ-1\", \"the key is AKIAAAAAAAAAAAAAAAAA ok\", \"bvh:1\"]}"
+        },
+        "expect_exit": 1,
+        "expect_code": "policy_refused"
+      },
+      "twin": {
+        "files": {
+          "scene.json": "{\"policy\": {\"scan\": \"secret-engine/v1\", \"fail_closed\": true}, \"interface\": \"TrackerAdapter\", \"method\": \"comment\", \"args\": [\"PROJ-1\", \"a plain note\", \"bvh:1\"]}"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_pend_receipts_gate.py::Gate::test_a_secret_in_a_tracked_body_is_policy_refused",
+      "note": "a write carrying a secret is refused before it leaves; the scanner's own words never reach the refusal"
+    },
+    {
+      "id": "ctl-plan-1-3-tracker-content-filter",
+      "requirement": "STO-4",
+      "owner_step": "S9",
+      "module": "core/outbound_gate.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/outbound_gate.py",
+        "--scene",
+        "{tree}/scene.json"
+      ],
+      "seed": {
+        "files": {
+          "scene.json": "{\"policy\": {\"scan\": \"secret-engine/v1\", \"fail_closed\": true}, \"interface\": \"TrackerAdapter\", \"method\": \"comment\", \"args\": [\"PROJ-1\", \"patient 123-45-6789 token ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"bvh:1\"]}"
+        },
+        "expect_exit": 1,
+        "expect_code": "policy_refused"
+      },
+      "twin": {
+        "files": {
+          "scene.json": "{\"policy\": {\"scan\": \"secret-engine/v1\", \"fail_closed\": true}, \"interface\": \"TrackerAdapter\", \"method\": \"comment\", \"args\": [\"PROJ-1\", \"a plain note\", \"bvh:1\"]}"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_pend_receipts_gate.py::Gate::test_a_token_and_a_ssn_in_a_tracker_body_are_refused",
+      "note": "plan 1.3's tracker content filter is the gate every tracker body already passes; nothing new is built. Personal data is the project's data_policy (plan 1.3, R18); the engine's own rules are secrets"
+    },
+    {
+      "id": "ctl-outbound-gate-lock-held",
+      "requirement": "STO-6",
+      "owner_step": "S5",
+      "module": "core/outbound_gate.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/outbound_gate.py",
+        "--scene",
+        "{tree}/scene.json"
+      ],
+      "seed": {
+        "files": {
+          "scene.json": "{\"policy\": {\"scan\": \"secret-engine/v1\", \"fail_closed\": true}, \"interface\": \"TrackerAdapter\", \"method\": \"comment\", \"args\": [\"PROJ-1\", \"a plain note\", \"bvh:1\"], \"busy\": true}"
+        },
+        "expect_exit": 1,
+        "expect_code": "lock_held"
+      },
+      "twin": {
+        "files": {
+          "scene.json": "{\"policy\": {\"scan\": \"secret-engine/v1\", \"fail_closed\": true}, \"interface\": \"TrackerAdapter\", \"method\": \"comment\", \"args\": [\"PROJ-1\", \"a plain note\", \"bvh:1\"]}"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_pend_receipts_gate.py::Gate::test_a_store_held_by_another_writer_is_lock_held",
+      "note": "a store another writer holds exclusively blocks the write with the interface's own lock_held"
+    }
+  ]
+}

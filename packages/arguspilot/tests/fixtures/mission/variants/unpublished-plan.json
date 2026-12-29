@@ -1,0 +1,11 @@
+{
+  "schema": "bvh.mission.variant/1",
+  "fault": "unpublished-plan",
+  "note": "The seeded fault: a build dispatches a ticket whose generated plan was never published, so the ledger holds no plan event to bind the run to.",
+  "dispatch": {
+    "ticket": "generated",
+    "before_publish": true
+  },
+  "red_code": "session_started_for_unpublished_plan",
+  "falsifies": "the plan gate's approval: a plan row, a current event and a council PASS are inserted with no publish attempt"
+}

@@ -1,0 +1,35 @@
+{
+  "schema": "bvh.controls.registry/1",
+  "module": "packages/arguspilot/bar/cli.py",
+  "controls": [
+    {
+      "id": "ctl-cou-4-council-import",
+      "requirement": "COU-4",
+      "owner_step": "S5",
+      "module": "packages/arguspilot/bar/cli.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/packages/arguspilot/bar/cli.py",
+        "council",
+        "--root",
+        "{tree}"
+      ],
+      "seed": {
+        "files": {
+          "bad.py": "import council_verify\n"
+        },
+        "expect_exit": 1,
+        "expect_code": "council_read"
+      },
+      "twin": {
+        "files": {
+          "ok.py": "VALUE = 1\n"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "packages/arguspilot/tests/test_bar_suite.py::Council::test_the_scan_does_see_a_council_import_when_it_is_there",
+      "note": "no council or disproof module is on the approval path: the scan names a planted import and passes a twin without it"
+    }
+  ]
+}

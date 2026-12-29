@@ -119,6 +119,43 @@ that something was. It also carries `baseline_tree` and `verifier_nondiscriminat
 `dispatch_seq == 0` and `verifier_nondiscriminating == true`, `accept` refuses by default —
 `--allow-zero-dispatch` is the reviewed, counted exception.
 
+## The harness's own commands (run them, and here is when)
+
+Seven checks the harness ships for your own work; each line names the moment it
+is owed.
+
+**Where they run.** Every path below is relative to the **harness root** — the
+checkout that holds `packages/arguspilot` and `core`. A lane working on another
+repository runs them from that checkout, with the other repository named on the
+command: `cd <harness root>` first, or pass `--root <harness root>`; the checks
+that read a repository take the target repository as their own argument
+(`--tree`, `--repo`, `--plan`). A copy of the harness elsewhere is a different
+root and a different `control.db`.
+
+- **Before a long run** (a full suite, an A/B arm): take the lease through the
+  shipped launcher, not by promise, from the harness root with the target tree
+  named:
+  `python packages/arguspilot/run_lease.py start --kind suite --owner <you> --ttl-seconds 7200 --tree <target tree> --out <dir> -- <argv>`
+  A dry run adds `--sandbox <root>`: then nothing outside that root is written.
+- **Before you call a root cause, or that something is absent**:
+  `python packages/arguspilot/falsifier.py check --claims <claims.json>`
+- **Before a performance result is claimed**:
+  `python packages/arguspilot/perf_claim.py check --claim <claim.json> --store <control.db>`
+- **On every revision, before a step report says a plan row is covered**:
+  `python core/traceability_report.py --plan <plan.md> --contract <contract.md> --root .`
+- **Before a local check blocks a merge**:
+  `python core/gate_calibration.py --record <record.json>`
+- **Before a count goes into a pull request body or a sprint manifest**:
+  `python packages/arguspilot/counts.py --corpus <corpus-dir> --script <script>`
+- **The lead's act, before the bootstrap regime is closed** (not a lane's): the
+  lead runs `python core/retroactive_audit.py --records <records.json>` and reads
+  the report; a lane hands the records over, it does not close the regime.
+
+**Before a project's first dispatch** (the lead or the owner who onboards it):
+`python core/conformance.py --interface <name> --adapter <path.py:Class>` against
+the project's own tracker and code-host adapters, run once on the test project —
+not a call in every dispatch.
+
 ## Lane table (live routing policy — flash-first with evidence-driven escalation)
 
 Bounded/spec-complete tasks start on `flash` (`deepseek-v4p1-flash-1017` since the

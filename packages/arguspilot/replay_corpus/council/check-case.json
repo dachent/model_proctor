@@ -1,0 +1,41 @@
+{
+  "schema": "bvh.council.case/1",
+  "case_id": "check-t1",
+  "synthesized": true,
+  "note": "SYNTHESIZED for the check control; no provider is called.",
+  "seed": 0,
+  "artifact": {
+    "kind": "plan",
+    "tier": "T1",
+    "sha256": "b22d2068f734f8dce8aa9c3822e92bf21a91dccd9c2f53ff3469c2289fe6ed04"
+  },
+  "author": {
+    "id": "author-1",
+    "family": "family-a"
+  },
+  "reviewers": [
+    {
+      "id": "r1",
+      "model": "model-1",
+      "route": "primary",
+      "chain": [
+        {
+          "model": "model-1",
+          "family": "family-b"
+        }
+      ]
+    }
+  ],
+  "chair": null,
+  "text_lines": [
+    "Invented seed line one.",
+    "Invented seed line two.",
+    "Invented seed line three."
+  ],
+  "contradiction": {
+    "id": "cx-1",
+    "line": 2,
+    "statement": "Invented planted line."
+  },
+  "rounds": []
+}

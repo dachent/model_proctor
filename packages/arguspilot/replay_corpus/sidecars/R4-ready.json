@@ -1,0 +1,15 @@
+{
+  "schema": "bvh.replay.ready/1",
+  "family": "R4",
+  "fixture": "R4-wide-arms",
+  "assumption": true,
+  "note": "AN ASSUMPTION made for this replay, not a record of that day: the recording carries no ready list and no cap, so a rule that reads them reads them from here. The tickets below are invented and no run of that day named them.",
+  "from_time_ms": 1795299009973,
+  "cap": 2,
+  "ready": [
+    {"id": "331", "since_ms": 1795299009973},
+    {"id": "342", "since_ms": 1795299040000},
+    {"id": "353", "since_ms": 1795299120000}
+  ],
+  "running_at_cap": false
+}

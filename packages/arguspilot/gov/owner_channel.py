@@ -1,0 +1,1079 @@
+#!/usr/bin/env python3
+"""owner_channel — the owner's comment is the one act, read by the governor (AUT-2).
+
+AUT-2: *the owner channel is a tracker or PR comment authored by the owner's
+account id; transcripts never count.* One tick, one read, one act, and these are
+the rules the lead's reading of this file put in writing (OPS-B, 2026-12-26):
+
+  1. **Old words do not count.** An item's answers are read only from comments
+     that come **after** the governor's own opening for that item, in the
+     platform's own order: the page's comment id for an incident, the placing
+     comment's id for a hold, the PR itself for a pull request. An item with no
+     page of its own has nothing that can answer it, and the answer says so.
+  2. **Whose words, per platform.** A tracker comment's author is the project's
+     `tracker.owner`, a code-host comment's the project's `code.owner`: Jira
+     spells one an account id and a code host another, and one name for both
+     would never match or match the wrong one. A project that names neither is
+     `not_configured`, and that is a fact the preflight and the doctor state.
+  3. **The PR's comments are the PR's.** They are read from the code host
+     (`read_pr_comments`), never from the ticket's thread.
+  4. **A word is not lost.** A comment is marked read only when its act was
+     taken or refused for good; a store busy, a tracker down or any other
+     transient fault leaves it unread, and the next tick applies it — once.
+  5. **A grant is typed.** Scope and action come from the ask or the PR the
+     governor opened, and the expiry is the plan's default (24 h); one use; an
+     act for ticket A never allows more than that item named, and a WAIVE of a
+     member the ask did not name is refused.
+  6. **Nothing grows when nothing happens.** An item's cursor event is written
+     only when a comment was read or an answer written.
+  7. **The owner sees the answer.** One short comment on the item's own thread
+     per act taken or not understood — and on an unclear comment, the lines that
+     would have worked — written once, by the gate, with its own key.
+
+Under one login the author cannot be proven, only read (3.1); every record says
+**stated, not proven**, and the comment id is what an auditor follows.
+
+Stdlib only, Python 3.10.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import sys
+from collections.abc import Mapping
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+_HERE = Path(__file__).resolve().parent
+_REPO = Path(__file__).resolve().parents[2]
+for _path in (str(_REPO / "core"), str(_HERE)):
+    if str(_path) not in sys.path:
+        sys.path.insert(0, _path)
+
+import grant_register  # noqa: E402
+import incidents_store  # noqa: E402
+import interfaces as ifc  # noqa: E402
+import owner_lines  # noqa: E402
+
+INTERFACE = "OwnerChannel"
+EVENT = "owner_channel"
+FIGURE = "owner_account"
+STATED = "stated, not proven, under one login"
+#: What each act answers, by item kind. A kind absent here is not an answer.
+ACTS = {
+    "GO": ("hold", "ask", "pr"),
+    "LAND": ("hold", "ask", "pr"),
+    "SCOPE": ("ask", "pr"),
+    "WAIVE": ("ask", "pr"),
+    "DONE": ("ask", "pr"),
+    "CLOSE": ("incident",),
+}
+GRANTS = ("SCOPE", "WAIVE")
+#: The plan's default for a grant (AUT-1's 24 h grant); the owner's line names
+#: no expiry, so this is the one number a grant gets.
+GRANT_TTL_SECONDS = 24 * 60 * 60
+#: The tracker kinds whose comments have a platform source form (AUT-2).
+HOSTS = {"jira": "jira", "bitbucket": "bitbucket", "github": "github"}
+COMMENT_ID = re.compile(r"[1-9][0-9]{0,19}", re.ASCII)
+#: A refusal the act earns by its **content** or by the register's own rules: the
+#: same comment would earn it again, so the word is spent. Everything else —
+#: `lock_held`, `adapter_unknown`, `version_conflict`, `stale_revision`,
+#: `lease_held`, `spool_unreadable`, and any code this file does not know — is
+#: transient, and the comment stays unread for the next tick (the lead's OPS-B 5).
+FINAL = (
+    "argument_missing",              # the act does not say what it needs
+    "request_invalid",               # a value the act carries is impossible
+    "schema_refused",                # the item or the store's rule is not this
+    "case_collision",                # the same id in another case exists
+    "illegal_transition",            # the register will not move there
+    "transcript_not_approval",       # a transcript is never an approval
+    "kind_refused",                  # not this item's kind of act
+    "grant_consumed",                # this approval is spent
+    "grant_expired",                 # the register says it is past
+    "grant_missing",                 # no such grant to activate
+    "grant_relay_active",            # a relay approves nothing
+    "hold_predicate_required",       # a hold needs typed predicates
+    "policy_refused",                # the gate refuses the record
+    "not_implemented",               # this host cannot take the answer
+)
+
+
+# -- who ---------------------------------------------------------------
+def _project(governor):
+    try:
+        import wiring
+        return getattr(wiring.project_of(governor), "config", None) or {}
+    except Exception:                          # noqa: BLE001 - no project, no names
+        return {}
+
+
+def accounts(governor):
+    """(tracker owner, code-host owner, tracker kind, code-host kind)."""
+    config = _project(governor)
+    code = config.get("code") if isinstance(config, Mapping) else None
+    tracker = config.get("tracker") if isinstance(config, Mapping) else None
+    def _own(block):
+        value = block.get("owner") if isinstance(block, Mapping) else None
+        return value.strip() if isinstance(value, str) else ""
+    return (_own(tracker), _own(code),
+            str(tracker.get("kind") or "") if isinstance(tracker, Mapping) else "",
+            str(code.get("host") or "") if isinstance(code, Mapping) else "")
+
+
+def own_account(governor, channel="tracker"):
+    """The account the governor itself writes as, on this channel, or "".
+
+    Stated by the platform, not by us: the governor wrote a page, the store holds
+    its remote id, and the thread states that comment's `author_id` — that is the
+    governor's account. The code host's PR comments state theirs the same way.
+    Nothing readable yet is `unknown`, and an unknown account takes no owner act
+    (under one login the governor and a lane cannot be told apart). A declared
+    name never stands alone: it may only confirm what the platform answers.
+    """
+    ids = _own_comments(governor)
+    if not ids:
+        return ""
+    for item in items_of(governor):
+        if (item.get("channel") or "tracker") != channel:
+            continue
+        if item.get("floor") not in ids:
+            continue
+        try:
+            thread = _thread(governor, item)
+        except Exception:                      # noqa: BLE001 - unknown, not a guess
+            continue
+        for comment in thread or ():
+            if str(getattr(comment, "comment_id", "")) in ids:
+                author = str(getattr(comment, "author_id", "") or "")
+                if author:
+                    return author
+    return ""
+
+
+def _own_comments(governor):
+    """The remote ids of the comments the governor itself wrote."""
+    conn = governor.store().connection()
+    out = set()
+    try:
+        for row in conn.execute("SELECT remote_id FROM remote_write_results "
+                                "WHERE remote_id IS NOT NULL"):
+            if row[0] is not None and str(row[0]).strip():
+                out.add(str(row[0]))
+    except Exception:                          # noqa: BLE001 - no table, no ids
+        pass
+    try:
+        # a page the governor wrote is its own comment, whatever the intent
+        # table holds: the page event carries the comment id the platform gave it
+        for row in conn.execute("SELECT payload FROM events WHERE "
+                                "entity_type='page'"):
+            try:
+                body = json.loads(row[0] or "{}")
+            except ValueError:
+                continue
+            if isinstance(body, dict) and body.get("comment_id"):
+                out.add(str(body["comment_id"]))
+    except Exception:                          # noqa: BLE001 - no pages, no ids
+        pass
+    return out
+
+
+NL = chr(10)
+MARKER = "bvh:"
+
+
+def _is_ours(comment, own_ids):
+    """A comment the governor wrote: by its id, or by the gate's own marker."""
+    if str(getattr(comment, "comment_id", "")) in own_ids:
+        return True
+    return MARKER in (getattr(comment, "body", "") or "")
+
+
+def channel_state(governor, channel="tracker"):
+    """`ok`, `owner_account_shared` or `owner_account_unknown` for one channel."""
+    tracker_owner, code_owner, _tk, _ch = accounts(governor)
+    owner = tracker_owner if channel == "tracker" else code_owner
+    if not owner:
+        return "not_configured"
+    mine = own_account(governor, channel)
+    if not mine:
+        return "owner_account_unknown"
+    if mine.lower() == owner.lower():
+        return "owner_account_shared"
+    return "ok"
+
+
+def owner_comments(governor, ticket):
+    """The comments on a ticket the owner wrote, oldest first; [] is not read.
+
+    One guard for every reader of the owner's own words, in one place: the
+    account the project config names as the tracker's owner (the platform's
+    `author_id`, never a display name), a channel the platform says is not
+    shared with the governor (`channel_state` is `ok`; under one login an unknown
+    or shared account takes nothing), and never a comment the governor wrote
+    itself (its own remote ids and its own marker). An unreadable thread is `[]`:
+    no words, and the caller names nothing it did not read.
+    """
+    tracker_owner = accounts(governor)[0]
+    if not tracker_owner:
+        return []
+    if channel_state(governor, "tracker") != "ok":
+        return []
+    own = _own_comments(governor)
+    try:
+        comments = list(governor.tracker.read_comments(ticket) or ())
+    except Exception:                          # noqa: BLE001 - unreadable, no words
+        return []
+    out = []
+    for comment in comments:
+        if not getattr(comment, "comment_id", None):
+            continue
+        if _is_ours(comment, own):
+            continue
+        if str(getattr(comment, "author_id", "") or "") != tracker_owner:
+            continue
+        out.append(comment)
+    return out
+
+
+def source_of(governor, comment_id, channel="tracker"):
+    """`<host>:comment:<id>`, the register's one form, or a named refusal."""
+    tracker_owner, code_owner, tracker_kind, code_host = accounts(governor)
+    kind = tracker_kind if channel == "tracker" else code_host
+    host = HOSTS.get(kind)
+    if host is None:
+        raise ifc.InterfaceRefused(
+            INTERFACE, "source_of", ifc.ARGUMENT_MISSING,
+            "a %r %s has no platform comment id: only jira, bitbucket and "
+            "github comments are the owner's channel" % (kind or "no", channel))
+    text = str(comment_id)
+    if not COMMENT_ID.fullmatch(text):
+        raise ifc.InterfaceRefused(
+            INTERFACE, "source_of", ifc.ARGUMENT_MISSING,
+            "%r is not a platform comment id (a positive whole number)" % (text,))
+    return "%s:comment:%s" % (host, text)
+
+
+# -- the ledger's own reading ------------------------------------------
+def _hash(text):
+    return hashlib.sha256((text or "").encode("utf-8")).hexdigest()[:16]
+
+
+def _events(governor):
+    conn = governor.store().connection()
+    out = []
+    for row in conn.execute("SELECT entity_id, payload, at FROM events WHERE "
+                            "entity_type=? ORDER BY seq", (EVENT,)):
+        try:
+            out.append((row["entity_id"], json.loads(row["payload"] or "{}")))
+        except ValueError:
+            continue
+    return out
+
+
+def _cursor(governor):
+    kept = {}
+    for item_id, body in _events(governor):
+        if isinstance(body, dict) and isinstance(body.get("seen"), dict):
+            kept[item_id] = dict(body["seen"])
+    return kept
+
+
+def _used(governor):
+    spent = set()
+    for _item, body in _events(governor):
+        for one in (body.get("acted") or ()) if isinstance(body, dict) else ():
+            spent.add(str(one))
+    return spent
+
+
+def _record(governor, item, at, body):
+    payload = dict(body)
+    payload.setdefault("item", item["id"])
+    payload.setdefault("kind", item["kind"])
+    payload.setdefault("proof", STATED)
+    store = governor.store()
+    conn = store.connection()
+    stamp = "%s|%s" % (at, json.dumps(payload, sort_keys=True))
+    with store.unit(conn):
+        revision = store.current_revision(conn, EVENT, str(item["id"]))
+        store.append(conn, ifc.Event(
+            event_id="owner_channel:%s:%s" % (item["id"], _hash(stamp)),
+            kind="note", entity_type=EVENT, entity_id=str(item["id"]), at=at,
+            payload=payload), revision)
+    return payload
+
+
+FRESH = "fresh"
+
+
+def _figure(governor, at, configured, why, states=None):
+    """The accounts, written **when they change** — the doctor reads the newest.
+
+    `configured` is the pair of owners when both are named, else None; `states`
+    is each channel's answer (`ok`, `owner_account_shared`,
+    `owner_account_unknown`) for the channels **this tick judged**, and the state
+    is `configured` only when at least one channel was judged and all of them are
+    `ok` (AUT-2 under one login). **No channel judged is `unknown`, never
+    `configured`** (READ7-B): the one exception is a store where nothing has ever
+    been written, whose own word is `fresh` — it is clean in `doctor` because
+    there is nothing yet, not because anything was compared.
+    """
+    conn = governor.store().connection()
+    states = states or {}
+    bad = [one for one in states.values() if one != "ok"]
+    last = {}
+    if row := conn.execute("SELECT payload FROM events WHERE entity_type=? "
+                           "ORDER BY seq DESC LIMIT 1",
+                           (FIGURE,)).fetchone():
+        try:
+            last = json.loads(row[0] or "{}")
+        except ValueError:
+            last = {}
+    if configured is None:
+        # no owner is named: there is no channel to judge, whatever was judged
+        # before (or never). `fresh` is a named owner's word only (J-c).
+        state = "not_configured"
+        why = why or ("the project names no owner, so no channel can be judged")
+    elif states:
+        state = "configured" if not bad else bad[0]
+        why = why
+    elif not last or last.get("state") == FRESH:
+        # OPS-B: nothing written yet is no fault, and its own word says so; it
+        # stays the word until a channel is first judged (READ7-B, T7-E)
+        state = FRESH
+        why = why or ("nothing is written yet: no owner item has been paged "
+                      "and no channel compared")
+    else:
+        # a named owner and no judgement this tick: the last judgement stands
+        state = last.get("state") or "unknown"
+        why = why or "no channel was judged this tick: the last judgement stands"
+    body = {"state": state,
+            "tracker_owner": configured[0] if configured else "",
+            "code_owner": configured[1] if configured else "",
+            "channels": dict(states), "why": why}
+    if last and all(last.get(k) == body.get(k) for k in
+                    ("state", "tracker_owner", "code_owner")):
+        return {"state": "unchanged"}
+    store = governor.store()
+    with store.unit(conn):
+        store.append(conn, ifc.Event(
+            event_id="owner_account:%s:%s" % (at, _hash(json.dumps(body,
+                                                                   sort_keys=True))),
+            kind="note", entity_type=FIGURE, entity_id="accounts", at=at,
+            payload=body), store.current_revision(conn, FIGURE, "accounts"))
+    return {"state": "written", "figure": body}
+
+
+def figure(governor):
+    """The accounts the governor last stated, for a reader that asks (views)."""
+    conn = governor.store().connection()
+    row = conn.execute("SELECT payload FROM events WHERE entity_type=? "
+                       "ORDER BY seq DESC LIMIT 1", (FIGURE,)).fetchone()
+    if row is None:
+        return None
+    try:
+        return json.loads(row[0] or "{}")
+    except ValueError:
+        return None
+
+
+# -- the items ---------------------------------------------------------
+# -- the items ---------------------------------------------------------
+def _page_comment(governor, code, parts):
+    """The comment id of the page for one condition, or None when unwritten."""
+    import pages
+    try:
+        key = pages.key_for(code, pages.digest_of(list(parts)))
+    except Exception:                          # noqa: BLE001 - no key, no floor
+        return None
+    conn = governor.store().connection()
+    row = conn.execute("SELECT payload FROM events WHERE entity_type='page' "
+                       "AND entity_id=? ORDER BY seq DESC LIMIT 1",
+                       (key,)).fetchone()
+    if row is None:
+        return None
+    try:
+        return str((json.loads(row[0] or "{}") or {}).get("comment_id") or "")
+    except ValueError:
+        return None
+
+
+def _open_asks(governor):
+    """The DoneGate's own asks: its row, its record hash and its comment floor.
+
+    `DoneGate.ask` writes one `done_ask` row per asked record, with the comment
+    it posted. That comment is the question, so the answer is read only after
+    it; `dispatch.ask_done`'s row is the lane's completion read-back and is no
+    question to the owner (the lead's OPS-B 12). An ask is open until the
+    owner's answer to **its** question exists (the answer event names the ask's
+    key) or the ticket is DONE.
+    """
+    conn = governor.store().connection()
+    asked, answered = {}, set()
+    closed = set()
+    for row in conn.execute("SELECT entity_id, id, payload, at FROM events "
+                            "WHERE entity_type='done_ask_gate' ORDER BY seq"):
+        try:
+            body = json.loads(row["payload"] or "{}")
+        except ValueError:
+            continue
+        body = body if isinstance(body, dict) else {}
+        if not body.get("comment_id"):
+            continue                       # the lane's read-back, not a question
+        ticket = str(body.get("ticket") or row["entity_id"] or "")
+        if not ticket:
+            continue
+        question = str(body.get("question") or row["id"] or "")
+        asked[question] = dict(body, ticket=ticket, question=question,
+                              floor=str(body.get("comment_id")), at=row["at"])
+    for row in conn.execute("SELECT entity_id FROM events WHERE "
+                            "entity_type='answer'"):
+        answered.add(str(row["entity_id"]))
+    for row in conn.execute("SELECT key, state FROM tickets"):
+        if str(row["state"] or "") == "DONE":
+            closed.add(str(row["key"]))
+    out = []
+    for question in sorted(asked):
+        body = asked[question]
+        ticket = body["ticket"]
+        if question in answered or ticket in closed:
+            continue
+        out.append({"id": "ask:" + question, "kind": "ask", "ticket": ticket,
+                    "subject": ticket, "scope": ticket,
+                    "occurrence": int(body.get("occurrence") or 1),
+                    "floor": body.get("floor"),
+                    "page_parts": [("ask", question)],
+                    "action": "done", "options": (),
+                    "evidence": {one: body.get(one) for one in
+                                 ("record_hash", "asked_by")},
+                    "question": question, "code": "ask",
+                    "record_hash": str(body.get("record_hash") or ""),
+                    "channel": "tracker"})
+    return out
+
+
+def _open_completions(governor):
+    """`dispatch.ask_done`'s rows: the lane's completion read-back, with its PR."""
+    conn = governor.store().connection()
+    latest = {}
+    for row in conn.execute("SELECT entity_id, payload FROM events WHERE "
+                            "entity_type='done_ask' ORDER BY seq"):
+        try:
+            body = json.loads(row["payload"] or "{}")
+        except ValueError:
+            continue
+        if not isinstance(body, dict) or body.get("comment_id"):
+            continue
+        ticket = str(body.get("ticket") or row["entity_id"] or "")
+        if ticket:
+            latest[ticket] = body
+    return latest
+
+
+def record_hash_of(governor, ticket):
+    """The closure record's own hash for this ticket, or "" when none."""
+    try:
+        import closure_record
+        record = closure_record.ClosureRecord(
+            governor.store(), governor.tracker, governor.register()
+        ).current(str(ticket))
+    except Exception:                      # noqa: BLE001 - no record
+        return ""
+    return str(getattr(record, "record_hash", "") or "") if record else ""
+
+
+def done_page(governor, ticket, record):
+    """The one question to the owner about `ticket`, or "" when none may be asked.
+
+    Pure: it reads and returns text, and writes nothing. The acceptance text is
+    `closure_record.acceptance_text` over the ticket's own section, checked with
+    `closure_record.is_current` — never a second hash — and every item is
+    `item_receipts.items_for`, so a line names the item's words, the test that
+    proves it (`proof`) and its receipt id. An item with no proof or no receipt
+    means no page at all: a question whose evidence is missing is not asked.
+    Silence is stated: the ask stays open and nothing is marked done.
+    """
+    import closure_record
+    import closure_verdict
+    import done_ask
+    import item_receipts
+    import owner_rule
+    ticket = str(ticket)
+    if record is None:
+        return ""
+    try:
+        body = governor.tracker.read_ticket(ticket).body or ""
+    except Exception:                          # noqa: BLE001 - unreadable
+        return ""
+    try:
+        parsed = closure_record.parse_acceptance(body)
+        answer = owner_rule.for_ticket(governor, ticket,
+                                       list(parsed.get("items") or ()))
+    except Exception:                          # noqa: BLE001 - unreadable
+        return ""
+    if answer.get("state") in ("unreadable", "ambiguous"):
+        return ""
+    rule = ""
+    if answer.get("state") == "found":
+        try:
+            rule = closure_record.ClosureRecord(
+                governor.store(), governor.tracker, governor.register()
+            ).verbatim_rule(answer["ruling_id"])[0]
+        except Exception:                      # noqa: BLE001 - no rule
+            return ""
+    try:
+        verdict = closure_verdict.assess(governor.store().connection(),
+                                         record.verdict_id)
+        latest = closure_verdict.latest_verdict(governor.store().connection(),
+                                                verdict.sprint)
+    except Exception:                          # noqa: BLE001 - not read
+        return ""
+    if not verdict.usable or latest is None or latest["id"] != record.verdict_id:
+        return ""
+    try:
+        fresh, _why = closure_record.is_current(record, body, verdict, rule=rule,
+                                                conn=governor.store().connection())
+    except Exception:                          # noqa: BLE001 - unreadable
+        return ""
+    if not fresh:
+        return ""
+    items, why = item_receipts.items_for(governor, ticket, rule=rule)
+    if why is not None or not items or not items.get("items"):
+        return ""
+    for one in items["items"]:
+        if not one.get("proof") or not one.get("receipt"):
+            return ""                     # an item nobody proved is not asked
+    try:
+        text = closure_record.acceptance_text(body, rule)
+    except Exception:                          # noqa: BLE001 - no text
+        return ""
+    rows = ["May %s be marked done?" % ticket, ""]
+    rows += ["The acceptance this record was issued for, in full:", "",
+             text, ""]
+    rows.append("What proves it:")
+    for one in items["items"]:
+        rows.append("- %s" % one["text"])
+        rows.append("  proven by: %s" % ", ".join(one["proof"]))
+        rows.append("  receipt: %s" % one["receipt"])
+    rows.append("")
+    rows.append("Landed commit: %s" % (record.landed_commit or "unknown"))
+    pr = _ask_pr(governor, ticket)
+    if pr:
+        rows.append("Pull request: %s" % pr)
+    rows += ["", "To accept, answer with exactly one line:",
+             done_ask.done_line(ticket, record.record_hash), "",
+             "That line marks the ticket done. Silence means no: the ask "
+             "stays open and nothing is marked done."]
+    return NL.join(rows)
+
+
+def _ask_pr(governor, ticket):
+    """The pull request the governor's own Done ask names, or ""."""
+    conn = governor.store().connection()
+    for row in conn.execute("SELECT payload FROM events WHERE "
+                            "entity_type='done_ask' AND entity_id=? ORDER BY "
+                            "seq DESC LIMIT 1", (str(ticket),)):
+        try:
+            body = json.loads(row[0] or "{}")
+        except ValueError:
+            return ""
+        return str((body or {}).get("pr") or "")
+    return ""
+
+
+def _ask_text(item):
+    """What the page tells the owner: the one line, and what saying no is."""
+    import done_ask
+    ticket = item["subject"]
+    evidence = ", ".join("%s %s" % (one, item["evidence"].get(one))
+                         for one in ("pr", "landed", "branch")
+                         if item["evidence"].get(one)) or "none stated"
+    record = item.get("record_hash") or ""
+    if not record:
+        return ("May %s be marked done? The evidence: %s.\n\n"
+                "No closure record is issued for this ticket yet, so no line "
+                "would be accepted; nothing is offered until one is.\n\n"
+                "To say no, write nothing: the ask stays open."
+                % (ticket, evidence))
+    return ("May %s be marked done? The evidence: %s.\n\n"
+            "To accept, answer with exactly one line:\n%s\n\n"
+            "That line marks the ticket done. To say no, write nothing: the ask "
+            "stays open." % (ticket, evidence,
+                             done_ask.done_line(ticket, record)))
+
+
+def ask_items(governor):
+    """The Done asks the governor put to the owner, one per question."""
+    return _open_asks(governor)
+
+
+def pr_items(governor):
+    """The pull requests the lane's completion read-back names: its own floor."""
+    out, seen = [], set()
+    for ticket, body in sorted(_open_completions(governor).items()):
+        number = str(body.get("pr") or "")
+        if not number.isdigit() or number in seen:
+            continue
+        seen.add(number)
+        out.append({"id": "pr:" + number, "kind": "pr",
+                    "ticket": ticket, "subject": ticket,
+                    "scope": ticket, "number": int(number),
+                    "action": "merge", "options": (), "floor": "",
+                    "page_text": None, "channel": "code_host"})
+    return out
+
+
+def _lane_ticket(governor, lane):
+    """The ticket a lane works on, from the governor's own targets."""
+    for document in getattr(governor, "targets", ()) or ():
+        if not isinstance(document, dict):
+            continue
+        if str(document.get("lane")) == str(lane):
+            ticket = document.get("tracker_ticket")
+            if isinstance(ticket, str) and ticket.strip():
+                return ticket.strip()
+    return ""
+
+
+def items_of(governor):
+    """The items the governor itself opened, each with its page and its floor."""
+    out = []
+    page = governor.config.get("page_ticket")
+    try:
+        holds = list(grant_register.AuthorityRegister(governor.store()).holds()
+                     or ())
+    except Exception as exc:                   # noqa: BLE001 - named, not skipped
+        out.append({"id": "register", "kind": "unreadable", "ticket": None,
+                    "why": "%s: %s" % (type(exc).__name__, str(exc)[:160])})
+        holds = []
+    for hold in holds:
+        if getattr(hold, "state", "") != "held":
+            continue
+        ticket = ""
+        for predicate in getattr(hold, "predicates", ()) or ():
+            if getattr(predicate, "ticket_key", None):
+                ticket = str(predicate.ticket_key)
+                break
+        scope = str(getattr(hold, "scope", "") or "")
+        if not ticket and scope.startswith("ticket:"):
+            ticket = scope.split(":", 1)[1]
+        if not ticket:
+            # READ7-B: the line the page offers must be one `owner_lines` reads --
+            # every act names a ticket -- so a lane's hold is answered by the
+            # lane's own ticket, never by a lane name no act can carry
+            ticket = _lane_ticket(governor, scope)
+        answer = ticket or page or scope
+        out.append({"id": "hold:" + str(hold.hold_id), "kind": "hold",
+                    "ticket": ticket or page, "subject": answer,
+                    "scope": scope, "hold": hold,
+                    "floor": _page_comment(governor, "hold",
+                                           [("hold", str(hold.hold_id))]),
+                    "page_parts": [("hold", str(hold.hold_id))],
+                    "page_text": ("The lane waits on a hold. To let it go, "
+                                  "answer with exactly one line: GO %s. "
+                                  "To keep waiting, write nothing; the "
+                                  "hold stays." % (answer,)),
+                    "channel": "tracker", "code": "hold"})
+    try:
+        open_rows = incidents_store.open_incidents(
+            governor.store().connection()) or ()
+    except Exception as exc:                   # noqa: BLE001
+        open_rows = ()
+        out.append({"id": "incidents", "kind": "unreadable", "ticket": None,
+                    "why": "%s: %s" % (type(exc).__name__, str(exc)[:160])})
+    for row in open_rows:
+        if not isinstance(row, dict) or not row.get("id"):
+            continue
+        lane = row.get("lane")
+        out.append({"id": "incident:" + str(row["id"]), "kind": "incident",
+                    "ticket": page, "subject": str(row["id"]),
+                    "incident": str(row["id"]),
+                    "floor": _page_comment(governor, "open_incident",
+                                           [("incident", str(row["id"]))]
+                                           + ([("lane", lane)] if lane else [])),
+                    "channel": "tracker"})
+    asks = ask_items(governor)
+    for item in asks:
+        item["page_text"] = _ask_text(item)
+    out.extend(asks)
+    out.extend(pr_items(governor))
+    return [item for item in out if item.get("ticket")]
+
+# -- reading one item --------------------------------------------------
+def _thread(governor, item):
+    """The item's own comments, in the platform's order, from its own channel."""
+    if item.get("channel") == "code_host":
+        host = getattr(governor, "code_host", None)
+        reader = getattr(host, "read_pr_comments", None)
+        if not callable(reader):
+            raise ifc.InterfaceRefused(
+                INTERFACE, "read", ifc.NOT_IMPLEMENTED,
+                "this code host reads no PR comments")
+        return list(reader(int(item["number"])) or ())
+    return list(governor.tracker.read_comments(str(item["ticket"])) or ())
+
+
+def _after_floor(comments, floor):
+    """Only the comments that come after the item's opening, in the thread."""
+    if floor is None:
+        return None                        # nothing can answer this item yet
+    if floor == "":
+        return list(comments)              # the item is its own opening (a PR)
+    for index, comment in enumerate(comments):
+        if str(getattr(comment, "comment_id", "")) == str(floor):
+            return list(comments[index + 1:])
+    return None                            # the opening is not in the thread
+
+
+def _answers(act, item):
+    if act.kind not in ACTS or item["kind"] not in ACTS[act.kind]:
+        return False
+    if str(act.ticket or "") != str(item.get("subject") or ""):
+        return False
+    if act.kind == "WAIVE":
+        options = [str(one) for one in (item.get("options") or ())]
+        if options and str(act.value or "") not in options:
+            return False                   # a member the ask never named
+    return True
+
+
+def _expiry(at):
+    stamp = at if isinstance(at, datetime) else None
+    if stamp is None:
+        try:
+            stamp = datetime.strptime(str(at)[:19], "%Y-%m-%dT%H:%M:%S")
+        except ValueError:
+            stamp = datetime.now(timezone.utc).replace(tzinfo=None)
+    return (stamp + timedelta(seconds=GRANT_TTL_SECONDS)).strftime(
+        "%Y-%m-%dT%H:%M:%S")
+
+
+# -- applying one act --------------------------------------------------
+def _apply(governor, act, item, comment, owner, at):
+    """One act, one record, with the comment id as the source."""
+    channel = item.get("channel") or "tracker"
+    if item["kind"] == "hold":
+        source = source_of(governor, comment.comment_id, channel)
+        register = grant_register.AuthorityRegister(governor.store())
+        released = register.release_hold(
+            item["hold"].hold_id,
+            "the owner's %s line, %s" % (act.kind, STATED), source)
+        return {"done": "hold_released", "hold": item["hold"].hold_id,
+                "state": getattr(released, "state", "released"),
+                "source": source}
+    if item["kind"] == "incident":
+        import incident_close
+        closed = incident_close.close_one(
+            governor, item["incident"], comment, owner, at)
+        return {"done": "incident_closed", "incident": item["incident"],
+                "source": "comment:" + str(comment.comment_id), "row": closed}
+    source = source_of(governor, comment.comment_id, channel)
+    register = grant_register.AuthorityRegister(governor.store())
+    scope = str(item.get("scope") or act.ticket)
+    action = str(item.get("action") or "done")
+    if item["kind"] == "ask" and act.kind == "DONE":
+        # the shape the closure itself asks for: `done_ask.grant_scope`, and the
+        # action id its `_spend_grant` consumes
+        import done_ask
+        record = str(act.value or "")
+        scope = done_ask.grant_scope(str(act.ticket), record,
+                                     int(item.get("occurrence") or 1))
+        action = "done:%s:%s" % (act.ticket, record[:12])
+    done = {"scope": scope, "source": source, "via": item["kind"],
+            "item": item["id"], "action": action}
+    if item["kind"] in ("ask", "pr") or act.kind in GRANTS:
+        grant = register.record_grant(ifc.Grant(
+            grant_id="grant-" + str(comment.comment_id), scope=scope,
+            state="pending", source_id=source, source_kind="owner_comment",
+            expires_at=_expiry(at), action_id=action))
+        active = register.activate_grant(grant.grant_id)
+        done.update(done="grant", state=active.state,
+                    expires_at=active.expires_at)
+    else:
+        text = act.value or act.kind
+        ruling = register.record_ruling(ifc.Ruling(
+            ruling_id="ruling-" + str(comment.comment_id), kind=act.kind,
+            text=text, text_hash=_hash(text), source_id=source,
+            author_kind="owner"))
+        done.update(done="ruling", state=ruling.kind)
+    if item["kind"] == "ask":
+        _answer_ask(governor, item, comment, at)
+    return done
+
+
+def _answer_ask(governor, item, comment, at):
+    """The ask is answered once, keyed by its **question**, not by its ticket."""
+    store = governor.store()
+    conn = store.connection()
+    question = str(item.get("question") or item.get("id") or "")
+    with store.unit(conn):
+        store.append(conn, ifc.Event(
+            event_id="answer:%s:%s" % (question or "one",
+                                       str(comment.comment_id)),
+            kind="note", entity_type="answer", entity_id=question, at=at,
+            payload={"question": question,
+                     "subject": str(item.get("subject") or ""),
+                     "by": "owner channel",
+                     "comment_id": str(comment.comment_id)}),
+            store.current_revision(conn, "answer", question))
+
+
+def _lines_for(item):
+    """Exactly the lines this item will take — what its page may offer."""
+    if item["kind"] == "ask":
+        return (["DONE " + str(item.get("subject") or "<ticket>") + " "
+                 + str(item.get("record_hash"))]
+                if item.get("record_hash") else [])
+    if item["kind"] == "incident":
+        return ["CLOSE " + str(item.get("subject") or "<incident id>")]
+    return ["GO " + str(item.get("subject") or "<ticket>")]
+
+
+def _tell(governor, item, text, key, at):
+    """One short answer on the item's own thread, written once by its key."""
+    ticket = str(item["ticket"])
+    marker = "bvh:ownerchan:%s:%s" % (item["id"], key)
+    body = "%s\n\n%s\n\n%s" % (text, STATED, marker)
+    try:
+        delivery = governor.tracker.comment(ticket, body, marker)
+    except Exception as exc:                   # noqa: BLE001 - one named refusal
+        return {"state": "refused",
+               "code": getattr(exc, "code", None) or type(exc).__name__,
+               "detail": str(exc)[:200]}
+    return {"state": "told",
+            "comment_id": str(getattr(delivery, "remote_id", "") or "")}
+
+
+# -- the stage ---------------------------------------------------------
+def _write_page(governor, item, at):
+    """One comment per item, through the gate: what is asked and the line."""
+    import pages
+    text = item.get("page_text") or (
+        "This item waits for your word. To answer write one line: %s."
+        % ", ".join(one + " ..." for one in _lines_for(item)))
+    parts = item.get("page_parts") or [(item["kind"],
+                                        str(item.get("question")
+                                            or item.get("subject")))]
+    try:
+        key = pages.key_for(item.get("code") or "hold",
+                            pages.digest_of(list(parts)))
+    except Exception:                          # noqa: BLE001 - no key, no page
+        return {"state": "refused", "code": "request_invalid"}
+    body = "%s\n\n%s\n\n%s" % (text, STATED, key)
+    try:
+        delivery = governor.tracker.comment(str(item["ticket"]), body, key)
+    except Exception as exc:                   # noqa: BLE001 - one named refusal
+        return {"state": "refused",
+               "code": getattr(exc, "code", None) or type(exc).__name__}
+    comment_id = str(getattr(delivery, "remote_id", "") or "")
+    if comment_id:
+        store = governor.store()
+        conn = store.connection()
+        try:
+            with store.unit(conn):
+                store.append(conn, ifc.Event(
+                    event_id="page:%s" % key, kind="page", entity_type="page",
+                    entity_id=key, at=at,
+                    payload={"ticket": str(item["ticket"]), "comment_id":
+                             comment_id, "remote_id": comment_id,
+                             "code": item.get("code") or "hold",
+                             "text_hash": _hash(body), "at": at}), 0)
+        except Exception:                      # noqa: BLE001 - the page is recorded
+            pass
+    return {"state": "delivered", "comment_id": comment_id}
+
+
+def _page_answer(governor, item, note, report, at, code):
+    """One page per answer the owner channel would not take: relayed or refused.
+
+    The condition is (item, comment), so one comment earns one page however many
+    ticks read it; the ledger's own key is what stops the second (READ7-B).
+    """
+    if report is None:
+        return None
+    import dispatch
+    comment = str(note.get("comment_id") or "")
+    if not comment:
+        return None
+    return dispatch.page_condition(
+        governor, report, code,
+        [("item", str(item["id"])), ("comment", comment)],
+        "The owner channel read a comment it did not take (%s): %s. Nothing "
+        "follows from it; the owner answers the item's page itself."
+        % (note.get("code") or note.get("why") or "", (note.get("detail") or
+                                                       "")[:300]), at)
+
+
+def stage(governor, at=None, report=None):
+    """Read every item's new comments once; the owner's act is the one act."""
+    at = at or governor.now()
+    tracker_owner, code_owner, _kind, _host = accounts(governor)
+    cursor = _cursor(governor)
+    spent = _used(governor)
+    own_ids = _own_comments(governor)
+    answer = {"state": "read", "items": 0, "acts": [], "unclear": [],
+              "relayed": [], "refused": [], "told": [], "waiting": [],
+              "paged": [], "channels": {}, "why": None}
+    states = {channel: channel_state(governor, channel)
+              for channel in ("tracker", "code_host")}
+    answer["channels"] = states
+    if not tracker_owner and not code_owner:
+        answer.update(state="not_configured",
+                      why="no owner named: a tracker comment needs "
+                          "`tracker.owner`, a code-host comment `code.owner`")
+        _figure(governor, at, None, answer["why"])
+        return answer
+    # a channel with no item at all is not judged: nothing can be taken from it
+    # either way, and the figure says so beside the channels it did judge
+    # only a channel with an item **waiting for an owner act** is judged: nothing
+    # written yet means nothing to compare, which is no fault; an item whose page
+    # is out and whose account cannot be read is the fault this names.
+    judged = {item.get("channel") or "tracker" for item in items_of(governor)
+              if item.get("kind") != "unreadable" and item.get("floor")}
+    _figure(governor, at, (tracker_owner, code_owner), None,
+            {name: state for name, state in states.items() if name in judged})
+    threads = {}
+    for item in items_of(governor):
+        if item["kind"] == "unreadable":
+            answer["refused"].append({"item": item["id"], "code": "unreadable",
+                                      "detail": item.get("why")})
+            continue
+        answer["items"] += 1
+        channel = item.get("channel") or "tracker"
+        owner = tracker_owner if channel == "tracker" else code_owner
+        state = states.get(channel)
+        if not owner or state != "ok":
+            answer["refused"].append(
+                {"item": item["id"], "code": state or "not_configured",
+                 "detail": "nothing is taken from the %s channel: %s"
+                           % (channel, state)})
+            if item.get("floor") is None:
+                paged = _write_page(governor, item, at)
+                answer["paged"].append(dict(paged, item=item["id"]))
+            continue
+        if item.get("floor") is None:
+            if item["kind"] == "ask":
+                # J-b owns the ask: `done_page` is the one question, and this
+                # stage writes no page for an ask at all
+                answer["waiting"].append(
+                    {"item": item["id"], "code": "done_page_called_by_closing",
+                     "detail": "the ask's page is done_page, called by "
+                               "gov/closing.py"})
+                continue
+            paged = _write_page(governor, item, at)
+            answer["paged"].append(dict(paged, item=item["id"]))
+            if paged.get("state") != "delivered":
+                answer["refused"].append(
+                    {"item": item["id"], "code": paged.get("code"),
+                     "detail": "the page was not written"})
+            continue
+        key = (channel, item.get("number") or item["ticket"])
+        if key not in threads:
+            try:
+                threads[key] = _thread(governor, item)
+            except Exception as exc:           # noqa: BLE001 - transient or not
+                threads[key] = exc
+        thread = threads[key]
+        if isinstance(thread, Exception):
+            answer["refused"].append({"item": item["id"], "code":
+                                      getattr(thread, "code", None)
+                                      or type(thread).__name__,
+                                      "detail": str(thread)[:200]})
+            continue
+        new = _after_floor(thread, item.get("floor"))
+        if new is None:
+            answer["waiting"].append({"item": item["id"], "code": "no_page",
+                                      "detail": "the item's own page is not in "
+                                                "its thread"})
+            continue
+        read = dict(cursor.get(item["id"]) or {})
+        acted, said, clear, relayed, refused = [], [], [], [], []
+        changed = False
+        for comment in new:
+            comment_id = getattr(comment, "comment_id", None)
+            if not comment_id:
+                continue
+            if _is_ours(comment, own_ids):
+                continue                       # the governor's own words
+            body = getattr(comment, "body", "") or ""
+            digest = _hash(body)
+            if read.get(str(comment_id)) == digest:
+                continue
+            if str(comment_id) in spent:
+                changed = True
+                read[str(comment_id)] = digest
+                continue
+            author = getattr(comment, "author_id", "") or ""
+            acts = owner_lines.acts_in(comment, author_id=owner)
+            if not acts:
+                if author != owner and owner_lines.acts_in_text(body,
+                                                                whole=False):
+                    note = {"item": item["id"], "comment_id": str(comment_id),
+                            "author": author}
+                    answer["relayed"].append(note)
+                    relayed.append(note)
+                    _page_answer(governor, item, note, report, at,
+                                 "owner_relayed")
+                elif author == owner:
+                    lines = _lines_for(item)
+                    note = {"item": item["id"], "comment_id": str(comment_id),
+                            "why": "the comment is not one whole act line",
+                            "possible": lines}
+                    answer["unclear"].append(note)
+                    clear.append(note)
+                    told = _tell(governor, item, "Your comment was read and is "
+                                 "not one act line. For this item write one of: "
+                                 + ", ".join(one + " ..." for one in lines)
+                                 + ".", "unclear:" + str(comment_id), at)
+                    if told.get("state") == "told":
+                        answer["told"].append(told)
+                read[str(comment_id)] = digest
+                changed = True
+                continue
+            for act in acts:
+                if not _answers(act, item):
+                    note = {"item": item["id"], "comment_id": str(comment_id),
+                            "code": "act_not_for_this_item",
+                            "detail": "%s %r is not this item's %r"
+                                      % (act.kind, act.ticket,
+                                         item.get("subject"))}
+                    answer["refused"].append(note)
+                    refused.append(note)
+                    _page_answer(governor, item, note, report, at,
+                                 "owner_refused")
+                    read[str(comment_id)] = digest
+                    changed = True
+                    continue
+                try:
+                    done = _apply(governor, act, item, comment, owner, at)
+                except Exception as exc:       # noqa: BLE001 - final or transient
+                    code = getattr(exc, "code", None) or type(exc).__name__
+                    note = {"item": item["id"], "comment_id": str(comment_id),
+                            "code": code, "detail": str(exc)[:300]}
+                    answer["refused"].append(note)
+                    refused.append(note)
+                    _page_answer(governor, item, note, report, at,
+                                 "owner_refused")
+                    if code in FINAL:
+                        read[str(comment_id)] = digest   # spent for good
+                        changed = True
+                    continue                # transient: the next tick retries
+                done["comment_id"] = str(comment_id)
+                answer["acts"].append(done)
+                spent.add(str(comment_id))     # one comment acts once
+                said.append(done)
+                acted.append(str(comment_id))
+                read[str(comment_id)] = digest
+                changed = True
+                told = _tell(governor, item, "Recorded: %s, comment %s. "
+                             "Nothing else follows from one comment."
+                             % (done.get("done"), str(comment_id)),
+                             str(comment_id), at)
+                if told.get("state") == "told":
+                    answer["told"].append(told)
+        if changed:
+            _record(governor, item, at, {"seen": read, "acted": acted,
+                                         "acts": said, "unclear": clear,
+                                         "relayed": relayed, "refused": refused})
+    return answer

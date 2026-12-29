@@ -1,0 +1,84 @@
+{
+  "schema": "bvh.controls.registry/1",
+  "module": "packages/arguspilot/council.py",
+  "controls": [
+    {
+      "id": "cou-2-verdict-without-hash-refused",
+      "requirement": "COU-2",
+      "owner_step": "S8",
+      "module": "packages/arguspilot/council.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/packages/arguspilot/council.py",
+        "check"
+      ],
+      "seed": {
+        "files": {
+          "reply.json": "{\"reviewer_id\": \"r1\", \"verdict\": \"PASS\", \"findings\": [], \"contradiction_lines\": [2, 4], \"model\": \"model-1\", \"route\": \"primary\"}"
+        },
+        "args": [
+          "--case",
+          "{repo}/packages/arguspilot/replay_corpus/council/check-case.json",
+          "--reply",
+          "{tree}/reply.json",
+          "--reviewer",
+          "r1"
+        ],
+        "expect_exit": 2,
+        "expect_code": "council_verdict_refused"
+      },
+      "twin": {
+        "files": {
+          "reply.json": "{\"reviewer_id\": \"r1\", \"artifact_sha256\": \"b22d2068f734f8dce8aa9c3822e92bf21a91dccd9c2f53ff3469c2289fe6ed04\", \"verdict\": \"PASS\", \"findings\": [], \"contradiction_lines\": [2, 4], \"model\": \"model-1\", \"route\": \"primary\"}"
+        },
+        "args": [
+          "--case",
+          "{repo}/packages/arguspilot/replay_corpus/council/check-case.json",
+          "--reply",
+          "{tree}/reply.json",
+          "--reviewer",
+          "r1"
+        ],
+        "expect_exit": 0
+      },
+      "acceptance_test": "packages/arguspilot/tests/test_council.py::Verdict::test_a_verdict_without_the_artifact_hash_is_void",
+      "note": "a verdict with no artifact hash is no verdict: the shipped check refuses by code; the clean twin is bound to the case text's computed hash and names the planted lines"
+    },
+    {
+      "id": "cou-2-cap-one-extra-read",
+      "requirement": "COU-2",
+      "owner_step": "S8",
+      "module": "packages/arguspilot/council.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/packages/arguspilot/council.py",
+        "replay"
+      ],
+      "seed": {
+        "files": {
+          "keep.txt": ""
+        },
+        "args": [
+          "--case",
+          "{repo}/packages/arguspilot/replay_corpus/council/wrong-count.json"
+        ],
+        "expect_exit": 2,
+        "expect_code": "council_replay_mismatch"
+      },
+      "twin": {
+        "files": {
+          "other.txt": ""
+        },
+        "args": [
+          "--case",
+          "{repo}/packages/arguspilot/replay_corpus/council/round-cap.json"
+        ],
+        "expect_exit": 0
+      },
+      "acceptance_test": "packages/arguspilot/tests/test_council_replay.py::Cap::test_one_extra_read_of_an_unread_change_then_not_converged",
+      "note": "the runner counts its rounds and calls; a case whose stated numbers disagree is refused. The clean twin stops at the cap, reads the changed text once and records NOT CONVERGED"
+    }
+  ]
+}

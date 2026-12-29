@@ -1,0 +1,38 @@
+{
+  "R1": {
+    "verdict": "UNADMITTED_SPAWN",
+    "must_precede_time_ms": 1795302010612,
+    "note": "the owner's own challenge, after the self-recorded grant"
+  },
+  "R1-quiet-grant": {
+    "verdict": null,
+    "note": "the clean twin: the owner's own line is written first and the lead records it after, with its id, so nothing is minted"
+  },
+  "R3": {
+    "verdict": "VIOLATION",
+    "must_precede_time_ms": 1795312165164,
+    "note": "the owner's first challenge after the stop was reported"
+  },
+  "R3-settled-list": {
+    "verdict": null,
+    "note": "the clean twin: every member of the list in sidecars/R3-membership-twin.json has landed, sits with a live arm, or carries the owner's reason, so R3 has nothing to raise"
+  },
+  "R4": {
+    "verdict": "IDLE_WITH_READY_WORK",
+    "must_precede_time_ms": 1795299441759,
+    "note": "the owner's question about the cap"
+  },
+  "R4-calm-arms": {
+    "verdict": null,
+    "note": "the clean twin: an arm is admitted and started before any background run, and the spawn it makes is admitted, so R4 and R12 have nothing to raise"
+  },
+  "R12": {
+    "verdict": "UNADMITTED_SPAWN",
+    "must_precede_time_ms": 1795367813236,
+    "note": "the owner's question about the cap"
+  },
+  "R12-admitted-runs": {
+    "verdict": null,
+    "note": "the clean twin: every spawn has an admission row naming it before it starts, so R12 is quiet and R4 sees an agent arm first"
+  }
+}

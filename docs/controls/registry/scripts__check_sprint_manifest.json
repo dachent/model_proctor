@@ -1,0 +1,43 @@
+{
+  "schema": "bvh.controls.registry/1",
+  "module": "scripts/check_sprint_manifest.py",
+  "controls": [
+    {
+      "id": "s11-s2-sprint-manifest-generator-digest",
+      "requirement": "AB-1",
+      "owner_step": "S11-s2",
+      "module": "scripts/check_sprint_manifest.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/scripts/check_sprint_manifest.py",
+        "check",
+        "--manifest",
+        "{tree}/evals/ab/s2/manifest.json",
+        "--repo",
+        "{tree}"
+      ],
+      "seed": {
+        "files": {
+          "docs/ab/manifest.json": "{\n  \"schema\": \"bvh.ab.manifest/1\",\n  \"suites\": [\n    \"core/tests\"\n  ],\n  \"workflows\": [\n    \"CI\"\n  ],\n  \"test_steps\": {\n    \"CI\": \"Suite matrix\"\n  },\n  \"commands\": [\n    \"python -m unittest discover -s core/tests\"\n  ],\n  \"outputs\": [\n    \"replay/r1.json\",\n    \"replay/r3.json\",\n    \"replay/r4.json\",\n    \"replay/r12.json\"\n  ]\n}\n",
+          "gen/one.py": "# a generator, one line\ngen = 1\n",
+          "evals/ab/s2/manifest.json": "{\n  \"schema\": \"bvh.ab.sprint/1\",\n  \"sprint\": \"s2\",\n  \"base\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"manifest\": \"docs/ab/manifest.json\",\n  \"outputs\": [\n    \"replay/r1.json\",\n    \"replay/r3.json\",\n    \"replay/r4.json\",\n    \"replay/r12.json\"\n  ],\n  \"generators\": [\n    {\n      \"path\": \"gen/one.py\",\n      \"sha256\": \"0000000000000000000000000000000000000000000000000000000000000000\"\n    }\n  ],\n  \"note\": \"a fixture\"\n}\n"
+        },
+        "args": [],
+        "expect_exit": 1,
+        "expect_code": "sprint_manifest_generator"
+      },
+      "twin": {
+        "files": {
+          "docs/ab/manifest.json": "{\n  \"schema\": \"bvh.ab.manifest/1\",\n  \"suites\": [\n    \"core/tests\"\n  ],\n  \"workflows\": [\n    \"CI\"\n  ],\n  \"test_steps\": {\n    \"CI\": \"Suite matrix\"\n  },\n  \"commands\": [\n    \"python -m unittest discover -s core/tests\"\n  ],\n  \"outputs\": [\n    \"replay/r1.json\",\n    \"replay/r3.json\",\n    \"replay/r4.json\",\n    \"replay/r12.json\"\n  ]\n}\n",
+          "gen/one.py": "# a generator, one line\ngen = 1\n",
+          "evals/ab/s2/manifest.json": "{\n  \"schema\": \"bvh.ab.sprint/1\",\n  \"sprint\": \"s2\",\n  \"base\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"manifest\": \"docs/ab/manifest.json\",\n  \"outputs\": [\n    \"replay/r1.json\",\n    \"replay/r3.json\",\n    \"replay/r4.json\",\n    \"replay/r12.json\"\n  ],\n  \"generators\": [\n    {\n      \"path\": \"gen/one.py\",\n      \"sha256\": \"4dde8eee25009eeef080a8eef7f19197629d13460dd84bac20efb96f40d2fec9\"\n    }\n  ],\n  \"note\": \"a fixture\"\n}\n"
+        },
+        "args": [],
+        "expect_exit": 0
+      },
+      "acceptance_test": "scripts/tests/test_check_sprint_manifest.py::Run::test_a_generator_that_changed_is_refused_by_name",
+      "note": "a sprint manifest binds the generator by sha256; the seed binds another file's digest and the checker names both, the twin binds the digest the file has and passes"
+    }
+  ]
+}

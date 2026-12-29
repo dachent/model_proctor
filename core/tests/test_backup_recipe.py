@@ -314,6 +314,55 @@ class Rebuild(Base):
                                        ).fetchone()[0], 3)
 
 
+class RebuildQuotedName(unittest.TestCase):
+    """A table whose stored CREATE quotes its name rebuilds as one that does not.
+
+    SQLite stores `CREATE TABLE "name"` after an `ALTER ... RENAME`, which is how
+    a migration that rebuilds a table leaves it; the rebuild must find the name in
+    either spelling, and a text that names no table is refused.
+    """
+
+    def store(self, quoted):
+        import sqlite3
+        import tempfile
+        from pathlib import Path as _Path
+        directory = _Path(tempfile.mkdtemp(prefix="bvh-quoted-"))
+        self.addCleanup(__import__("shutil").rmtree, directory, ignore_errors=True)
+        conn = sqlite3.connect(str(directory / "control.db"), isolation_level=None)
+        self.addCleanup(conn.close)
+        name = '"quoted_table"' if quoted else "plain_table"
+        conn.execute("CREATE TABLE %s (id TEXT PRIMARY KEY NOT NULL, v TEXT)"
+                     % name)
+        conn.execute("INSERT INTO %s(id, v) VALUES('a', 'b')"
+                     % ('"quoted_table"' if quoted else "plain_table"))
+        conn.execute("CREATE TRIGGER %s_guard BEFORE DELETE ON %s "
+                     "BEGIN SELECT RAISE(ABORT, 'no'); END"
+                     % ("quoted_table" if quoted else "plain_table",
+                        '"quoted_table"' if quoted else "plain_table"))
+        return conn, "quoted_table" if quoted else "plain_table"
+
+    def test_a_quoted_and_a_plain_name_both_rebuild(self):
+        import backup
+        for quoted in (False, True):
+            with self.subTest(quoted=quoted):
+                conn, table = self.store(quoted)
+                guards = backup.rebuild_table(conn, table)
+                self.assertEqual(guards, 1)
+                rows = conn.execute("SELECT id, v FROM %s" % table).fetchall()
+                self.assertEqual([tuple(row) for row in rows], [("a", "b")],
+                                 "the rebuild lost the row")
+
+    def test_a_create_that_names_no_table_is_refused(self):
+        import backup
+        import interfaces as ifc
+        conn, table = self.store(False)
+        conn.execute("ALTER TABLE plain_table RENAME TO plain_table_x")
+        with self.assertRaises(Exception) as caught:
+            backup.rebuild_table(conn, "plain_table")
+        self.assertTrue(isinstance(caught.exception, ifc.InterfaceRefused)
+                        or "schema_incomplete" in str(caught.exception))
+
+
 class RebuildEvery(Base):
     """B7: every guarded table, with rows and children, from the shipped open."""
 

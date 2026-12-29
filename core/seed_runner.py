@@ -59,7 +59,7 @@ CONTROLS = (
     "ctl-1-seed-code-missing",
     "ctl-1-inert-unfrozen",
     "ctl-1-inert-stale",
-    "ctl-1-freeze-unreadable",
+    "ctl-1-only-unknown", "ctl-1-freeze-unreadable",
 )
 
 FREEZE_SCHEMA = "bvh.inert-freeze/1"
@@ -204,8 +204,10 @@ def build_tree(workdir, spec):
     return tree
 
 
-def _run(argv, cwd, timeout):
+def _run(argv, cwd, timeout, paths=None):
     env = dict(os.environ)
+    for key, folder in (paths or {}).items():
+        env["BVH_PATH_" + key.upper()] = os.path.join(cwd, *folder.split("/"))
     env[ACTIVE_ENV] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
     # A child that starts PowerShell (a hook, a launcher) keeps its module cache
@@ -344,7 +346,8 @@ def run_control(entry, root, workdir, run_at_tests=True):
     seed = entry.seed
     tree = build_tree(os.path.join(base, "seed"), seed)
     argv = substitute(command(entry, root, tree, seed.get("args") or ()), root, tree)
-    exit_code, stdout, stderr, problem = _run(argv, tree, SEED_TIMEOUT)
+    exit_code, stdout, stderr, problem = _run(
+        argv, tree, SEED_TIMEOUT, entry.seed.get("paths"))
     failure = _seed_problem(seed, exit_code, stdout, stderr, problem)
     if failure is not None:
         result.seed = result.reason = failure[0]
@@ -356,7 +359,8 @@ def run_control(entry, root, workdir, run_at_tests=True):
     twin_tree = build_tree(os.path.join(base, "twin"), twin)
     twin_argv = substitute(command(entry, root, twin_tree, twin.get("args") or ()),
                            root, twin_tree)
-    exit_code, stdout, stderr, problem = _run(twin_argv, twin_tree, SEED_TIMEOUT)
+    exit_code, stdout, stderr, problem = _run(
+        twin_argv, twin_tree, SEED_TIMEOUT, entry.twin.get("paths"))
     failure = _twin_problem(exit_code, stdout, stderr, problem)
     if failure is not None:
         result.twin = "clean_twin_failed"
@@ -428,6 +432,10 @@ def run(root, registry=None, freeze=None, workdir=None, run_at_tests=True,
         raise SeedRefused("seed_runner_recursion",
                           "a seed runner inside a seed runner would run its own "
                           "acceptance tests again")
+    unknown = sorted(set(only or ()) - {entry.id for entry in entries})
+    if unknown:
+        # zero controls run is never a pass
+        raise SeedRefused("control_unknown", ", ".join(unknown))
     report = RunReport(frozen=frozen, freeze_path=freeze_file,
                        registry_path=registry_file)
     keep = workdir is not None

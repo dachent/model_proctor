@@ -133,6 +133,17 @@ def rows_by_module():
     return out
 
 
+def live_codes():
+    """module -> the codes its live controls' seeds are refused with (CTL-1)."""
+    out = {}
+    for path in sorted((ROOT / "docs/controls/registry").glob("*.json")):
+        for row in json.loads(path.read_text(encoding="utf-8"))["controls"]:
+            code = (row.get("seed") or {}).get("expect_code")
+            if row.get("state") == "live" and code:
+                out.setdefault(row["module"], set()).add(code)
+    return out
+
+
 def _direct_imports(tree):
     names = set()
     for node in ast.walk(tree):
@@ -209,12 +220,12 @@ class Derived(unittest.TestCase):
         self.rows = rows_by_module()
 
     def test_every_code_a_module_can_raise_is_named_by_a_row(self):
-        missing = []
+        missing, live = [], live_codes()
         for path in sorted(CORE.glob("*.py")):
             if path.name in SKIP:
                 continue
             module = "core/" + path.name
-            named = set()
+            named = set(live.get(module, ()))
             for codes in self.rows.get(module, {}).values():
                 named |= codes
             for code, line in sorted(derived_codes(path, self.names,

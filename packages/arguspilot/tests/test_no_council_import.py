@@ -22,6 +22,9 @@ ENTRY_POINTS = [
     ("jira_intake", "main"),
     ("selected_set", "main"),
     ("validate_receipt", "main"),
+    # the bar's own command line: a cut module reached from there escaped the
+    # walk while it was left out (COU-4)
+    ("bar/cli", "main"),
 ]
 
 
@@ -37,12 +40,28 @@ def load(path):
         return None
 
 
-def imports(node):
+def package_of(module):
+    """The importer's package parts: `bar/cli` is in `bar`, a root module in [].
+
+    COU-4's scan must see a relative import: `from . import council_verify` in
+    `dispatch_gate` reaches the council module, and dropping it was the hole.
+    """
+    return [part for part in str(module or "").split("/") if part][:-1]
+
+
+def imports(node, module=""):
+    """The module keys an import reaches, the importer's own path known."""
     if isinstance(node, ast.Import):
         return [a.name.split(".")[0] for a in node.names]
-    if isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
-        return [node.module.split(".")[0]]
-    return []
+    if not isinstance(node, ast.ImportFrom):
+        return []
+    base = package_of(module)
+    if node.level:
+        base = base[:max(len(base) - (node.level - 1), 0)]
+    if node.module:
+        return ["/".join(base + [p for p in node.module.split(".") if p])]
+    return [("/".join(base + [a.name.split(".")[0]]))
+            for a in node.names if a.name != "*"]
 
 
 class Graph:
@@ -79,12 +98,13 @@ class Graph:
             if mod not in entered:
                 entered.add(mod)
                 for n in tree.body:
-                    found += [(mod, "<module>", a) for a in imports(n)]
+                    found += [(mod, "<module>", a)
+                              for a in imports(n, mod)]
             node = self.funcs_of(mod)[fn]
             cls = fn.split(".")[0] if "." in fn else None
             imported = {}
             for n in ast.walk(node):
-                for a in imports(n):
+                for a in imports(n, mod):
                     found.append((mod, fn, a))
                     imported[a] = a
                 if isinstance(n, (ast.Import, ast.ImportFrom)):
@@ -129,7 +149,7 @@ class NoCouncilImport(unittest.TestCase):
                 offenders.append((p, "<unparseable>"))
                 continue
             for n in ast.walk(tree):
-                for a in imports(n):
+                for a in imports(n, module_name(p)):
                     if a in CUT:
                         offenders.append((p.relative_to(PKG).as_posix(), a))
         self.assertEqual(offenders, [])
@@ -152,6 +172,23 @@ class NoCouncilImport(unittest.TestCase):
         g = Graph({"synthetic": tree})
         found = [a for _m, _f, a in g.closure([("synthetic", "gate")])]
         self.assertIn("council_verify", found)
+
+    def test_a_relative_import_reaches_the_cut_module_too(self):
+        """COU-4's hole: `from . import x` and `from .x import y` were dropped.
+
+        A walker that only reads `level == 0` sees neither, so a cut module
+        imported relatively escapes; take the `node.level` branch out of
+        `imports()` and this is red.
+        """
+        dot_only = ast.parse("from . import council_verify\n").body[0]
+        self.assertIn("council_verify", imports(dot_only, "dispatch_gate"))
+        dotted = ast.parse("from .council_verify import verify\n").body[0]
+        self.assertIn("council_verify", imports(dotted, "dispatch_gate"))
+        # inside a subpackage the same form names the subpackage's module
+        nested = ast.parse("from . import council\n").body[0]
+        self.assertEqual(imports(nested, "bar/cli"), ["bar/council"])
+        # and the entry list carries the bar's own command line
+        self.assertIn(("bar/cli", "main"), ENTRY_POINTS)
 
 
 if __name__ == "__main__":

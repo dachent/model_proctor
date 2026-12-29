@@ -1,0 +1,5 @@
+{
+  "schema": "bvh.ab.sprint-pointer/1",
+  "sprint": "s2",
+  "note": "The sprint this tree carries the A/B pre-registration of. ci.yml's step 'A/B gate: the sprint's pre-registration, before the B run starts' reads it before the B run, so a sprint whose manifest, spec or record cannot be judged does not start one; without this file that step says so and exits 0. The freeze writes evals/ab/s2/spec.json beside the manifest; the collected record (record.json) arrives after the arms exist."
+}

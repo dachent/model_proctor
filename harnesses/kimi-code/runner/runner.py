@@ -2588,6 +2588,175 @@ def cmd_status(args):
     return _emit(out, 1 if journal_state in ("stale", "unreadable") else 0)
 
 
+_ASSIGNMENT = None
+
+
+def _assignment():
+    """core/assignment.py — PLN-4's assignment, verified in the managed mode.
+
+    Same dual-layout resolution as `_task_schema`: the checkout
+    (`harnesses/kimi-code/runner/` -> `<repo>/core/`) and the flat install (a
+    sibling file). A missing module is a broken install and refuses.
+    """
+    global _ASSIGNMENT
+    if _ASSIGNMENT is None:
+        import importlib.util
+        here = Path(__file__).resolve().parent
+        candidates = [here / "assignment.py"]
+        if len(here.parents) > 2:
+            candidates.append(here.parents[2] / "core" / "assignment.py")
+        for cand in candidates:
+            if cand.is_file():
+                spec = importlib.util.spec_from_file_location("assignment",
+                                                              str(cand))
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+                _ASSIGNMENT = mod
+                break
+        else:
+            raise SystemExit(_emit({"error": "assignment_module_missing"}, 4))
+    return _ASSIGNMENT
+
+
+def cmd_verify_assignment(args):
+    """PLN-4: verify the text the governor minted.
+
+    Two forms, one rule set. **With `--key-file`** (the governor's own use) the
+    signature is checked: `core/assignment.verify`'s every check — the ticket,
+    the lane, the run, the plan's locator and digest, the times. **Without a
+    key** (the lane's use) the text is compared with the governor's own record of
+    it: the newest `assignment_start` event in the ledger, read as the reader
+    role, holds the text's sha256, its ticket, lane, run, plan digest, expiry and
+    nonce, and every one of them must agree. The lane never holds the signing
+    key, and this form reads none.
+    """
+    module = _assignment()
+    try:
+        text = Path(args.text_file).read_text(encoding="utf-8-sig")
+    except OSError as exc:
+        return _emit({"ok": False, "code": "assignment_unreadable",
+                      "detail": "%s: %s" % (type(exc).__name__, exc)}, 4)
+    now = _assignment_now(args.now)
+    if not args.key_file:
+        return _verify_assignment_by_ledger(args, text, now)
+    try:
+        key = Path(args.key_file).read_text(encoding="utf-8-sig").strip()
+    except OSError as exc:
+        return _emit({"ok": False, "code": "assignment_unreadable",
+                      "detail": "%s: %s" % (type(exc).__name__, exc)}, 4)
+    field = args.field or module.FIELD
+    expected = module.Expected(
+        ticket_key=args.ticket, lane=args.lane, run_id=args.run_id,
+        plan_locator=args.plan_locator, plan_digest=args.plan_digest,
+        now=now, not_before=module.NO_EVENT, minted_nonce=module.NO_EVENT)
+    reader = _AssignmentField(text, field)
+    try:
+        verified = module.verify(reader, expected, key=key, field=field)
+    except module.ifc.InterfaceRefused as exc:
+        return _emit({"ok": False, "code": exc.code, "call": exc.call,
+                      "detail": exc.detail}, 4)
+    return _emit({"ok": True, "assignment_id": verified.assignment_id,
+                  "ticket_key": verified.ticket_key, "lane": verified.lane,
+                  "run_id": verified.run_id, "locator": verified.locator,
+                  "digest": verified.digest,
+                  "intent_key": verified.intent_key,
+                  "expires_at": verified.expires_at})
+
+
+def _verify_assignment_by_ledger(args, text, now):
+    """The keyless form: the ledger's record of the text, compared field by field.
+
+    Read-only (`mode=ro`, so the governor's own writer is left alone): the
+    newest `assignment_start` for the ticket names the text by its sha256; a
+    text that is not that one, a field that differs, or a record past its expiry
+    is refused. A ledger that cannot be read is `assignment_unknown`, never a
+    pass.
+    """
+    import hashlib
+    import json
+    import sqlite3
+    if not args.ledger:
+        return _emit({"ok": False, "code": "argument_missing",
+                      "detail": "the keyless form reads the ledger: --ledger"}, 4)
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    try:
+        conn = sqlite3.connect("file:%s?mode=ro" % (args.ledger,), uri=True)
+        try:
+            row = conn.execute(
+                "SELECT payload FROM events WHERE entity_type='assignment_start' "
+                "AND ticket_key=? ORDER BY seq DESC LIMIT 1",
+                (args.ticket,)).fetchone()
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        return _emit({"ok": False, "code": "assignment_unknown",
+                      "detail": "the ledger cannot be read: %s: %s"
+                                % (type(exc).__name__, exc)}, 4)
+    if row is None:
+        return _emit({"ok": False, "code": "assignment_unknown",
+                      "detail": "no assignment is recorded for %r"
+                                % (args.ticket,)}, 4)
+    try:
+        body = json.loads(row[0] or "{}")
+    except ValueError:
+        body = None
+    if not isinstance(body, dict):
+        return _emit({"ok": False, "code": "assignment_unknown",
+                      "detail": "the recorded assignment is not JSON"}, 4)
+    for name, expected in (("text_sha256", digest), ("ticket_key", args.ticket),
+                           ("lane", args.lane), ("run_id", args.run_id),
+                           ("locator", args.plan_locator),
+                           ("digest", args.plan_digest)):
+        if str(body.get(name) or "") != str(expected):
+            return _emit({"ok": False, "code": "assignment_mismatch",
+                          "field": name,
+                          "detail": "%s is %r in the record, %r here"
+                                    % (name, body.get(name), expected)}, 4)
+    expires = _assignment_now(body.get("expires_at")) if body.get(
+        "expires_at") else None
+    if expires is not None and now > expires:
+        return _emit({"ok": False, "code": "assignment_expired",
+                      "detail": "the assignment expired at %s"
+                                % (body.get("expires_at"),)}, 4)
+    return _emit({"ok": True, "assignment_id": body.get("assignment_id"),
+                  "ticket_key": body.get("ticket_key"),
+                  "lane": body.get("lane"), "run_id": body.get("run_id"),
+                  "locator": body.get("locator"),
+                  "digest": body.get("digest"),
+                  "expires_at": body.get("expires_at"),
+                  "verified_by": "ledger"})
+
+
+def _assignment_now(value):
+    """The clock the check reads: a stated time, or this process's own."""
+    if value is None:
+        import datetime
+        return datetime.datetime.now(datetime.timezone.utc).timestamp()
+    module = _assignment()
+    moment = module.parse_time(value)
+    if moment is None:
+        raise SystemExit(_emit({"ok": False, "code": "argument_missing",
+                                "detail": "--now is a time"}, 4))
+    return moment
+
+
+class _AssignmentField:
+    """The field's value as the managed mode holds it: read from the text."""
+
+    def __init__(self, text, field):
+        self.text = text
+        self.field = field
+
+    def read_field(self, ticket_key, field):
+        return _FieldView(self.text)
+
+
+class _FieldView:
+    def __init__(self, value):
+        self.value = value
+        self.version = ""
+
+
 def cmd_timeouts(args):
     """#108: the one place every timeout knob is discoverable, and the
     preflight that refuses an inverted stack (exit 1 with named
@@ -2740,6 +2909,25 @@ def main(argv=None):
     p = sub.add_parser("timeouts")
     p.add_argument("--task", required=True)
     p.add_argument("--delegate", default=None)
+    # PLN-4: the managed mode verifies the governor's assignment from its text —
+    # no tracker call, no tracker credential in this process.
+    p = sub.add_parser(
+        "verify-assignment",
+        help="verify an arguspilot.assignment/v1 text against the run's binding")
+    p.add_argument("--text-file", required=True)
+    p.add_argument("--key-file", default=None,
+                   help="the governor's signing key; without it the text is "
+                        "checked against the ledger's own record (a lane holds "
+                        "no key)")
+    p.add_argument("--ledger", default=None,
+                   help="the control store the keyless form reads (read-only)")
+    p.add_argument("--ticket", required=True)
+    p.add_argument("--lane", required=True)
+    p.add_argument("--run-id", required=True)
+    p.add_argument("--plan-locator", required=True)
+    p.add_argument("--plan-digest", required=True)
+    p.add_argument("--field", default=None)
+    p.add_argument("--now", default=None)
     args = parser.parse_args(argv)
     if args.cmd == "journal":
         return cmd_journal(args)
@@ -2747,6 +2935,7 @@ def main(argv=None):
         "lane": cmd_lane, "init": cmd_init, "dispatch": cmd_dispatch,
         "verify": cmd_verify, "accept": cmd_accept, "record": cmd_record,
         "status": cmd_status, "timeouts": cmd_timeouts,
+        "verify-assignment": cmd_verify_assignment,
     }[args.cmd](args)
 
 

@@ -67,6 +67,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import sqlite3
 import sys
 from typing import List, NamedTuple, Optional
@@ -135,6 +136,10 @@ AB_RUN_TRANSITIONS = {
 FINAL_VERDICTS = ("PASS", "FAIL", "NO OUTPUT CHANGE")
 # PLN-2: an existing owner-authored plan is used as-is, with no plan council.
 OWNER_PLAN_SOURCES = ("owner_comment", "owner_plan")
+#: The owner's own act, as a line: `PLAN <KEY> <digest>` (S-PLN-C's P7). The
+#: same line is the go for a generated plan and endorses *that* artifact.
+_OWNER_LINE = re.compile(r"(?im)^[ \t>*\-]*PLAN[ \t]+([A-Za-z0-9][A-Za-z0-9._-]*)"
+                         r"[ \t]+([0-9a-f]{64})[ \t]*$")
 _INT_MIN, _INT_MAX = -2 ** 63, 2 ** 63 - 1
 _SEQ_RETRIES = 5
 _UNIT_COUNTER = [0]
@@ -932,6 +937,122 @@ class Ledger:
                           run_id))
             return made
 
+    def bind_run(self, conn, run_id, session_id, branch, expected_revision,
+                 at=""):
+        """Bind a run to its session and its ticket's branch (S6-A review 2, B4).
+
+        One place writes the two facts a close reads: `runs.session_id` and
+        `tickets.branch`. The dispatch (S7a-B) calls this when it binds a session
+        to a run; no caller supplies either column by raw SQL.
+
+        A run is bound once. The same session and branch again is the same fact
+        and is answered with the run as it stands; a **different** session or
+        branch on a run that already has one is `illegal_transition` — a run that
+        moved to another session is another run, and a branch that moved under a
+        run would make every closure record issued for it a lie. The session is
+        compared without case and without surrounding space, the way the lease
+        store compares a session; the branch is compared exactly, as git spells
+        it. `expected_revision` is the run's, compared inside the unit.
+        """
+        at = _clock(at)
+        _check_text("bind_run", "run", run_id, required=True)
+        _check_text("bind_run", "session", session_id, required=True)
+        _check_text("bind_run", "branch", branch, required=True)
+        _check_int("bind_run", "expected_revision", expected_revision)
+        if not branch.strip():
+            _refuse("bind_run", ifc.ARGUMENT_MISSING,
+                    "a branch is a name, not empty text")
+        with _Unit(conn):
+            row = self._row(conn, "runs", "id", run_id)
+            if row is None:
+                _refuse("bind_run", ifc.ARGUMENT_MISSING, f"no run {run_id!r}")
+            ticket = self._row(conn, "tickets", "key", row["ticket_key"])
+            if ticket is None:
+                _refuse("bind_run", ifc.ARGUMENT_MISSING,
+                        f"run {run_id!r} has no ticket to bind")
+            held_session = (row["session_id"] or "").strip()
+            held_branch = (ticket["branch"] or "").strip()
+            if held_session and held_session.casefold() != session_id.strip().casefold():
+                _refuse("bind_run", ifc.ILLEGAL_TRANSITION,
+                        f"run {run_id!r} is bound to session {held_session!r}, "
+                        f"not {session_id!r}: a run that moved is another run")
+            if held_branch and held_branch != branch:
+                _refuse("bind_run", ifc.ILLEGAL_TRANSITION,
+                        f"run {run_id!r} is bound to branch {held_branch!r}, "
+                        f"not {branch!r}")
+            current = self.current_revision(conn, "run", run_id)
+            if expected_revision != current:
+                _refuse("bind_run", ifc.STALE_REVISION,
+                        f"expected {expected_revision}, current {current} for "
+                        f"run {run_id}")
+            if held_session and held_branch:
+                return self._row(conn, "runs", "id", run_id)
+            conn.execute("UPDATE runs SET session_id=? WHERE id=?",
+                         (session_id.strip(), run_id))
+            conn.execute("UPDATE tickets SET branch=? WHERE key=?",
+                         (branch, row["ticket_key"]))
+            self.append(conn, ifc.Event(
+                event_id=self._event_id("run", run_id, "bind", current + 1),
+                kind="note", entity_type="run", entity_id=run_id, at=at,
+                ticket_key=row["ticket_key"],
+                payload={"session_id": session_id.strip(), "branch": branch}),
+                current)
+            return self._row(conn, "runs", "id", run_id)
+
+    def record_pr(self, conn, ticket, number, at="",
+                  was_closed_unmerged=False):
+        """Record the ticket's own pull request: the one writer of `tickets.pr_number`.
+
+        A ticket's PR is a fact about the ticket (CLO-1): the receipts stage finds
+        the open PR while the lane runs and records it here, so a later tick can
+        read it back after the merge, when the host no longer lists it as open.
+
+        A number is kept **once**: naming the same number again is the same fact
+        and writes nothing, and a different number needs the host's proof that the
+        recorded PR is **closed and not merged** — the caller reads the host and
+        passes `was_closed_unmerged=True`, and without it the replacement is
+        `illegal_transition`. A merged PR's number is never replaced: a ticket's
+        closure binds to the PR that landed. A proven replacement keeps both
+        numbers in the event trail (`pr_number` and `replaces`).
+        """
+        at = _clock(at)
+        _check_text("record_pr", "ticket", ticket, required=True)
+        _check_int("record_pr", "number", number)
+        if isinstance(number, bool) or int(number) <= 0:
+            _refuse("record_pr", ifc.ARGUMENT_MISSING,
+                    "a pull request number is a positive whole number")
+        number = int(number)
+        if not isinstance(was_closed_unmerged, bool):
+            _refuse("record_pr", ifc.ARGUMENT_MISSING,
+                    "was_closed_unmerged is the host's proven answer, True or False")
+        with _Unit(conn):
+            row = self._row(conn, "tickets", "key", ticket)
+            if row is None:
+                _refuse("record_pr", ifc.ARGUMENT_MISSING,
+                        f"no ticket {ticket!r}")
+            held = row["pr_number"]
+            replaced = None
+            if held is not None:
+                if int(held) == number:
+                    return row
+                if was_closed_unmerged is not True:
+                    _refuse("record_pr", ifc.ILLEGAL_TRANSITION,
+                            f"ticket {ticket!r} names PR {int(held)}, not {number}: "
+                            f"a replacement needs the host's proof that the "
+                            f"recorded PR is closed and not merged")
+                replaced = int(held)
+            conn.execute("UPDATE tickets SET pr_number=? WHERE key=?", (number, ticket))
+            current = self.current_revision(conn, "ticket", ticket)
+            payload = {"pr_number": number, "source": "code_host"}
+            if replaced is not None:
+                payload["replaces"] = replaced
+                payload["why"] = "the recorded PR was closed and not merged"
+            self.append(conn, ifc.Event(
+                event_id=self._event_id("ticket", ticket, "pr", current + 1),
+                kind="note", entity_type="ticket", entity_id=ticket, at=at,
+                ticket_key=ticket, payload=payload), current)
+            return self._row(conn, "tickets", "key", ticket)
+
     def record_attempt(self, conn, attempt_id, run_id, seq, state, at="",
                        reason=None):
         at = _clock(at)
@@ -1039,9 +1160,27 @@ class Ledger:
                               at if step == "VERIFIED" else None, plan_id))
             return made
 
-    def advance_plan(self, conn, plan_id, state, expected_revision, at=""):
+    def advance_plan(self, conn, plan_id, state, expected_revision, at="",
+                     locator=None):
+        """Move one plan to `state`; a locator is accepted only to PUBLISHED.
+
+        A plan row's locator is where the plan lives **now**. A drafted plan is
+        published somewhere the drafter did not know (a comment id the tracker
+        mints), and one plan is one row (`UNIQUE (ticket_key, digest)`), so the
+        step that publishes it is the one step that can set the locator — in
+        the same statement as the state, so no row is ever PUBLISHED at one
+        place and VERIFIED at another. `None` leaves the locator as it was; a
+        later step that carries one is refused (the lead's ruling of
+        2026-12-24: no UPDATE of `plans` outside this module).
+        """
         at = _clock(at)
         _check_int("advance_plan", "expected_revision", expected_revision)
+        if locator is not None:
+            _check_text("advance_plan", "locator", locator, required=True)
+            if state != "PUBLISHED":
+                _refuse("advance_plan", ifc.ILLEGAL_TRANSITION,
+                        f"a locator moves only on the step to PUBLISHED, not to "
+                        f"{state!r}: it is where the plan was published")
         with _Unit(conn):
             row = self._row(conn, "plans", "id", plan_id)
             if row is None:
@@ -1054,10 +1193,11 @@ class Ledger:
                 evidence_hash=row["digest"])
             published = at if state == "PUBLISHED" else row["published_at"]
             conn.execute("UPDATE plans SET state=?, published_at=?, "
-                         "verified_at=? WHERE id=?",
+                         "verified_at=?, locator=COALESCE(?, locator) "
+                         "WHERE id=?",
                          (state, published,
                           at if state == "VERIFIED" else row["verified_at"],
-                          plan_id))
+                          locator, plan_id))
             return made
 
     def plan_digest(self, conn, ticket_key):
@@ -1091,6 +1231,46 @@ class Ledger:
         if latest[0] == "PASS" and latest[1]:
             return row["digest"]
         return None
+
+    def plan_approved(self, conn, ticket_key, digest):
+        """Whether *this digest* is approved for the ticket (PLN-2's two ways).
+
+        Asked for the digest, never for "the newest row": an owner-authored
+        plan is approved by its recorded owner source, and any other plan only
+        by the council's latest round **for exactly this artifact** being PASS.
+        A, B, A is therefore approved again when A was: the question is about
+        the artifact, not about which row came last.
+        """
+        _check_text("plan_approved", "ticket", ticket_key, required=True)
+        _check_text("plan_approved", "digest", digest, required=True)
+        rows = conn.execute(
+            "SELECT * FROM plans WHERE ticket_key=? AND digest=? ORDER BY rowid "
+            "DESC", (ticket_key, digest)).fetchall()
+        if not rows:
+            return False
+        ones = {row["id"] for row in rows}
+        for row in rows:
+            if row["digest_source"] in OWNER_PLAN_SOURCES:
+                source = self._plan_facts(conn, row["id"])
+                if source.get("owner_source_id"):
+                    return True
+        for plan_id in ones:
+            latest = conn.execute(
+                "SELECT verdict, reviewer_count FROM plan_rounds WHERE "
+                "plan_id=? AND artifact_hash=? ORDER BY round_no DESC LIMIT 1",
+                (plan_id, digest)).fetchone()
+            if latest is not None and latest[0] == "PASS" and latest[1]:
+                return True
+        # the owner's own act names the ticket and the digest (the same line
+        # that is the go for a generated plan): it approves *that* artifact,
+        # whoever wrote the text
+        for row in conn.execute(
+                "SELECT text FROM rulings WHERE author_kind='owner'").fetchall():
+            match = _OWNER_LINE.search(row[0] or "")
+            if match is not None and match.group(1) == ticket_key and \
+                    match.group(2) == digest:
+                return True
+        return False
 
     @staticmethod
     def _plan_facts(conn, plan_id):
@@ -1134,7 +1314,9 @@ class Ledger:
                 kind="decision", entity_type="plan_round",
                 entity_id=round_id, at=at, evidence_hash=artifact_hash,
                 payload={"plan_id": plan_id, "verdict": verdict,
-                         "round_no": round_no}), 0)
+                         "round_no": round_no,
+                         "artifact_hash": artifact_hash,
+                         "reviewer_count": reviewer_count}), 0)
 
     # -- the G0 manifest (AUT-2) -------------------------------------------
     def import_manifest(self, conn, host, repo, ref, sha, pusher=None, at="",

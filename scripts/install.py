@@ -78,6 +78,12 @@ RUNNER_FILES = [(KIMI, "runner", "runner.py"), (KIMI, "runner", "pilot.py"),
                 (ROOT, "core", "scan_engine.py"),
                 (ROOT, "core", "skill_pins.py"),
                 (ROOT, "core", "preflight.py"),
+                # PLN-4: the runner's managed mode verifies an assignment from
+                # its text; assignment.py imports interfaces.py, which imports
+                # state_schema.py, so the three travel together.
+                (ROOT, "core", "assignment.py"),
+                (ROOT, "core", "interfaces.py"),
+                (ROOT, "core", "state_schema.py"),
                 (ROOT, "evals", "pricing.yaml"),
                 (ROOT, "", "versions.lock.json")]
 # The advancement gate and the files its loopctl needs, installed flat into
@@ -103,7 +109,8 @@ REQUIRED_AFTER_INSTALL = ["runner.py", "delegate.py", "killauthority.py", "catal
                           "seat_override.py", "task_schema.py", "timeout_stack.py",
                           "paths.py", "scan_engine.py", "skill_pins.py",
                           "preflight.py", "versions.lock.json", "pricing.yaml",
-                          "heartbeat.py", "stall_guard.py"
+                          "heartbeat.py", "stall_guard.py",
+                          "assignment.py", "interfaces.py", "state_schema.py"
                           ] + [f"loop/{name}" for _b, _s, name in LOOP_FILES]
 MANIFEST_NAME = "install-manifest.json"
 # Distinct from 1 (incomplete install) so a caller can tell a refusal from a
@@ -200,6 +207,8 @@ _BROAD_SIDS = {
     "*S-1-1-0": "Everyone",
     "*S-1-5-11": "Authenticated Users",
     "*S-1-5-32-545": "Users",
+    # full owner rights let the account rewrite the file it is judged by
+    "*S-1-3-4": "OWNER RIGHTS",
 }
 
 
@@ -243,10 +252,30 @@ def harden_acl(path, principal):
         yield f"agents.json ACL hardened (Admins:F, {principal}:R)"
 
 
+def _governor():
+    """`packages/arguspilot/gov/install_release.py` -- the governor's own installer (S7a).
+
+    Loaded by path: the governor's installer is not a flat-install file, and this
+    script stays the one entry point for both installs (ruling R-S2-4: the
+    installer goes here or into the governor's package, and no new file lands in
+    `scripts/`).
+    """
+    import importlib.util
+    path = ROOT / "packages" / "arguspilot" / "gov" / "install_release.py"
+    if not path.is_file():
+        raise SystemExit(f"install.py: no governor installer at {path} "
+                         "(the flat install carries no governor release)")
+    spec = importlib.util.spec_from_file_location("_governor_install", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def main(argv=()):
     """Install. `argv` holds the flag list only (see `__main__`); the default
     keeps `main()` callers — the test suites — from inheriting unittest's own
     argv."""
+    argv = list(argv)
     parser = argparse.ArgumentParser(
         prog="install.py",
         description="Install the model-proctor harness into C:\\Tools\\model-proctor.")
@@ -261,7 +290,67 @@ def main(argv=()):
     parser.add_argument(
         "--skills-dir", type=Path, default=None,
         help="install skills here instead of %%USERPROFILE%%\\.kimi-code\\skills")
+    parser.add_argument(
+        "--governor-release", default=None, metavar="REVISION",
+        help="export, lock and authorize one governor release from this revision "
+             "(the governor's own install; only --gov-root is written)")
+    parser.add_argument(
+        "--gov-root", type=Path, default=None,
+        help="with --governor-release: the governor root to install under")
+    parser.add_argument(
+        "--repo-root", type=Path, default=None,
+        help="with --governor-release: the checkout the release is cut from")
+    parser.add_argument(
+        "--principal", default=None,
+        help="with --governor-release: the login the release is locked against")
+    parser.add_argument(
+        "--runtime", type=Path, default=None,
+        help="with --governor-release: the interpreter to copy into the release "
+             "(default: the running one)")
+    parser.add_argument(
+        "--project", type=Path, default=None,
+        help="with --governor-release: the project's own config (CFG-1); its "
+             "bytes' hash is recorded with it")
+    parser.add_argument(
+        "--credentials", type=Path, default=None,
+        help="with --governor-release: the machine-local mapping (a JSON file "
+             "naming the profile and the argv that prints each credential)")
+    parser.add_argument(
+        "--transports", type=Path, default=None,
+        help="with --governor-release: a JSON file naming this machine's "
+             "transports (module:attr)")
+    parser.add_argument(
+        "--settings", type=Path, default=None,
+        help="with --governor-release: a JSON file of the governor settings an "
+             "owner sets (targets, page_ticket, roster, cap, ...)")
+    parser.add_argument(
+        "--no-first-tick", action="store_true",
+        help="with --governor-release: build and authorize the release, do not "
+             "run its first tick (a fixture's path; the shipped path runs it)")
     args = parser.parse_args(list(argv))
+    if args.governor_release:
+        if args.gov_root is None:
+            parser.error("--governor-release needs --gov-root")
+        governor = _governor()
+        forwarded = ["--governor-release", args.governor_release,
+                     "--gov-root", str(args.gov_root)]
+        if args.repo_root is not None:
+            forwarded += ["--repo-root", str(args.repo_root)]
+        if args.principal is not None:
+            forwarded += ["--principal", args.principal]
+        if args.runtime is not None:
+            forwarded += ["--runtime", str(args.runtime)]
+        if args.project is not None:
+            forwarded += ["--project", str(args.project)]
+        if args.credentials is not None:
+            forwarded += ["--credentials", str(args.credentials)]
+        if args.transports is not None:
+            forwarded += ["--transports", str(args.transports)]
+        if args.settings is not None:
+            forwarded += ["--settings", str(args.settings)]
+        if args.no_first_tick:
+            forwarded += ["--no-first-tick"]
+        return governor.main(forwarded)
     tool_dir = args.tool_dir or TOOL_DIR
     skills_dir = args.skills_dir or Path(_paths().get("skills"))
 

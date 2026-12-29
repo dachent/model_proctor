@@ -113,7 +113,7 @@ def part(text, test=None, remaining=None, checked=False, checked_by=None,
         out["checked_by"] = checked_by
     elif checked and test is not None:
         try:
-            out["checked_by"] = {"review": review,
+            out["checked_by"] = {"review": review, "row": "row 1",
                                  "words": "the lock check was reviewed",
                                  "test_hash": tr.test_source_hash(test, _ROOT)}
         except tr.ReportRefused:
@@ -812,20 +812,20 @@ class PartStates(_Temp):
     def test_a_checked_part_needs_the_review_and_the_hash(self):
         ref = "sample/test_part.py::Half"
         row, report = self.state(part("close-at-own-merge", test=ref,
-                                      checked_by={"review": "R-152", "words": "the lock check was reviewed"}))
+                                      checked_by={"review": "R-152", "row": "row 1", "words": "the lock check was reviewed"}))
         self.assertEqual(row.state, "named", report.summary())
 
     def test_a_changed_test_source_demotes_a_checked_part_by_itself(self):
         ref = "sample/test_part.py::Half"
         digest = tr.test_source_hash(ref, self.tmp)
         row, report = self.state(part("close-at-own-merge", test=ref,
-                                      checked_by={"review": "R-152", "words": "the lock check was reviewed",
+                                      checked_by={"review": "R-152", "row": "row 1", "words": "the lock check was reviewed",
                                                   "test_hash": digest}))
         self.assertEqual(row.state, "covered", report.summary())
         (self.tests / "test_part.py").write_text(
             SAMPLE.replace("pass", "self.assertTrue(True)"), encoding="utf-8")
         row, report = self.state(part("close-at-own-merge", test=ref,
-                                      checked_by={"review": "R-152", "words": "the lock check was reviewed",
+                                      checked_by={"review": "R-152", "row": "row 1", "words": "the lock check was reviewed",
                                                   "test_hash": digest}))
         self.assertEqual(row.state, "named", report.summary())
         self.assertTrue(any("source changed" in note for note in report.notes),
@@ -836,7 +836,7 @@ class PartStates(_Temp):
         digest = tr.test_source_hash(ref, self.tmp)
         row, report = self.state(
             part("close-at-own-merge", test=ref,
-                 checked_by={"review": "R-152", "words": "the lock check was reviewed", "test_hash": digest}),
+                 checked_by={"review": "R-152", "row": "row 1", "words": "the lock check was reviewed", "test_hash": digest}),
             part("healed without a re-run", remaining="S6"))
         self.assertEqual(row.state, "partly", report.summary())
         self.assertEqual((report.covered, report.partly), (0, 1))
@@ -845,10 +845,35 @@ class PartStates(_Temp):
         ref = "sample/test_part.py::Half"
         digest = tr.test_source_hash(ref, self.tmp)
         row, report = self.state(part("close-at-own-merge", test=ref,
-                                      checked_by={"review": "R-152", "words": "the lock check was reviewed",
+                                      checked_by={"review": "R-152", "row": "row 1", "words": "the lock check was reviewed",
                                                   "test_hash": digest}))
         self.assertEqual(row.state, "covered", report.summary())
         self.assertEqual(report.covered, 1)
+
+    def test_a_review_file_beside_the_registry_names_the_reader(self):
+        """S11f-A: the second readers' own files are the reviews; a row is named."""
+        ref = "sample/test_part.py::Half"
+        digest = tr.test_source_hash(ref, self.tmp)
+        (self.tmp / "reviews" / "second-abde.md").write_text(
+            "second reader" + chr(10) + "- part: CLO-1#1" + chr(10)
+            + "the lock check was reviewed" + chr(10), encoding="utf-8")
+        row, report = self.state(part(
+            "close-at-own-merge", test=ref,
+            checked_by={"review": "second-abde.md", "row": "row 1",
+                        "words": "the lock check was reviewed",
+                        "test_hash": digest}))
+        self.assertEqual(row.state, "covered", report.summary())
+
+    def test_a_review_without_its_row_is_named_not_checked(self):
+        ref = "sample/test_part.py::Half"
+        digest = tr.test_source_hash(ref, self.tmp)
+        row, report = self.state(part(
+            "close-at-own-merge", test=ref,
+            checked_by={"review": "R-152",
+                        "words": "the lock check was reviewed",
+                        "test_hash": digest}))
+        self.assertEqual(row.state, "named", report.summary())
+        self.assertTrue(any("row" in note for note in report.notes), report.notes)
 
     def test_a_paraphrased_part_is_refused(self):
         _, report = self.state(part("closing happens at the merge itself",
@@ -863,7 +888,7 @@ class PartStates(_Temp):
         report = tr.check(plan=self.plan, contract=self.contract,
                           registry=self.entry(
                               part("close-at-own-merge", test=ref,
-                                   checked_by={"review": "R-152", "words": "the lock check was reviewed",
+                                   checked_by={"review": "R-152", "row": "row 1", "words": "the lock check was reviewed",
                                                "test_hash": digest})),
                           dispositions=self.dispositions, root=self.tmp,
                           trace_index=self.index, skipped=skipped)
@@ -994,7 +1019,7 @@ class WholePath(_Temp):
         return self.json(name, {"entries": {"CLO-1": {
             "step": "S6", "status": "built", "rows": ["2"],
             "parts": [{"text": "close-at-own-merge", "test": ref,
-                       "checked_by": {"review": "R-152",
+                       "checked_by": {"review": "R-152", "row": "row 1",
                                       "words": "the lock check was reviewed",
                                       "test_hash": digest}}]}}})
 
@@ -1051,7 +1076,7 @@ class WholePath(_Temp):
         registry = self.json("r-noreview.json", {"entries": {"CLO-1": {
             "step": "S6", "status": "built", "rows": ["2"],
             "parts": [{"text": "close-at-own-merge", "test": ref,
-                       "checked_by": {"review": "R-152",
+                       "checked_by": {"review": "R-152", "row": "row 1",
                                       "words": "the lock check was reviewed",
                                       "test_hash": digest}}]}}})
         report = self.report(registry=registry, root=self.root,
@@ -1171,7 +1196,7 @@ class Inputs(_Temp):
         self.assertEqual(ctx.exception.code, "dispositions_invalid")
 
 
-class CommittedData(unittest.TestCase):
+class CommittedData(_Temp):
     """The data this repo commits: held to each other and to the repo's tests."""
 
     def test_dispositions_cover_the_id_index_exactly_once(self):
@@ -1184,6 +1209,62 @@ class CommittedData(unittest.TestCase):
         self.assertEqual(sorted(set(rows) - expected), [])
         self.assertEqual(len(index["req"]), 116)
         self.assertEqual(len(index["ac"]), 28)
+
+    def test_a_committed_gap_is_named_and_never_counts_as_coverage(self):
+        """Per-id table rows 22/23: a gap row is named, never coverage.
+
+        The committed table holds none now — the four rows this test once named
+        are receipts (the next test) — so the rule is shown on a planted gap:
+        the report names it, its row's state is `gap` (never `covered`), and the
+        report fails. Removing that reading turns this red.
+        """
+        committed = tr.load_dispositions(
+            _ROOT / "docs/traceability/issue121-dispositions.json")
+        gaps = sorted(row_id for row_id, row in committed.items()
+                      if row.get("kind") == "gap")
+        self.assertEqual(gaps, [])
+        planted = self.json("d-gap.json", {"dispositions": [
+            {"ids": "R001", "kind": "gap", "about": "the plan gives it no AT"},
+            {"ids": "R002-R003", "kind": "at", "at": "CFG-1 (S2)"},
+            {"ids": "AC01-AC02", "kind": "at", "at": "PLN-2 (S2)"}]})
+        report = self.report(dispositions=planted)
+        self.assertFalse(report.ok)
+        self.assertTrue(any("R001: the table records that the plan gives it no AT"
+                            in gap for gap in report.gaps), report.gaps)
+        row = {item.key: item for item in report.issue121}["R001"]
+        self.assertEqual(row.state, "gap", row.state)
+
+    def test_the_four_former_gaps_are_receipts_void_until_one_is_valid(self):
+        """AC15, AC16, R089, R102: receipts, VOID, and never coverage.
+
+        Each names revision 22f118e and the files that void it; the CI workflow
+        and the baseline records have changed since, so the product must show
+        each VOID with the file that changed it. Through a report built on one
+        of those rows, the row is `receipt_void`, named in `void_receipts`, and
+        the summary counts it as a receipt, not as covered.
+        """
+        committed = tr.load_dispositions(
+            _ROOT / "docs/traceability/issue121-dispositions.json")
+        former = ("AC15", "AC16", "R089", "R102")
+        for key in former:
+            self.assertEqual(committed[key].get("kind"), "receipt", key)
+        now = lambda revision: tr.changed_since(_ROOT, revision)   # noqa: E731
+        for key in former:
+            voiding, why = tr.receipt_standing(committed[key], now)
+            self.assertTrue(voiding, why)
+            self.assertIn(key, why)
+        row = dict(committed["AC15"], ids="R001")
+        planted = self.json("d-receipt.json", {"dispositions": [
+            row,
+            {"ids": "R002-R003", "kind": "at", "at": "CFG-1 (S2)"},
+            {"ids": "AC01-AC02", "kind": "at", "at": "PLN-2 (S2)"}]})
+        report = self.report(dispositions=planted, changed_since=now)
+        state = {item.key: item.state for item in report.issue121}
+        self.assertEqual(state["R001"], "receipt_void", state["R001"])
+        self.assertEqual(report.receipts, 1)
+        self.assertEqual(len(report.void_receipts), 1)
+        self.assertIn("R001", report.void_receipts[0])
+        self.assertIn("receipts 1 (1 void)", report.summary())
 
     def test_every_committed_registry_entry_resolves_or_is_pending(self):
         entries = tr.load_registry(

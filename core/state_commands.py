@@ -1569,6 +1569,19 @@ class StateCommands:
                             if "lane_blocked" in str(one.get("why"))],
                 "parts": dict(parts, leases=leases_part)}
 
+    # -- public names for the readers (S9 OPS-1) ---------------------------
+    def init(self, request):
+        """`_init` under its public name; ops and the spool call the same body."""
+        return self._init(request)
+
+    def reconcile(self, request):
+        """`_reconcile` under its public name; one reconcile, two callers."""
+        return self._reconcile(request)
+
+    def next_action(self, request):
+        """`_next` under its public name; no second decision table."""
+        return self._next(request)
+
     def _session_lane(self, sid):
         """The lane as the stores spell it: "<sprint>/<lane>" (N1)."""
         row = self._conn.execute("SELECT lane, sprint FROM sessions WHERE "
@@ -1668,7 +1681,8 @@ class StateCommands:
         """A hold on nothing the harness can name gates nothing, and says so."""
         lanes = []
         for row in self._conn.execute(
-                "SELECT sprint, lane FROM sessions WHERE lane IS NOT NULL"):
+                "SELECT sprint, lane FROM sessions WHERE lane IS NOT NULL "
+                "AND parent_sid IS NULL"):
             sprint, name = str(row[0] or ""), str(row[1] or "")
             lanes.append((sprint + "/" + name) if sprint else name)
         known = {self._norm(one) for one in list(tickets) + list(ACTIONS)
@@ -1797,6 +1811,7 @@ class StateCommands:
             "tickets": tickets,
             "register_revision": self._revision(None),
             "holds": holds_part,
+            "held": self._read_held_reasons(),
             "incidents": incidents_part,
             "grants": grants_part,
             "leases": leases_part,
@@ -1807,8 +1822,50 @@ class StateCommands:
             "deviations": deviations,
             "not_checked": NOT_CHECKED_TEXT,
             "ledger_head": self._ledger.chain_head(self._conn),
+            "tracker_read_at": self._last_read("tracker_read"),
+            "restriction_read_at": self._last_read("restriction_read"),
+            "anchor": self._last_fact("anchor_state"),
             "store": str(self.db_path),
             "parts": self._parts()}
+
+    def _last_read(self, kind):
+        """When the governor last made one of its own reads (views' figures)."""
+        row = self._conn.execute(
+            "SELECT at FROM events WHERE entity_type=? ORDER BY seq DESC "
+            "LIMIT 1", (kind,)).fetchone()
+        return None if row is None else row["at"]
+
+    def _last_fact(self, entity_type):
+        """The newest event of one figure kind as data, or None."""
+        import json
+        row = self._conn.execute(
+            "SELECT payload FROM events WHERE entity_type=? ORDER BY seq DESC "
+            "LIMIT 1", (entity_type,)).fetchone()
+        if row is None:
+            return None
+        try:
+            body = json.loads(row["payload"] or "{}")
+        except ValueError:
+            return {"state": "unreadable"}
+        return body if isinstance(body, dict) else None
+
+    def _read_held_reasons(self):
+        """The lanes held by a reason, with why (K2: on the board, not only in a log)."""
+        latest = {}
+        for row in self._conn.execute(
+                "SELECT entity_id, payload FROM events WHERE "
+                "entity_type='wake_reason' ORDER BY seq"):
+            try:
+                body = json.loads(row["payload"] or "{}")
+            except ValueError:
+                continue
+            if isinstance(body, dict) and body.get("reason_id"):
+                latest[(row["entity_id"], body["reason_id"])] = body
+        return [{"lane": lane, "reason_id": body.get("reason_id"),
+                 "why": body.get("why"), "failure": body.get("failure"),
+                 "at": body.get("at")}
+                for (lane, _reason), body in sorted(latest.items())
+                if body.get("state") == "held"]
 
     def _parts(self):
         """The named parts the handlers add; one that cannot be read is named."""

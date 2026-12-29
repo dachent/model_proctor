@@ -1,0 +1,12 @@
+{
+  "at": "2026-12-25T00:28:32",
+  "consumer_tests": [],
+  "definitions": {
+    "suite:contract": "4d2e5c9cc18a01369fa45fb832f9443ab03599d9e8a03be7299efb98d4590e78",
+    "table:remote_write_intents": "c3fc3446bb68e55cbdada76416da757383664b0a956d7bd5a6519ec76a2c9059"
+  },
+  "hash": "fd2bf8903bb7bffa883ae06fac8af887b077943c70345371debe4690bad060eb",
+  "lead": "lead session, 2026-12-24 (review2 W1)",
+  "reason": "S-PLN-A review2 W1: the intent row stores its expected version and intended value (migration 4)",
+  "removed": []
+}

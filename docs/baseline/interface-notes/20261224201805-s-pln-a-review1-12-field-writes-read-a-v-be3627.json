@@ -1,0 +1,14 @@
+{
+  "at": "2026-12-24T20:18:05",
+  "consumer_tests": [],
+  "definitions": {
+    "dataclass:FieldView": "a2eb3799a598275e629feb79f97b06a4558a5fe5b341839caa6e66f0b0aaebf2",
+    "interface:TrackerAdapter": "d80799ea99e165dc7b0e9854511fc978acdd952641936d0321caba98e284c63b",
+    "refusals:TrackerAdapter": "52d0e77eed002c928717e23c73ad33b280484572145d1a5cc53333f844611411",
+    "suite:contract": "5f8e8859aa09abeae21a0218cbcb6e73dbc335f6a53c44ea140ff2102f04b5cd"
+  },
+  "hash": "2d8307e4390c3d5d9717817133ff89afbe47505c87f01d86ead5b51e1e80ab6a",
+  "lead": "lead session, 2026-12-24 (review1, field write)",
+  "reason": "S-PLN-A review1/12: field writes read a version, hold the value, and settle overwritten",
+  "removed": []
+}

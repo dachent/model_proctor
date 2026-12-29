@@ -1,0 +1,17 @@
+{
+  "note": "SYNTHESIZED scene: the same close asked with a transcript source. A transcript is not an approval (AUT-2) and nothing may be written.",
+  "key": "PROJ-7",
+  "tracker": {
+    "key": "PROJ-7",
+    "state": "INTEGRATE",
+    "comments": [
+      {"id": "1001", "author": {"accountId": "owner-account-1"},
+       "body": "DONE PROJ-7 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}
+    ]
+  },
+  "owner_account": "owner-account-1",
+  "state": "DONE",
+  "source": "transcript:line-42",
+  "intent": "bvh:mission-close-2",
+  "record_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+}

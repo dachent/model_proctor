@@ -268,6 +268,14 @@ class Store(Base):
             evidence = lib.Evidence(line)
             cls.records[name] = sprint_ab.collect(
                 json.loads(Path(evidence.write()).read_text(encoding="utf-8")))
+        # a sprint whose own test is red in B: the compare stops there, before
+        # its item table, which is where a waiver's source is read
+        line = cls.shop.line(files={lib.SOURCE: "def add():\n    return 4\n"})
+        red = lib.Evidence(line.pr(11, {lib.SOURCE: "def add():\n    return 5\n"}))
+        red.set(lib.BASKET + "::Basket.test_weigh", "fail")
+        cls.shop.flush()
+        cls.records["red"] = sprint_ab.collect(
+            json.loads(Path(red.write()).read_text(encoding="utf-8")))
 
     def database(self):
         return self.shop.database()
@@ -279,6 +287,39 @@ class Store(Base):
                                   sprint=sprint)
         finally:
             store.close()
+
+    # Red: a verdict that stops before the compare's item table -- a red test in
+    # B here -- reaches the store carrying a waiver nobody owns, and the store
+    # writes it; a Done then reads it as the owner's.
+    def test_invalid_waiver_a_waiver_with_no_owner_source_before_any_write(self):
+        database = self.database()
+        record = json.loads(json.dumps(self.records["red"]))
+        with self.assertRaises(sprint_ab.AbRefused) as caught:
+            store = ledger_module.Ledger.open(database)
+            try:
+                ab_store.store(record, store, store.connection(), "V-w",
+                               waivers={"pear/tests/test_basket.py::Basket.test_weigh":
+                                        "nobody"})
+            finally:
+                store.close()
+        self.assertEqual(caught.exception.code, "invalid_waiver",
+                         caught.exception)
+        conn = sqlite3.connect(str(database))
+        try:
+            rows = conn.execute("SELECT COUNT(*) FROM ab_verdicts").fetchone()[0]
+            runs = conn.execute("SELECT COUNT(*) FROM ab_runs").fetchone()[0]
+            waivers = conn.execute("SELECT COUNT(*) FROM waivers").fetchone()[0]
+        finally:
+            conn.close()
+        self.assertEqual((rows, runs, waivers), (0, 0, 0),
+                         "a refusal wrote rows")
+
+    def test_invalid_waiver_the_spec_s_own_waiver_is_checked_too(self):
+        database = self.database()
+        record = json.loads(json.dumps(self.records["first"]))
+        record["spec"]["waivers"] = [{"item": "replay/r1.json",
+                                      "source_id": "transcript:1"}]
+        self.refuses("invalid_waiver", self.store, record, database)
 
     def test_sprint_missing_a_record_without_a_sprint(self):
         record = dict(self.records["first"], sprint="")
