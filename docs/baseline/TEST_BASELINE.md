@@ -13,7 +13,11 @@ First measured by a CI run (GitHub Actions `windows-latest`, run 44667533765) on
 | harnesses/kimi-code/replay/tests | 145 | 1 | 0 |
 | harnesses/kimi-code/runner/tests | 173 | 0 | 0 |
 | harnesses/kimi-code/wirewatch/tests | 15 | 0 | 0 |
+<<<<<<< HEAD
 | packages/arguspilot/tests | 2630 | 0 | 0 |
+=======
+| packages/arguspilot/tests | 2631 | 0 | 0 |
+>>>>>>> origin/step/S3-O33
 | scripts/tests | 254 | 2 | 0 |
 | **Total** | 7756 | **4** | **0** |
 

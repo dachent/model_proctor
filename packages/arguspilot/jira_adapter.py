@@ -1251,7 +1251,7 @@ class JiraHttpTransport:
         # r29: the listing was read whole and no rule of it reaches this
         # project -- that is the proof the automations are off for it
         return {"name": "transition_automations_off", "state": "present",
-                "value": ""}
+                "value": "no enabled rule"}
 
     @staticmethod
     def _next_cursor(payload):
