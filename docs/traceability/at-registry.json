@@ -928,15 +928,16 @@
             "packages/arguspilot/tests/test_gov_settings_gate.py::Reading.test_a_drifted_done_set_refuses_the_dispatch",
             "packages/arguspilot/tests/test_gov_settings_gate.py::NotWanted.test_a_setting_the_project_states_as_not_wanted_refuses_the_dispatch"
           ],
-          "note": "mutation red (audit-1): the same; the S-PLN leg of the same seam; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read after the n59 join (S3-train10, N6 r28/r29, N7 r14, O20 r22, O18 r55): the carrier this clause rests on did not change; the hashed modules moved; the named method(s) show the same clause; re-hashed; re-read after the n60 joins (N7 r15, O21, O18 r56): core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; named at n61 (audit-neon #20): `absent` and `drifted` are the two Reading nodes; `not_wanted` is shown by `test_settings_preflight.py::Mandatory` at the preflight only — no governor-tick node exists for it; for the last reading; n67: audit-jc3 agrees; `not_wanted` still has no tick node (the product passes none) — partly; n85 (audit-ja10): checked — the reader cut the rule at its root and the node went red on its own assertion; the cut and that line are the row quoted here, and the hash is the reader's (nothing this part hashes moved since 8d67702b); n87 (S3-O67): `not_wanted` has a tick node now — the project config's `settings.not_wanted` (validated in core/project_config, names from settings_preflight.known_settings) is handed by gov/wiring to the reading, and NotWanted.test_a_setting_the_project_states_as_not_wanted_refuses_the_dispatch shows the start refused with the setting named and reason not_wanted (red with the list not passed: the lane started, Ran 1 FAILED 1); the file changed, so the recorded hash needs a fresh reading",
+          "note": "mutation red (audit-1): the same; the S-PLN leg of the same seam; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read after the n59 join (S3-train10, N6 r28/r29, N7 r14, O20 r22, O18 r55): the carrier this clause rests on did not change; the hashed modules moved; the named method(s) show the same clause; re-hashed; re-read after the n60 joins (N7 r15, O21, O18 r56): core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; named at n61 (audit-neon #20): `absent` and `drifted` are the two Reading nodes; `not_wanted` is shown by `test_settings_preflight.py::Mandatory` at the preflight only — no governor-tick node exists for it; for the last reading; n67: audit-jc3 agrees; `not_wanted` still has no tick node (the product passes none) — partly; n85 (audit-ja10): checked — the reader cut the rule at its root and the node went red on its own assertion; the cut and that line are the row quoted here, and the hash is the reader's (nothing this part hashes moved since 8d67702b); n87 (S3-O67): `not_wanted` has a tick node now — the project config's `settings.not_wanted` (validated in core/project_config, names from settings_preflight.known_settings) is handed by gov/wiring to the reading, and NotWanted.test_a_setting_the_project_states_as_not_wanted_refuses_the_dispatch shows the start refused with the setting named and reason not_wanted (red with the list not passed: the lane started, Ran 1 FAILED 1); the file changed, so the recorded hash needs a fresh reading; n98 (audit-ja16): checked - the reader's three questions at 5fd06570: the list can switch no mandatory setting off (with `_why`'s declared-name refusal cut the node starts the lane), every shipped reader accepts the key, and the tick's own line carries the list so the refusal is by name (`reason == not_wanted`)",
           "checked_by": {
-            "review": "docs/traceability/reviews/audit-ja10.md",
-            "row": "reading CFG-2#4",
-            "words": "| part CFG-2#4 | \"a mandatory setting that is absent, stated as not wanted, unreadable or drifted refuses dispatch\" | `core/settings_preflight.py:561` — the `one.error` (an unreadable read) refusal made false, so a tracker ref that could not be read is judged as absent | `Reading.test_a_reading_about_the_tracker_refuses_too` Ran 1 test in 9.332s \\| **FAILED** rc=1 — `AssertionError: 'absent' != 'unreadable'`; green Ran 1 test in 9.807s \\| OK | **HOLDS at the reason word** — dispatch is still refused (as `absent`); the unreadable mode's own word is what the node asserts |",
+            "review": "docs/traceability/reviews/audit-ja16.md",
+            "row": "reading CFG-2#3",
+            "words": "| is the refusal by name on the shipped tick? | cut `not_wanted=declared` from the tick's `refuse_or_run` call (`packages/arguspilot/gov/wiring.py`); the same node Ran 1 in 9.002 s \\| **FAILED** — the lane started | **Yes.** The node asserts `dispatch[\"settings\"][\"setting\"] == \"done_statuses\"`, `reason == \"not_wanted\"` and the name in the refused row's detail; the one line carries the list from the config into the reading, and without it the lane starts. The bad-name refusal is the config reader's own (`GovRefused`, `schema_refused`): cutting the vocabulary check in `project_config` makes that node Ran 1 in 6.649 s \\| **FAILED** — `GovRefused not raised` |",
             "test_hash": [
-              "81946473b6307d047aa27175f968cf0236e62239e33bb54f92df4fb64739e0ee",
-              "81946473b6307d047aa27175f968cf0236e62239e33bb54f92df4fb64739e0ee",
-              "81946473b6307d047aa27175f968cf0236e62239e33bb54f92df4fb64739e0ee"
+              "d216ef53c6552acc4dca9bb8a8532a71f46d53d9dfa7fb353acadee8121c2ea4",
+              "d216ef53c6552acc4dca9bb8a8532a71f46d53d9dfa7fb353acadee8121c2ea4",
+              "d216ef53c6552acc4dca9bb8a8532a71f46d53d9dfa7fb353acadee8121c2ea4",
+              "d216ef53c6552acc4dca9bb8a8532a71f46d53d9dfa7fb353acadee8121c2ea4"
             ]
           }
         },
@@ -2870,11 +2871,22 @@
               ".github/workflows/ci.yml"
             ]
           },
-          "note": "; n85: NOT PROVEN, stays named — platform act, batch at the end of the sprint (E2E-B r26); n97: the scene exists now - O68 (r45) added `packages/arguspilot/tests/test_bar_red_green_twin.py` (a red PR and its green twin, both approved, on both host forms); the part stays named until J-a's audit-ja16 reads it"
+          "note": "; n85: NOT PROVEN, stays named — platform act, batch at the end of the sprint (E2E-B r26)"
         },
         {
           "text": "R14: red PR and green twin both with your approval, the governor's refusal reason asserted per test PR",
-          "remaining": "S5"
+          "test": [
+            "packages/arguspilot/tests/test_bar_red_green_twin.py::RedGreenTwin.test_the_red_twin_is_refused_naming_its_check_and_the_green_passes"
+          ],
+          "note": "; n98: the scene exists now - O68 (r45) added `test_bar_red_green_twin.py::RedGreenTwin.test_the_red_twin_is_refused_naming_its_check_and_the_green_passes` (two dialects, one method, over the real host classes and the platform double). J-a's audit-ja16 cut the bar's job rule and run rule and each reds with the right name, but the green twin is not refused by a cut of the Bitbucket approval read: the branch states one required approval and the governor's own vote counts as one, so the approval half is shown present and at the head, not shown needed - a limit recorded. The part is named, not remaining, and waits for J-a's second look after O68's next head (r46); n98: a host receipt stands beside it (PR 208, lanes/s1/S3-live-answers.txt)",
+          "receipt": {
+            "receipt": "the live rules read, 2026-12-29: PR 208 (a probe test red by construction) blocked - suites run 52519540261 and pinned run 52519540119 both name test_probe_red.ProbeRed.test_the_probe_is_red, beside two red nodes of the base; merge refused 405 '2 of 2 required status checks are failing'",
+            "step": "S3",
+            "revision": "c9e28fa1",
+            "voided_by": [
+              "setting:ruleset 29935961 'g0 main' required checks (app 15368)"
+            ]
+          }
         }
       ]
     },
@@ -3192,15 +3204,14 @@
         {
           "text": "step PR with red CI not merged",
           "receipt": {
-            "receipt": "the S0 red-PR record: PRs 136 (into the batch ref) and 140 (into main) had a failing required check and their merges were refused 405, the failing check named in the answer",
-            "step": "S0",
-            "revision": "a30aa82",
+            "receipt": "the live rules read, 2026-12-29: PR 208 (a probe test red by construction) blocked - suites run 52519540261 and pinned run 52519540119 both name test_probe_red.ProbeRed.test_the_probe_is_red, beside two red nodes of the base; merge refused 405 '2 of 2 required status checks are failing'",
+            "step": "S3",
+            "revision": "c9e28fa1",
             "voided_by": [
-              ".github/workflows/pinned-check.yml",
-              ".github/workflows/ci.yml"
+              "setting:ruleset 29935961 'g0 main' required checks (app 15368)"
             ]
           },
-          "note": "; n85: NOT PROVEN, stays named — platform act, batch at the end of the sprint (E2E-B r26)"
+          "note": "; n85: NOT PROVEN, stays named — platform act, batch at the end of the sprint (E2E-B r26); n98: a host receipt stands beside it (PR 208, lanes/s1/S3-live-answers.txt)"
         },
         {
           "text": "admission PR without a sprint A/B verdict gets no governor check (R14: no waiver in place of the run)",
@@ -3247,10 +3258,11 @@
             "step": "S3",
             "revision": "c9e28fa1",
             "voided_by": [
-              ".github/workflows/pinned-check.yml"
+              ".github/workflows/pinned-check.yml",
+              "setting:the pinned check runs main's copy (pull_request_target)"
             ]
           },
-          "note": "; n85: NOT PROVEN, stays named — platform act, batch at the end of the sprint (E2E-B r26); n97: a host receipt stands beside it (lanes/s1/S3-live-answers.txt, 2026-12-29) - shown by the record, not by a test"
+          "note": "; n85: NOT PROVEN, stays named — platform act, batch at the end of the sprint (E2E-B r26); n97: a host receipt stands beside it (lanes/s1/S3-live-answers.txt, 2026-12-29) - shown by the record, not by a test; n98: the receipt carries the setting it rests on (the platform binds the pinned check to main's copy), so the report shows it as void with its reason, as the committed receipts are"
         }
       ]
     },
@@ -4118,7 +4130,7 @@
             "core/tests/test_paths.py::PathResolveTest.test_state_writes_refused_for_the_agent",
             "core/tests/test_state_commands.py::CustodyVerb.test_no_state_verb_deletes_or_overwrites_custody"
           ],
-          "note": "re-read at n25 after the test files changed (a new node added; the named node is unchanged); mutation red (audit-3): `if key in _GOV_ONLY:` → `if False:`; re-read at n24 after the core/tests/test_paths.py edits: the named node is unchanged (the edits are the new CustodyManifestTest and the sharpened probe test); custody write/overwrite/delete/rename are gov_only: the path rule the state service applies; re-read after n60's new nodes (test_paths/test_s11f_b gained cases): core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; n62 (lead's ruling): the denial IS the absence of a verb — the new node submits delete/overwrite/unlink/rename/move through the real spool, each refused with REQUEST_INVALID and the custody file byte-identical, then asks paths.resolve for the agent write (gov_only); seen red under a `delete` verb added to state_commands.VERBS (1 failure); named for the last reading; n64: J-a's audit-ja3 saw this node red under his own cut (HOLDS); checked on that reading; re-read after the n64 joins (O25 r59, O26 r26): the shared-state and scan rules moved, not this clause's carrier; re-hashed; n80: re-hashed — the O33 join moved a module this test imports and hashes; the named method(s) show the same clause; n83: re-hashed — the O47 join moved a module this test imports and hashes; the named method(s) show the same clause; n93: re-hashed — the O62/O64 joins moved a module this test imports and hashes (remote_writes.py's diagnosis text, wiring.py's settle reason); the named method(s) show the same clause; n97: named again - O66 changed core/paths.py (a governor write over an existing custody file needs the manifest's diff) and test_paths.py, which this part's node hashes; listed in lanes/s1/S3-train13-parts.md; n97: the carrier exists now - O66's guard in core/paths.py (a governor write over an existing custody file needs the manifest's diff) - so the clause is on the shipped path; it stays named until J-b's audit-jb16"
+          "note": "re-read at n25 after the test files changed (a new node added; the named node is unchanged); mutation red (audit-3): `if key in _GOV_ONLY:` → `if False:`; re-read at n24 after the core/tests/test_paths.py edits: the named node is unchanged (the edits are the new CustodyManifestTest and the sharpened probe test); custody write/overwrite/delete/rename are gov_only: the path rule the state service applies; re-read after n60's new nodes (test_paths/test_s11f_b gained cases): core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; n62 (lead's ruling): the denial IS the absence of a verb — the new node submits delete/overwrite/unlink/rename/move through the real spool, each refused with REQUEST_INVALID and the custody file byte-identical, then asks paths.resolve for the agent write (gov_only); seen red under a `delete` verb added to state_commands.VERBS (1 failure); named for the last reading; n64: J-a's audit-ja3 saw this node red under his own cut (HOLDS); checked on that reading; re-read after the n64 joins (O25 r59, O26 r26): the shared-state and scan rules moved, not this clause's carrier; re-hashed; n80: re-hashed — the O33 join moved a module this test imports and hashes; the named method(s) show the same clause; n83: re-hashed — the O47 join moved a module this test imports and hashes; the named method(s) show the same clause; n93: re-hashed — the O62/O64 joins moved a module this test imports and hashes (remote_writes.py's diagnosis text, wiring.py's settle reason); the named method(s) show the same clause; n97: named again - O66 changed core/paths.py (a governor write over an existing custody file needs the manifest's diff) and test_paths.py, which this part's node hashes; listed in lanes/s1/S3-train13-parts.md; n97: the carrier exists now - O66's guard in core/paths.py (a governor write over an existing custody file needs the manifest's diff) - so the clause is on the shipped path; it stays named until J-b's audit-jb16; n98 (audit-jb16 (a)): the honest state - the custody rule in core/paths.py (role=governor) has NO shipped carrier: the only product caller of paths.resolve passes role=owner, and the writers that put bytes in custody (owner_count's _place/_write_copy/_hold/sweep_staging, the tick's _sweep_staging) never ask. Seventeen bypass spellings all red, but the gap is the caller: the carrier is S3-O70 and J-b reads it when it lands; the part stays named"
         },
         {
           "text": "the direct file write probed and recorded (R20, 3.1) (R9: overwrite added)",
@@ -4419,7 +4431,15 @@
           "test": [
             "packages/arguspilot/tests/test_contract_jira.py::OverTheSeam.test_the_frozen_suite_is_green_on_jira_over_the_double"
           ],
-          "note": "; n97: the old note was stale - S3-O69 names the node that does it: `test_contract_jira.py::OverTheSeam.test_the_frozen_suite_is_green_on_jira_over_the_double` (the frozen TrackerAdapter suite over the shipped adapter and the HTTP double, every scenario, none skipped); the part is named, not remaining, and waits for J-b's audit-jb16"
+          "note": "; n97: the old note was stale - S3-O69 names the node that does it: `test_contract_jira.py::OverTheSeam.test_the_frozen_suite_is_green_on_jira_over_the_double` (the frozen TrackerAdapter suite over the shipped adapter and the HTTP double, every scenario, none skipped); the part is named, not remaining, and waits for J-b's audit-jb16; n98 (audit-jb16): checked - the node builds the product's own adapter over the HTTP double, loops every TrackerAdapter scenario of the frozen suite with UNREACHABLE empty and a fresh adapter per scenario; four cuts, one per scenario, all red in the node's own words (dependencies, board paging, the replayed write, the done-category filter)",
+          "checked_by": {
+            "review": "docs/traceability/reviews/audit-jb16.md",
+            "row": "reading TRK-2#0",
+            "words": "## (b) TRK-2#0 — yes, every TrackerAdapter scenario runs over the shipped adapter",
+            "test_hash": [
+              "7e31c8928a9a1629ca1512def67802916c393f8e8d4b03e50cd16cbcb6b71cd8"
+            ]
+          }
         },
         {
           "text": "Jira and Bitbucket on the test project and test repo, carried in the final report as a host receipt",
