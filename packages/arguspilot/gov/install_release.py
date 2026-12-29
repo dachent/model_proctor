@@ -1134,11 +1134,19 @@ def authorized(root):
     return release_module.read_authorized(str(path))
 
 
-def _write_manifest(folder, sha, source, files=None, at=None):
-    """The manifest, from the hashes taken while the files were written (P7)."""
+def _write_manifest(folder, sha, source, files=None, at=None,
+                    revision_name=None):
+    """The manifest, from the hashes taken while the files were written (P7).
+
+    `revision_name` is the name the caller gave (a branch, a tag, or the sha
+    itself), written beside the sha (r41): optional in the manifest, so an old
+    release reads as it did, and never used to decide anything.
+    """
     hashes = dict(files) if files is not None else _landed(Path(folder))
     body = {"schema": SCHEMA, "revision": sha, "installed_at": _stamp(at),
             "source": source, "files": hashes}
+    if revision_name:
+        body["revision_name"] = str(revision_name)
     manifest = Path(folder) / MANIFEST_NAME
     temporal = manifest.with_suffix(".json.tmp")
     temporal.write_text(json.dumps(body, indent=2, sort_keys=True) + chr(10),
@@ -1168,13 +1176,17 @@ def install_release(repo, revision, root, *, principal=None, runtime_source=None
             "the %s family's first tick is built from the project's config (CFG-1) "
             "and none is named: pass --project <config-file>; nothing was copied"
             % (family,))
+    # r41 (RUN-5, "from the permitted integration branch"): the NAME the caller
+    # gave is kept beside the sha. Free words for a reader, never a decision --
+    # the sha stays the one authority; a sha given directly is its own name.
+    revision_name = str(revision).strip()
     sha = resolve_revision(repo, revision)
     releases = root / RELEASES_DIR
     releases.mkdir(parents=True, exist_ok=True)
     final = releases / sha
     partial = releases / (sha + PARTIAL_SUFFIX)
-    record = {"revision": sha, "root": str(root), "folder": str(final),
-              "at": _stamp(at)}
+    record = {"revision": sha, "revision_name": revision_name,
+              "root": str(root), "folder": str(final), "at": _stamp(at)}
     state = readiness(root, sha)
     if state["ready"]:
         # a repeat converges: the config is the owner's file and is rewritten
@@ -1234,7 +1246,7 @@ def install_release(repo, revision, root, *, principal=None, runtime_source=None
     hashes = dict(landed)              # the commit's files, hashed as they landed
     hashes.update(runtime["hashes"])
     _write_manifest(partial, sha, "%s@%s" % (Path(repo).name, sha), files=hashes,
-                    at=at)
+                    at=at, revision_name=revision_name)
     if final.is_dir():
         raise InstallRefused("install_release", ifc.POLICY_REFUSED,
                              "%s appeared while the release was built" % (final,))

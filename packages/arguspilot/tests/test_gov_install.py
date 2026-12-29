@@ -175,6 +175,41 @@ class Installed(GovCase):
                                        str(self.gov_root), **body)
 
 
+class RevisionName(Installed):
+    """RUN-5 (r41): the record keeps the NAME it was given, beside the sha.
+
+    The sha stays the one authority; the name is free words for a reader (the
+    branch a release was cut from), never used to decide anything.
+    """
+
+    def test_the_branch_it_was_given_is_recorded_beside_the_sha(self):
+        git(["branch", "integration/probe", self.rev2], self.source.path
+            ).check_returncode()
+        record = self.install(revision="integration/probe")
+        self.assertEqual(record["revision"], self.rev2)
+        self.assertEqual(record.get("revision_name"), "integration/probe")
+        manifest = release_module.read_manifest(
+            str(Path(record["folder"]) / "release-manifest.json"))
+        self.assertEqual(manifest["revision"], self.rev2)
+        self.assertEqual(manifest.get("revision_name"), "integration/probe")
+
+    def test_a_sha_given_directly_is_its_own_name(self):
+        record = self.install(revision=self.rev1)
+        self.assertEqual(record.get("revision_name"), self.rev1)
+        manifest = release_module.read_manifest(
+            str(Path(record["folder"]) / "release-manifest.json"))
+        self.assertEqual(manifest.get("revision_name"), self.rev1)
+
+    def test_a_manifest_without_the_field_still_reads(self):
+        """An old release keeps its manifest: the field is optional."""
+        body = {"schema": release_module.SCHEMA, "revision": self.rev1,
+                "installed_at": "2026-01-01T00:00:00Z", "source": "a@b",
+                "files": {"core/stand_in.py": "c" * 64}}
+        manifest = release_module.check_manifest(body)
+        self.assertNotIn("revision_name", manifest)
+        self.assertEqual(manifest["revision"], self.rev1)
+
+
 class Export(Installed):
     """The commit is the source; the partial folder is checked before the lock."""
 
