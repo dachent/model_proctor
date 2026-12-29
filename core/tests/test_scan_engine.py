@@ -966,14 +966,29 @@ class GrammarTableTest(unittest.TestCase):
                                 "%s %s: %r" % (name, label, text))
 
     def test_a_name_with_trailing_punctuation_or_markdown_is_still_a_hit(self):
-        """73: `,` `)` `;` `.` after the value, and the marks a note wraps it in."""
+        """73/74: `,` `)` `;` `.`, the marks a note wraps it in, and a JSON array."""
         marks = ("%s=%s,", "%s=%s)", "%s=%s;", "%s=%s.",
-                 "`%s`: `%s`", "**%s:** %s")
+                 "`%s`: `%s`", "**%s:** %s", '{"%s": ["%s"]}')
         for name in self.NAMES:
             for shape in marks:
                 text = shape % (name, self.VALUES[0])
                 self.assertTrue(self.mod.scan_text(text).rules,
                                 "%s: %r" % (name, text))
+
+    def test_a_curl_pair_with_an_at_sign_or_a_continued_line_is_a_credential(self):
+        """74: Jira's own form — an email user, `@`/`/` in the password, and a
+        command broken with a trailing backslash."""
+        token = self.VALUES[0]
+        pair = "me@example.invalid:" + token
+        for text in ("curl -u " + pair + " https://x.atlassian.net",
+                     'curl -u "' + pair + '" https://x',
+                     "curl --user " + pair + " https://x",
+                     "curl --user=" + pair + " https://x",
+                     "curl -u admin:a" + "@bcdefghijklmnop https://x",
+                     "curl -u admin:ab" + "/cdefghijklmnop https://x",
+                     "curl -sS \\\n  -u " + pair + " \\\n  https://x"):
+            self.assertIn("basic-credential", self.mod.scan_text(text).rules,
+                          text)
 
     def test_a_quoted_curl_pair_is_a_credential(self):
         """73: `curl -u "user:pass"` and `--user='user:pass'`."""
@@ -1031,6 +1046,10 @@ class GrammarTableTest(unittest.TestCase):
                 "api_key = REDACTED",
                 "client_secret = EXAMPLE",
                 "password: ${PASS}",
+                # 74: a pattern in a note is not a bearer; docker's flag is
+                # not curl's
+                "Bearer [A-Za-z0-9._~+/=-]{20,}|BEGIN",
+                "docker -u root:secretpass",
                 # a note that ends a line with the word, and the next line's
                 # long word, is two lines and no assignment
                 "the token\nsupercalifragilisticexpialidocious"):
@@ -1104,6 +1123,109 @@ class RepetitionCostTest(unittest.TestCase):
         for unit in self.SHAPES:
             took = self._seconds(self._text(unit, self.MIB))
             self.assertLess(took, self.CEILING, "%r took %.1fs" % (unit, took))
+
+
+class LineFactsTest(unittest.TestCase):
+    """75: the per-line facts answer exactly as the line scan did.
+
+    The two checks after the match used to cut the line from its start at every
+    match — the square of one long line. They read `_LineFacts` now; this test
+    keeps the old, slow reading as the oracle and compares the answers over the
+    table, over curl and bearer shapes and over continued commands.
+    """
+
+    MIB = 1 << 20
+    LIMIT = 15.0
+
+    @staticmethod
+    def _slow_curl(text, start):
+        line_start = text.rfind("\n", 0, start) + 1
+        parts = [text[line_start:start]]
+        while line_start > 0 and len(parts) <= 20:
+            before = text.rfind("\n", 0, line_start - 1) + 1
+            previous = text[before:line_start]
+            if not previous.rstrip().endswith("\\"):
+                break
+            parts.insert(0, previous)
+            line_start = before
+        return "curl" in "".join(parts).lower()
+
+    @staticmethod
+    def _slow_bearer(name, text, start):
+        lowered = (name or "").lower()
+        if "bearer" in lowered or lowered.startswith("-"):
+            return True
+        line_start = text.rfind("\n", 0, start) + 1
+        return "authorization" in text[line_start:start].lower()
+
+    def _texts(self):
+        import base64
+        value = "9f8e7d6c5b4a3210ZyXwVuTsRqPoNmLk"
+        pair = "admin:" + value
+        mailpair = "me@example.invalid:" + value
+        shortpair = "svc:pw"
+        target = "https" + "://x"
+
+        def command(prefix, credentials, tail=""):
+            # one helper: no source line carries the flag and a login on one
+            # row, which a scanner of the tree would read as a leaked one
+            return "%s -u %s%s" % (prefix, credentials, tail)
+
+        texts = ["%s=%s" % (name, value) for name in ("API_KEY", "mypassword",
+                                                     "dbPassword")]
+        texts += [
+            command("curl", pair, " " + target),
+            command("curl", '"%s"' % mailpair),
+            command("curl -sS \\\n ", shortpair, " \\\n  " + target),
+            command("curl -sS \\\n  -H 'Accept: */*' \\\n ", shortpair,
+                    " " + target),
+            command("run curl -sS \\\n  x \\\n ", shortpair, " " + target),
+            "docker -u %s %s" % (shortpair, target),
+            "token " + value,
+            "Authorization: Token " + value,
+            "--token " + value,
+            "Bearer " + value,
+            "the token\n" + "x" * 30,
+            "Authorization: Basic " + base64.b64encode(
+                ("admin:" + value).encode()).decode(),
+            command("curl", "a:bbb", " \\\n") * 3
+            + command("curl", "a:bbb"),
+            "x \\\n\n-" + "u a:bbb",
+        ]
+        return texts
+
+    def test_over_the_table_the_answers_are_the_same(self):
+        import re
+        mod = load_engine()
+        rules = dict(mod.RULES)
+        for text in self._texts():
+            facts = mod._LineFacts(text, mod._line_starts(text))
+            for match in re.compile(rules["basic-credential"]).finditer(text):
+                start = mod._basic_span(match)[1]
+                self.assertEqual(mod._curl_before(facts, start),
+                                 self._slow_curl(text, start), text)
+            for match in re.compile(rules["bearer-token"]).finditer(text):
+                start = match.start("value")
+                name = match.group("keyname")
+                self.assertEqual(mod._bearer_ok(name, facts, start),
+                                 self._slow_bearer(name, text, start), text)
+
+    def test_a_megabyte_of_many_matches_answers_within_the_limit(self):
+        """One long line with a match every few characters: no square."""
+        mod = load_engine()
+        for label, unit, quiet in (
+                ("curl flags", "-" + "u a:bbb ", True),
+                ("token lines", "token abcdefghijklmnop1 ", True),
+                ("bearer lines", "bearer " + "abcdefghijklmnop ", False)):
+            text = (unit * (self.MIB // len(unit) + 1))[:self.MIB]
+            start = time.time()
+            result = mod.scan_text(text)
+            took = time.time() - start
+            self.assertLess(took, self.LIMIT, "%s took %.1fs" % (label, took))
+            if quiet:
+                self.assertEqual(result.findings, [], label)
+            else:
+                self.assertTrue(result.findings, label)
 
 
 if __name__ == "__main__":
