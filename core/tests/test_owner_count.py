@@ -750,6 +750,57 @@ class Custody(_Registered):
                                         ).hexdigest())
         self.assertEqual(len(self.copies()), 1)
 
+    def test_a_file_that_appears_beside_the_place_is_never_overwritten(self):
+        """r39 (STO-3#0, audit-jb16 a): the place cannot clobber evidence.
+
+        A file that appears at the digest's own name after the copy's checks is
+        the race the old `os.replace` lost: the damaged bytes were replaced
+        silently. The place links instead of replacing, reads what is there and
+        refuses when it is not those bytes -- and the file stays byte for byte.
+        """
+        self.log([prompt("m-1")])
+        real = owner_count._place
+        planted = {}
+
+        def racing(staging, destination, *args):
+            destination = Path(destination)
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_bytes(b"damaged evidence, not this close's bytes")
+            planted["path"] = destination
+            planted["bytes"] = destination.read_bytes()
+            return real(staging, destination, *args)
+
+        owner_count._place = racing
+        try:
+            with self.assertRaises(owner_count.CountRefused) as caught:
+                owner_count.copy_to_custody(self.control, SESSION,
+                                            self.log_path, self.custody,
+                                            screen=clean)
+        finally:
+            owner_count._place = real
+        self.assertEqual(caught.exception.code, "custody_copy_exists",
+                         str(caught.exception))
+        self.assertEqual(planted["path"].read_bytes(), planted["bytes"],
+                         "the file that was there was overwritten")
+        self.assertEqual(self.copies(), [], "a refused place keeps no copy row")
+        # the staged copy goes, as after every refusal
+        left = [one for one in (self.custody / ".staging").glob("*")
+                if not one.name.endswith(".lock")]
+        self.assertEqual(left, [], left)
+
+    def test_the_same_bytes_twice_are_the_same_copy_and_place_nothing(self):
+        self.log([prompt("m-1")])
+        first = owner_count.copy_to_custody(self.control, SESSION, self.log_path,
+                                           self.custody, screen=clean)
+        with open(first["path"], "rb") as stream:
+            before = stream.read()
+        second = owner_count.copy_to_custody(self.control, SESSION,
+                                             self.log_path, self.custody,
+                                             screen=clean)
+        self.assertTrue(second["reused"])
+        with open(first["path"], "rb") as stream:
+            self.assertEqual(stream.read(), before)
+
     def test_a_log_that_changes_while_it_is_copied_is_named(self):
         self.log([prompt("m-1"), prompt("m-2", at=1100)])
 

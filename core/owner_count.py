@@ -911,13 +911,53 @@ def sweep_staging(custody_dir, *, now=None, max_age_s=STAGING_AGE_S):
 
 
 def _place(staging, destination):
-    """Move the scanned staging file into custody in one step (same disk)."""
+    """Put the scanned staging file into custody without ever replacing one.
+
+    r39 (STO-3#0, audit-jb16 a): `os.replace` clobbered a file that appeared at
+    the name between the copy's own checks and the move -- and the name is the
+    digest of exactly these bytes, so a file already there is either the same
+    copy or damaged evidence that must never be overwritten. A hard link fails
+    when the target exists (on every platform, Windows included) where a rename
+    or a replace would take it, so the place is the one step that decides:
+
+      * nothing there: link it in, and the caller's own discard removes the
+        staged path (the bytes are one file, two names, for a moment);
+      * the same bytes: the same copy -- reused, nothing moved;
+      * other bytes: refused by name (`custody_copy_exists`), the file that is
+        there stays byte for byte.
+
+    A kill between the link and the discard leaves the staged path for the
+    sweep, exactly as every other refused or half-finished close does.
+    """
+    staged_digest = _digest_of(staging)
     try:
         os.makedirs(sweeper.extended_path(destination.parent), exist_ok=True)
-        os.replace(sweeper.extended_path(staging), sweeper.extended_path(destination))
     except OSError as exc:
         raise CountRefused("custody_unwritable", "copy_to_custody",
                            f"{destination}: {type(exc).__name__}") from None
+    try:
+        os.link(sweeper.extended_path(staging), sweeper.extended_path(destination))
+    except FileExistsError:
+        return _reused_or_refused(destination, staged_digest)
+    except OSError as exc:
+        raise CountRefused("custody_unwritable", "copy_to_custody",
+                           f"{destination}: {type(exc).__name__}") from None
+    return "placed"
+
+
+def _reused_or_refused(destination, staged_digest):
+    """A file already at the digest's name: the same copy, or refused by name."""
+    try:
+        with open(sweeper.extended_path(destination), "rb") as stream:
+            existing = stream.read()
+    except OSError as exc:
+        raise CountRefused("custody_unwritable", "copy_to_custody",
+                           f"{destination}: {type(exc).__name__}") from None
+    if hashlib.sha256(existing).hexdigest() != staged_digest:
+        raise CountRefused(
+            "custody_copy_exists", "copy_to_custody",
+            f"{destination} holds other bytes; custody is append-only")
+    return "reused"
 
 
 def _digest_of(path):
@@ -1553,21 +1593,9 @@ def copy_to_custody(control_conn, sid, log_path, custody_dir, *, at=None,
         except sqlite3.Error as exc:
             raise _store_refusal("copy_to_custody", exc) from None
 
-        reused = False
-        if os.path.exists(sweeper.extended_path(destination)):
-            try:
-                with open(sweeper.extended_path(destination), "rb") as stream:
-                    existing = stream.read()
-            except OSError as exc:
-                raise CountRefused("custody_unwritable", "copy_to_custody",
-                                   f"{destination}: {type(exc).__name__}") from None
-            if hashlib.sha256(existing).hexdigest() != digest:
-                raise CountRefused(
-                    "custody_copy_exists", "copy_to_custody",
-                    f"{destination} holds other bytes; custody is append-only")
-            reused = True
-        else:
-            _place(staging, destination)
+        # r39: the place decides atomically -- no exists check before it, so a
+        # file appearing in the window is met by the link, never by a replace
+        reused = _place(staging, destination) == "reused"
     finally:
         # STO-4 r18: one way out, so every path that does not place -- a hit, a
         # scan that could not be made, a staged file that changed, a folder that
