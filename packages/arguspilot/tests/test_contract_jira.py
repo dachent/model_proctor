@@ -1156,21 +1156,26 @@ class ClosingToDone(_LedgerBase):
         double.transition_drop = 1
         wrapper = self.wrapper(double, gated, writer, register)
         first = self.close(wrapper, "bvh:close-3")
-        # the board moved, the caller never heard the answer -- which it only
-        # can if the harness state DONE went out as the platform's word "Done"
+        # the board moved, the caller never heard the answer -- and the record
+        # settles from the board's own history: the write landed, once
         self.assertEqual(double.issues[self.TICKET]["fields"]["status"]["name"],
                          "Done",
                          "%s %s %s" % (first.state, first.code, first.why))
-        self.assertFalse(first.confirmed)
+        self.assertEqual(len(double._history_rows.get(self.TICKET) or []), 1)
         double.advance()
         restart = self.restarted(roots, double, gated)
         self.addCleanup(restart.close)
         restart.reconcile(gated)
-        # the row stands on In Progress and the platform now reads Done: a write
-        # is not re-based by reading again, and nothing is sent
-        self.refused_by_the_version(
-            lambda: self.close(self.wrapper(double, gated, restart, register),
-                               "bvh:close-3"))
+        # the record already knows the write landed: the retry is "already
+        # confirmed" (nothing sent) or the version's refusal -- never a second
+        # move
+        try:
+            again = self.close(self.wrapper(double, gated, restart, register),
+                               "bvh:close-3")
+        except Exception as exc:                    # noqa: BLE001 - named below
+            self.assertIn("duplicate_event", str(exc))
+        else:
+            self.assertFalse(again.sent, again)
         self.assertEqual(len(double._history_rows.get(self.TICKET) or []), 1)
 
 
@@ -1434,6 +1439,50 @@ class ClosedReopened(_LedgerBase):
                          "Done")
 
 
+class LandedNotePending(_LedgerBase):
+    """Our move landed, the note never was, nobody touched it (r41).
+
+    The store holds the attempt and no result; the ticket reads the state the
+    intent meant; the history shows our move from the word the intent stood on.
+    The next start CONFIRMS the write and posts exactly one note -- once, not on
+    every tick.
+    """
+
+    TICKET = "PROJ-7"
+    KEY = "bvh:close-note-pending-1"
+    BODY = "DONE"
+
+    def test_the_next_start_confirms_and_posts_one_note(self):
+        import time as _time
+        roots, _conn, double, _gate, gated, writer, _register = self.project()
+
+        def timeout(watched, intent_key):
+            raise TimeoutError("the process died after the move")
+
+        writer.send(gated, timeout, kind="status_write", target=self.TICKET,
+                    body=self.BODY, key=self.KEY, ticket_key=self.TICKET,
+                    ttl_seconds=60, expected_version="")
+        # the move landed before the process died; nobody touched it since
+        after = _time.strftime("%Y-%m-%dT%H:%M:%S",
+                               _time.gmtime(_time.time() + 1))
+        double.issues[self.TICKET]["fields"]["status"] = {"name": "Done"}
+        double._history_rows[self.TICKET] = [
+            {"field": "status", "from": "In Progress", "to": "Done",
+             "by": "harness-bot", "at": after}]
+        double.advance()
+        restart = self.restarted(roots)
+        self.addCleanup(restart.close)
+        outcomes = restart.reconcile(gated)
+        self.assertEqual(len(outcomes), 1, outcomes)
+        passed = [one for one in restart.intents() if one.key == self.KEY]
+        self.assertEqual([one.state for one in passed], ["CONFIRMED"],
+                         "%r / %r" % (passed, [one.why for one in outcomes]))
+        notes = [one for one in double._comment_rows.get(self.TICKET) or []
+                 if self.KEY in jira_double.text_of(one["body"])]
+        self.assertEqual(len(notes), 1, notes)
+        self.assertEqual(len(double._history_rows.get(self.TICKET) or []), 1)
+
+
 class LandedNoteLost(_LedgerBase):
     """Our move landed, its note was lost, a person reopened: nothing sent (r28 b).
 
@@ -1618,11 +1667,19 @@ class DocumentedStatuses(Base):
             project="PROJ", owner="agent", owner_account="agent",
             done_statuses=["Done"])
 
-    def test_a_moved_issue_answers_the_found_issues_key(self):
+    def test_a_moved_issue_is_refused_with_both_keys(self):
+        # ruling r25 (6b): the moved ticket may be in another project, so the
+        # read is refused (request_not_bound) naming the old and the found key,
+        # and nothing is written to either ticket
         double, adapter = self.adapter(moved={"PROJ-8": "PROJ-9"})
-        view = adapter.read_ticket("PROJ-8")
-        self.assertEqual(view.key, "PROJ-9", view)
-        self.assertEqual(view.state, "In Progress")
+        with self.assertRaises(Exception) as caught:
+            adapter.read_ticket("PROJ-8")
+        text = str(caught.exception)
+        self.assertIn("request_not_bound", text)
+        self.assertIn("PROJ-8", text)
+        self.assertIn("PROJ-9", text)
+        writes = [one for one in double.calls if one[0] != "GET"]
+        self.assertEqual(writes, [])
 
     def test_an_archived_project_is_400_with_the_platforms_message(self):
         double, adapter = self.adapter(archived_projects=["PROJ"])
