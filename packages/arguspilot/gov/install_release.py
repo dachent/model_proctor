@@ -61,6 +61,7 @@ for _path in (os.path.join(_REPO, "core"), _HERE):
     if _path not in sys.path:
         sys.path.insert(0, _path)
 
+import gate_base  # noqa: E402
 import interfaces as ifc  # noqa: E402
 import paths as paths_module  # noqa: E402
 import release as release_module  # noqa: E402
@@ -1408,7 +1409,7 @@ def run_first_tick(root, revision, definition, at=None):
         return {"completed": False, "why": "the tick could not run (%s)"
                 % (type(exc).__name__,), "at": started}
     body = None
-    for line in reversed((run.stdout or "").splitlines()):
+    for line in reversed(gate_base.lines_of(run.stdout or "")):
         if line.strip().startswith("{"):
             try:
                 body = json.loads(line)

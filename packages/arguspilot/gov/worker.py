@@ -38,6 +38,7 @@ for _path in (os.path.join(_REPO, "core"), _HERE):
     if _path not in sys.path:
         sys.path.insert(0, _path)
 
+import gate_base  # noqa: E402
 import interfaces as ifc  # noqa: E402
 import state_schema  # noqa: E402
 
@@ -149,7 +150,7 @@ def envelope(stdout):
     A status outside the closed list refuses by name; a body that is not a reply
     at all returns None, so the caller can add the child's own stderr.
     """
-    lines = [line for line in (stdout or "").splitlines() if line.strip()]
+    lines = [line for line in gate_base.lines_of(stdout) if line.strip()]
     if not lines:
         return None
     try:

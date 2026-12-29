@@ -37,6 +37,7 @@ for _path in (os.path.join(_REPO, "core"), _HERE):
         sys.path.insert(0, _path)
 
 import clock  # noqa: E402
+import gate_base  # noqa: E402
 import interfaces as ifc  # noqa: E402
 import outbound_gate  # noqa: E402
 import outbound_scan  # noqa: E402
@@ -509,7 +510,7 @@ def spilled(state_root):
     if not path.is_file():
         return [], []
     try:
-        lines = path.read_text(encoding="utf-8").splitlines()
+        lines = gate_base.lines_of(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         raise PageRefused("spilled", ifc.SPOOL_UNREADABLE,
                           "%s cannot be read (%s)"

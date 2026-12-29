@@ -360,6 +360,17 @@ class Conditions(GovCase):
         left = path.read_text(encoding="utf-8")
         self.assertIn('"key": "k"', left, "the claim is still in the file")
 
+    def test_a_spilled_line_carrying_a_separator_is_one_entry(self):
+        """r45 (1): the spill is read at LF only; a separator splits nothing."""
+        path = pages.spill_path(self.roots.state)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('{"key": "k1", "ticket": "PROJ-1", '
+                        '"reason": "a\u2028b"}\n',
+                        encoding="utf-8", newline="\n")
+        entries, unusable = pages.spilled(self.roots.state)
+        self.assertEqual(unusable, [], "one readable line was moved aside")
+        self.assertEqual(len(entries), 1, entries)
+
 
 class ReleaseStop(GovCase):
     """n2 (a): a changed release stops dispatch in the tick, and pages once."""

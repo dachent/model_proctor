@@ -17,6 +17,8 @@ false ALL CLEAR). The rule this module implements is total and positive:
     recognises;
   * a JSON value of the **wrong shape** (an array where an object is required)
     fails, so a caller cannot index a list as a mapping;
+  * a JSONL row ends at LF only (`lines_of`): U+2028, U+2029, U+0085, a vertical
+    tab and a form feed are characters inside a row, never row ends;
   * a path at or past `MAX_PATH` on Windows fails **before any I/O** unless it
     carries the `\\\\?\\` prefix; a relative path is resolved against the working
     directory first, so a short relative name that lands past the limit fails
@@ -163,6 +165,32 @@ def _no_duplicate_keys(pairs):
 
 def _reject_constant(name):
     raise ValueError(f"{name} is not a JSON value")
+
+
+def lines_of(data):
+    """The rows of a JSONL file: split at LF only (r45).
+
+    A row ends at LF, and a CR immediately before it belongs to the end.
+    U+2028, U+2029, U+0085, a vertical tab and a form feed are characters
+    **inside** a row, not row ends: `str.splitlines()` splits on all of them and
+    would break one valid row that carries one inside a string into two halves
+    -- a wrong row count and a lost row. Bytes are decoded as `utf-8-sig`, so a
+    BOM is not text. One function, every reader of JSONL rows in this tree that
+    can reach this module; the two count scripts that run from a scratch folder
+    carry the same rule because nothing of the tree is on their path.
+    """
+    if isinstance(data, (bytes, bytearray)):
+        text = bytes(data).decode("utf-8-sig")
+    else:
+        text = str(data or "")
+        if text.startswith(chr(0xFEFF)):
+            text = text[1:]
+    if not text:
+        return []
+    rows = text.split(chr(10))
+    if rows[-1] == "":
+        rows.pop()
+    return [one[:-1] if one.endswith(chr(13)) else one for one in rows]
 
 
 def _parse_json(text):
