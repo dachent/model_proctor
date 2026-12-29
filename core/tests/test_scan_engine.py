@@ -984,5 +984,50 @@ class GrammarTableTest(unittest.TestCase):
                           repr(invisible))
 
 
+class RepetitionCostTest(unittest.TestCase):
+    """70: a text that repeats one fragment costs its length, not its square.
+
+    An agent can write a file of one repeated word. The old name grammar tried
+    the credential word at every offset of a token and rescanned the rest, and
+    the old gap was two runs that split a space run in every way: `secret`
+    repeated cost 0.09 s at 4k, 0.39 s at 8k, 1.41 s at 16k, and a megabyte
+    would never answer. Twice the text must cost at most three times the time;
+    a megabyte has its own generous ceiling.
+    """
+
+    SMALL = 64 * 1024
+    LARGE = 2 * SMALL
+    MIB = 1 << 20
+    CEILING = 8.0
+    SLACK = 0.25
+    SHAPES = ("secret", "secret ", "api_key", "secret_", "secret-", "secret.",
+              'secret"', "secret]", "secret=", "secret:", "secret>", "secret\\",
+              "-u ", "bearer ", "authorization ", "secret\t")
+
+    def setUp(self):
+        self.mod = load_engine()
+
+    def _text(self, unit, size):
+        return (unit * (size // len(unit) + 1))[:size]
+
+    def _seconds(self, text):
+        start = time.time()
+        self.mod.scan_text(text)
+        return time.time() - start
+
+    def test_every_repetition_grows_with_its_length(self):
+        for unit in self.SHAPES:
+            small = self._seconds(self._text(unit, self.SMALL))
+            large = self._seconds(self._text(unit, self.LARGE))
+            self.assertLess(large, max(3.0 * small, self.SLACK),
+                            "%r: 64 KiB %.3fs, 128 KiB %.3fs"
+                            % (unit, small, large))
+
+    def test_a_megabyte_of_one_repetition_answers(self):
+        for unit in self.SHAPES:
+            took = self._seconds(self._text(unit, self.MIB))
+            self.assertLess(took, self.CEILING, "%r took %.1fs" % (unit, took))
+
+
 if __name__ == "__main__":
     unittest.main()

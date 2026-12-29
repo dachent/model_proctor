@@ -57,30 +57,45 @@ POLICY_REFUSED = "policy_refused"
 _WORD = "KEY"      # a name in the join: no constant folding (54)
 
 # ---------------------------------------------------------------------------
-# 69: three grammars, written once, shared by every assignment rule.
+# 69/70: three grammars, written once, shared by every assignment rule.
 #
-# A NAME is what a key is called: letters, digits, `_`, `-` and `.`, with one
-# credential WORD anywhere inside it — a prefix, a suffix, digits or dashes
-# around it (`X-Api-Key-Prod`, `OAUTH_REFRESH_TOKEN`, `client-secret-live`).
-# The character before a name is no name character, so a match begins at a
-# token start: no start position costs more than its own token and the scan
-# stays linear in the text.
+# A NAME is what a key is called: letters, digits, `_`, `-` and `.`
+# (`X-Api-Key-Prod`, `OAUTH_REFRESH_TOKEN`, `client-secret-live`). The pattern
+# takes the whole token in ONE greedy run and the credential word is looked for
+# in that token afterwards, in code: `[name]*word[name]*` tried the word at
+# every offset of a token and then rescanned the rest, so a run of `secret`
+# cost the square of its length (4k 0.09 s, 8k 0.39 s, 16k 1.41 s; 1 MiB an
+# hour). One run costs its own length once.
 _NAME = r"A-Za-z0-9_.\-"
-# Whitespace inside a rule never crosses a line end: a name, its sign and its
-# value stand on one line, and a match must not join two.
+# The gap between a name, its sign and its value is ONE run: spaces (never a
+# line end), quotes of every kind, brackets and a backslash from escaped JSON.
+# The two sets are disjoint, so each character has exactly one way to match;
+# two runs beside each other would split a run of spaces in as many ways as it
+# has characters, which is the other half of the same fault.
 _H = r"[^\S\r\n]"
-# What may sit between a name and its sign, and between the sign and the
-# value: spaces, quotes of every kind, brackets, a backslash from escaped
-# JSON, and a fat arrow's tail.
-_BETWEEN = (r"[^\S\r\n]*[\\\"'\[\]\(\)\}\>]*[^\S\r\n]*")
-_CLOSERS = r"[\\\"'\[\]\(\)\}\>]*"
-# The assignment: `=`, `:`, `=>`, `:=`. A flag takes a space instead, below.
-_SIGN = r"[=:]+>?"
+_CLOSERS = r"[\"'\[\]\(\)\}\>]"
+# a backslash is in the gap only where it escapes a quote or a bracket: the
+# escaped-JSON form `\"api_key\": \"…\"`. A bare backslash ends the gap, so a
+# regex written as text (`bearer\s+…`) is not read as a name and a value.
+_ESC = r"\\[\\\"'\[\]]"
+_GAP = r"(?:%s|%s|%s)*" % (_H, _CLOSERS, _ESC)
+_SIGN = r"[=:][=:]*>?"
 
 
-def _name_body(words):
-    """The name grammar around one credential-word alternation."""
-    return r"[%s]*(?:%s)[%s]*" % (_NAME, words, _NAME)
+def _name_word(words):
+    """The token must carry this word — asserted in place, never rescanned.
+
+    The assertion walks the token once. Consuming `[name]*word[name]*` instead
+    made the engine retry the word at every offset and rescan the rest, which
+    cost the square of a repeated word; a rejected match found afterwards in
+    code would also hide any real hit inside its span (70).
+    """
+    return r"(?=[%s]*(?:%s))" % (_NAME, words)
+
+
+def _name_run():
+    """One token of name characters, taken whole and never given back."""
+    return r"[%s]+" % _NAME
 
 
 def _value(floor=16):
@@ -100,10 +115,15 @@ def _value(floor=16):
 
 
 def _assigned(words, floor=16):
-    """A name, an assignment, a value — and a flag's space as an assignment."""
-    return (r"(?i)(?<![%s])(?:%s%s%s%s|-{1,3}%s%s+%s)%s"
-            % (_NAME, _name_body(words), _BETWEEN, _SIGN, _BETWEEN,
-               _name_body(words), _H, _CLOSERS, _value(floor)))
+    """A name, an assignment and a value; a flag's own space is an assignment.
+
+    Neither arm gives a character back inside a token: the word is one
+    assertion, the name is one run, the gap is one run, the value is one run.
+    """
+    return (r"(?i)(?<![%s])(?:%s(?P<keyname>%s)%s%s%s"
+            r"|-{1,3}%s(?P<flagname>%s)%s+%s)%s"
+            % (_NAME, _name_word(words), _name_run(), _GAP, _SIGN, _GAP,
+               _name_word(words), _name_run(), _H, _GAP, _value(floor)))
 
 
 # The credential words: what a name says the value is. `refresh`, `id` and
@@ -115,6 +135,14 @@ _CRED_WORDS = (
     r"client[._-]?secret|secret[._-]?key|access[._-]?key|"
     r"private[._-]?key|signing[._-]?secret|webhook[._-]?(?:secret|token)|"
     r"password|passwd|passphrase|credentials?|secret")
+
+# rule name -> the word its name token must carry (one assertion, 70)
+_NAME_WORDS = {
+    "provider-key-assignment": _CRED_WORDS,
+    "aws-secret-access-key": r"aws[._-]?secret[._-]?access[._-]?key",
+    "basic-auth": r"authorization",
+    "bearer-token": r"bearer|token",
+}
 
 
 RULES = (
@@ -144,13 +172,13 @@ RULES = (
      r"-----BEGIN PGP PRIVATE " + _WORD + " BLOCK-----"),
     # 62/69: Basic, Bearer and `curl` in every form the table drives — a JSON
     # string, a header list, `curl -H`, a dict subscript, escaped JSON. The
-    # name grammar carries the brackets after the name (`headers["Authorization"]`),
-    # and the DECODED user:password decides for Basic, so ordinary words after
-    # `Basic` stay free.
+    # name is one run and the word is checked in code (`_NAME_WORDS`), and the
+    # DECODED user:password decides for Basic, so ordinary words after `Basic`
+    # stay free.
     ("basic-auth",
-     (r"(?i)(?<![%s])%s%s%s%sbasic%s+%s%s"
-      % (_NAME, _name_body("authorization|proxy[._-]?authorization"),
-         _BETWEEN, _SIGN, _BETWEEN, _H, _CLOSERS, _value(8)))),
+     (r"(?i)(?<![%s])%s(?P<keyname>%s)%s%s%sbasic%s%s"
+      % (_NAME, _name_word(_NAME_WORDS["basic-auth"]), _name_run(),
+         _GAP, _SIGN, _GAP, _GAP, _value(8)))),
     # 62: `curl -u`, `--user`, `--user=`, no space after the flag, and a URL
     # that carries a user and a password before its host. The flag arm is
     # judged afterwards against the line it stands on (`curl` must be there),
@@ -159,14 +187,15 @@ RULES = (
      (r"(?i)(?<![%s])(?:(?:-{1,3}user|-u)(?:=%s*|%s*)|"
       r"[a-z][a-z0-9+.-]{1,12}://)(?P<value>[^:/\\\s@\"']+:[^@\\\s/\"']{3,})"
       % (_NAME, _H, _H))),
-    # 62/69: the scheme follows the name with a space, as a flag does. `Token`
-    # is a scheme only where `Authorization` names the header; a bare `token`
-    # in prose is no bearer (`_bearer_ok`, after the match).
+    # 62/69/70: the scheme is a name token followed by a gap, one run each.
+    # `Token` is a scheme only as a flag or where `Authorization` names the
+    # header (`_bearer_ok`); a bare `token` in prose is no bearer.
     ("bearer-token",
-     (r"(?i)(?<![%s])[%s]*(?:bearer|token)%s+%s%s"
-      % (_NAME, _NAME, _H, _CLOSERS, _value()))),
+     (r"(?i)(?<![%s])%s(?P<keyname>%s)%s%s"
+      % (_NAME, _name_word(_NAME_WORDS["bearer-token"]), _name_run(),
+         _GAP, _value()))),
     ("aws-secret-access-key",
-     _assigned(r"aws[._-]?secret[._-]?access[._-]?key", floor=40)),
+     _assigned(_NAME_WORDS["aws-secret-access-key"], floor=40)),
     ("provider-key-assignment", _assigned(_CRED_WORDS)),
 )
 
@@ -453,17 +482,17 @@ def _basic_has_secret(value):
     return bool(colon) and bool(user) and len(password.strip()) >= 3
 
 
-def _bearer_ok(match, text):
-    """`Bearer` anywhere; `Token` as a flag or under `Authorization` (69).
+def _bearer_ok(name, match, text):
+    """`Bearer` anywhere; `Token` as a flag or under `Authorization` (69/70).
 
     A line that ends with the word `token` and a long word on the next line is
     no credential; `--token <value>` is a flag that names a credential; the
     scheme `Token` otherwise belongs to an Authorization header.
     """
-    head = text[match.start():match.start("value")].rstrip().lower()
-    if head.endswith("bearer"):
+    lowered = (name or "").lower()
+    if "bearer" in lowered:
         return True
-    if head.endswith("token") and head.startswith("-"):
+    if lowered.startswith("-"):
         return True
     line_start = text.rfind("\n", 0, match.start("value")) + 1
     return "authorization" in text[line_start:match.start("value")].lower()
@@ -535,7 +564,8 @@ def _scan_one(text, allow, allow_markers, path, reviewed=None):
                     if not _basic_credential_ok(match, source):
                         continue
                 elif value is not None:
-                    if rule == "bearer-token" and not _bearer_ok(match, source):
+                    if rule == "bearer-token" and not _bearer_ok(
+                            match.groupdict().get("keyname"), match, source):
                         continue
                     if _whole_token_marker(value, markers):
                         continue
