@@ -188,9 +188,16 @@ def lines_of(data):
     if not text:
         return []
     rows = text.split(chr(10))
-    if rows[-1] == "":
+    ended = rows[-1] == ""
+    if ended:
         rows.pop()
-    return [one[:-1] if one.endswith(chr(13)) else one for one in rows]
+    # a CR belongs to the end only when it stands before the LF that ended the
+    # row: the last row of a file that ends without LF keeps its CR
+    out = [one[:-1] if one.endswith(chr(13)) else one
+           for one in (rows if ended else rows[:-1])]
+    if rows and not ended:
+        out.append(rows[-1])
+    return out
 
 
 def _parse_json(text):

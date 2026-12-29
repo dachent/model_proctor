@@ -32,6 +32,7 @@ for _path in (_CORE, _PKG):
     if _path not in sys.path:
         sys.path.insert(0, _path)
 
+import gate_base  # noqa: E402
 import interfaces as ifc  # noqa: E402
 import refusal  # noqa: E402
 
@@ -698,10 +699,15 @@ def findings_text(lines):
 
 
 def findings_lines(text):
-    """The findings a posted list states, in the order it states them."""
-    rows = str(text or "").split(chr(10))[1:]
-    return [one[2:] if one.startswith("- ") else one for one in rows
-            if one]
+    """The findings a posted list states, in the order it states them.
+
+    The text is read with `gate_base.lines_of`, the one row splitter: a finding
+    ends at LF, a CR before the LF belongs to the end (a host that answers CRLF
+    states the same findings as one that answers LF, so `findings_digest` is the
+    same key), and U+2028 inside a finding is a character, not a line end.
+    """
+    rows = gate_base.lines_of(text)[1:]
+    return [one[2:] if one.startswith("- ") else one for one in rows]
 
 
 def findings_digest(text):

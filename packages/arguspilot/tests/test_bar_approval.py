@@ -571,6 +571,23 @@ class FindingsText(unittest.TestCase):
         text = approval.findings_text(["a\u2028b", "c"])
         self.assertEqual(approval.findings_lines(text), ["a\u2028b", "c"])
 
+    def test_three_line_ends_state_the_same_findings_and_digest(self):
+        """r46: a host answering CRLF states the same list as one answering LF.
+
+        The CR before the LF belongs to the end, so neither the items nor the
+        digest move; U+2028 inside a finding is a character on every line end.
+        """
+        lines = ["a\u2028b", "c", "d\r"]
+        lf = approval.findings_text(lines)
+        crlf = lf.replace("\n", "\r\n")
+        self.assertEqual(approval.findings_digest(crlf),
+                         approval.findings_digest(lf),
+                         "one list, two digests: the approval would never "
+                         "confirm")
+        self.assertEqual(approval.findings_lines(crlf), lines,
+                         "a CRLF host gave every finding a trailing CR")
+        self.assertEqual(approval.findings_lines(lf), lines)
+
 
 if __name__ == "__main__":
     unittest.main()

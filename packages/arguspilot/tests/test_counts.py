@@ -770,6 +770,8 @@ class RowRule(JudgedByRows):
         self.assertEqual(split(""), [])
         self.assertEqual(split("x"), ["x"], "a last row without LF")
         self.assertEqual(split("a\r\nb\r\n"), ["a", "b"])
+        self.assertEqual(split("a\r\nb\r"), ["a", "b\r"],
+                         "a CR without an LF after it is a character")
 
     def test_a_field_without_a_visible_character_is_empty(self):
         """r45 (3): one rule -- Unicode Z*/C* and the default-ignorable set."""
