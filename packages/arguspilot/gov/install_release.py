@@ -1026,6 +1026,13 @@ def compare_manifest(manifest, folder):
                                      tuple(failed), counts, int(elapsed),
                                      release_module.utc_now(), tuple(extra),
                                      tuple(seen), True)
+def _tries(entries):
+    """How many tries the untried paths of a probe record took (its own words)."""
+    seen = [one.get("tries") for one in (entries.get("untried") or ())
+            if isinstance(one, dict) and one.get("tries")]
+    return max(seen) if seen else 1
+
+
 def readiness(root, revision):
     """A release that may be authorized: complete, matching its manifest, locked."""
     root = gov_root(root)
@@ -1064,6 +1071,41 @@ def readiness(root, revision):
         proven, lock_why = lock_proof(state)
         if not proven:
             why.append(lock_why)
+    # jc-7 (1): the record is history. The manifest hashes contents, so an ACL
+    # grant on one file leaves every hash matching; only a fresh probe of the
+    # release sees the right that came back. Every start, every file and folder.
+    if folder.is_dir():
+        try:
+            module = _lock_module()
+            probed = module.probe_lock(str(folder))
+            decision = module.decide_lock(dict(probed))
+        except (InstallRefused, release_module.ReleaseRefused) as exc:
+            why.append("lock: the release cannot be probed (%s)"
+                       % (getattr(exc, "detail", None) or exc,))
+        except Exception as exc:                       # noqa: BLE001 - named
+            why.append("lock: the release cannot be probed (%s: %s)"
+                       % (type(exc).__name__, exc))
+        else:
+            entries = decision["entries"]
+            if not decision["set"]:
+                if entries.get("allowed_count"):
+                    why.append("lock: the write right came back after the lock: %s"
+                               % (decision.get("reason") or "not proven"))
+                elif entries.get("untried_count"):
+                    # a file held for a moment is not the owner's word given
+                    # back, and the two need different words (jc-7 r24)
+                    why.append("lock: not proven (%s; tried %d time(s))"
+                               % (decision.get("reason") or "not proven",
+                                  _tries(entries)))
+                else:
+                    why.append("lock: not proven (%s)"
+                               % (decision.get("reason") or "not proven"))
+            state = dict(state or {}, **{"reproved": {
+                "set": decision["set"], "reason": decision.get("reason") or "",
+                "entries": {key: decision["entries"].get(key)
+                            for key in ("probed", "folders", "files", "refused",
+                                        "allowed", "allowed_count", "untried",
+                                        "untried_count")}}})
     if body is not None:
         comparison = compare_manifest(body, folder)
         if not comparison.ok and comparison.extra:

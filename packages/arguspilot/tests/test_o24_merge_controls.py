@@ -254,6 +254,21 @@ class SmartKey(Base):
                 self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
                 self.assertIn("smart_commit", document(done)["codes"])
 
+    def test_every_word_the_expressions_name_refuses(self):
+        """r42 (2): one text per word the two markers name, through the check."""
+        cases = (("smart_commit", "PROJ_A-1 #comment fixed"),
+                 ("smart_commit", "PROJ_A-1 #time 1h"),
+                 ("smart_commit", "PROJ_A-1 #resolve"),
+                 ("smart_commit", "PROJ-1 #blocked"),
+                 ("done_marker", "closing this #done now"),
+                 ("done_marker", "closing this #close now"),
+                 ("done_marker", "closing this #wontfix now"))
+        for code, text in cases:
+            with self.subTest(code=code, text=text):
+                done = self.cli(self.green(commit_message=text))
+                self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+                self.assertIn(code, document(done)["codes"])
+
     def test_the_marker_reads_the_one_key_pattern(self):
         import project_config
         patterns = [one.pattern for name, one, _o in evaluator.MARKERS

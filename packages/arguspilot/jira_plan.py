@@ -1516,9 +1516,9 @@ def selftest():
             "CREDENTIAL_TOKEN_KEY"
         assert plan_shape_hit("refreshToken = aaaaaaaaaaaaaaaaaaaaaa") == \
             "CREDENTIAL_TOKEN_KEY"
-        assert plan_shape_hit("oauth_token = aaaaaaaaaaaaaaaaaaaaaa") == \
+        assert plan_shape_hit("oauth_token = " + fill) == \
             "CREDENTIAL_TOKEN_KEY"
-        assert plan_shape_hit('{"oauth_token": "aaaaaaaaaaaaaaaaaaaaaa"}') == \
+        assert plan_shape_hit('{"oauth_token": "' + fill + '"}') == \
             "CREDENTIAL_TOKEN_KEY"
         assert plan_shape_hit('{"access_token": ' + _J + '"' + "a" * 22 + '"}') == \
             "CREDENTIAL_SHAPED_LITERAL"
@@ -1653,9 +1653,9 @@ def selftest():
             ("plan_shape_blocked: CREDENTIAL_TOKEN_KEY",
              plan + '\n{"refresh_token": "aaaaaaaaaaaaaaaaaaaaaa"}\n'),
             ("plan_shape_blocked: CREDENTIAL_TOKEN_KEY",
-             plan + "\noauth_token = aaaaaaaaaaaaaaaaaaaaaa\n"),
+             plan + "\noauth_token = " + "a" * 22 + "\n"),
             ("plan_shape_blocked: CREDENTIAL_TOKEN_KEY",
-             plan + '\n{"oauth_token": "aaaaaaaaaaaaaaaaaaaaaa"}\n'),
+             plan + '\n{"oauth_token": "' + "a" * 22 + '"}\n'),
         ]
         for why, dirty in dirty_plans:
             df = tmp / "dirty_plan.md"

@@ -589,7 +589,7 @@ class NoScan(Generated):
 
 class Refused(Generated):
     def test_a_draft_with_a_secret_in_it_is_refused(self):
-        planner = self.scripts(draft=DRAFT + "\napi_key = aaaaaaaaaaaaaaaaaaaaaa\n")
+        planner = self.scripts(draft=DRAFT + "\napi_key = " + "a" * 22 + "\n")
         governor = self.governor(planner=planner)
         report = self.run_until(governor, "refused")
         self.assertEqual(self.facts()[-1]["code"], "planner_draft_refused")
