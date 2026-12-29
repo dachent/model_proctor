@@ -364,6 +364,10 @@
     "kind": "changed"
   },
   {
+    "test": "packages/arguspilot/tests/test_gov_plan_pause.py",
+    "kind": "changed"
+  },
+  {
     "test": "packages/arguspilot/tests/test_gov_planner.py",
     "kind": "changed"
   },
@@ -2981,6 +2985,10 @@
   },
   {
     "test": "packages/arguspilot/tests/test_gov_install.py::Reprobe.test_an_untried_entry_is_not_called_a_returned_right",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_gov_plan_pause.py::Resume.test_a_login_shared_from_the_start_opens_no_run",
     "kind": "added"
   },
   {
