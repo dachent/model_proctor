@@ -50,6 +50,7 @@ for _path in (_CORE, _HERE):
         sys.path.insert(0, str(_path))
 
 import clock  # noqa: E402
+import gate_base  # noqa: E402
 import half_line  # noqa: E402
 import interfaces as ifc  # noqa: E402
 
@@ -165,7 +166,7 @@ def read_heartbeat(path):
         return None, "empty"
     body, _dropped = half_line.split(raw, True)
     bad = 0
-    for line in reversed(body.decode("utf-8", "replace").splitlines()):
+    for line in reversed(gate_base.lines_of(body.decode("utf-8", "replace"))):
         line = line.strip()
         if not line:
             continue

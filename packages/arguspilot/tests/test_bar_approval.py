@@ -565,5 +565,12 @@ class Unreadable(unittest.TestCase):
                          "a withdrawal was sent on a guess")
 
 
+class FindingsText(unittest.TestCase):
+    def test_a_finding_carrying_a_separator_is_one_item(self):
+        """r45 (1): a posted list is read at LF only, so one finding stays one."""
+        text = approval.findings_text(["a\u2028b", "c"])
+        self.assertEqual(approval.findings_lines(text), ["a\u2028b", "c"])
+
+
 if __name__ == "__main__":
     unittest.main()

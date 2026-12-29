@@ -47,6 +47,7 @@ REPO_ROOT = _HERE.parents[2]
 if str(REPO_ROOT / "core") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "core"))
 
+import gate_base  # noqa: E402
 import replay_suite  # noqa: E402
 
 # The controls this module ships; core/control_registry.py scans it.
@@ -167,8 +168,8 @@ def _document(family: str, digest: str, detail: dict) -> dict:
 def _rows_of(path: Path) -> int:
     """How many rows a fixture holds, its `_meta` line not counted."""
     try:
-        lines = [line for line in path.read_text(encoding="utf-8-sig").splitlines()
-                 if line.strip()]
+        lines = [line for line in gate_base.lines_of(
+            path.read_text(encoding="utf-8-sig")) if line.strip()]
     except (OSError, UnicodeError):
         return 0
     return max(len(lines) - 1, 0)

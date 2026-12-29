@@ -81,6 +81,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import unicodedata
 from pathlib import Path
 
 from publish_gate import git_env
@@ -155,11 +156,13 @@ GENERATED_ID_PAIRS = (("gx1", "GX1"), (" gx2 ", "gx2"),
 #: The class names a folding script would merge the same way (r42): case and
 #: Unicode form, each pair declared as two names in the extra file's own list.
 GENERATED_CLASS_PAIRS = (("Alpha", "alpha"), ("caf\u00e9", "cafe\u0301"))
-#: The rows the three judges must read the same way (r43): a field that is empty
-#: after `strip()`, an object that states one key twice, and one id whose two
+#: The rows the three judges must read the same way (r43, r45): a field with no
+#: visible character, an object that states one key twice, one id whose two
 #: results differ only in case -- the contract names two different results as a
-#: contrary, and no result vocabulary is documented.
-GENERATED_ROW_RULE = ("blank", "duplicate-key", "result-case")
+#: contrary, and no result vocabulary is documented -- a valid row carrying
+#: U+2028 inside a string (a line, not two), and a row stating `NaN` (no JSON).
+GENERATED_ROW_RULE = ("blank", "invisible", "duplicate-key", "result-case",
+                      "line-separator", "no-constant")
 
 
 class Refused(RuntimeError):
@@ -173,6 +176,52 @@ class Refused(RuntimeError):
 
 def _absolute(path):
     return Path(os.path.abspath(str(path)))
+
+
+#: The default-ignorable code points of Unicode (the
+#: `Default_Ignorable_Code_Point` property): a text made of only these is
+#: visually empty, and most of them are not in a C* category (U+115F and U+1160
+#: are Hangul fillers, U+3164 a filler, U+FFA0 a halfwidth filler, the variation
+#: selectors are marks).
+DEFAULT_IGNORABLE = (
+    (0x00AD, 0x00AD), (0x034F, 0x034F), (0x061C, 0x061C), (0x115F, 0x1160),
+    (0x17B4, 0x17B5), (0x180B, 0x180F), (0x200B, 0x200F), (0x202A, 0x202E),
+    (0x2060, 0x206F), (0x3164, 0x3164), (0xFE00, 0xFE0F), (0xFEFF, 0xFEFF),
+    (0xFFA0, 0xFFA0), (0xFFF0, 0xFFF8), (0x1BCA0, 0x1BCA3),
+    (0x1D173, 0x1D17A), (0xE0000, 0xE0FFF),
+)
+
+
+def visible(text):
+    """Does the text hold one character a reader can see? (r45)
+
+    A field with no visible character is empty: only spaces and separators
+    (Unicode category Z*), only control, format, surrogate, private or unassigned
+    code points (C*), or only default-ignorable ones (U+200B, U+FEFF, the Hangul
+    fillers). `str.strip()` sees none of the latter, so a zero-width space is not
+    empty to it and is empty here. One function, the same rule in the two count
+    scripts.
+    """
+    for char in str(text or ""):
+        point = ord(char)
+        if any(low <= point <= high for low, high in DEFAULT_IGNORABLE):
+            continue
+        if unicodedata.category(char)[0] in ("Z", "C"):
+            continue
+        return True
+    return False
+
+
+#: The one row splitter: `core/gate_base.py`'s `lines_of`, named here because
+#: this module's readers and its tests call it by this name (LF only; U+2028 and
+#: U+0085 are characters inside a row, never row ends).
+lines_of = gate_base.lines_of
+
+
+def _reject_constant(name):
+    """NaN, Infinity and -Infinity are no JSON (RFC 8259), r45: a line carrying
+    one is unclassifiable, never parsed as a number."""
+    raise ValueError("%s is not a JSON value" % (name,))
 
 
 def _counts(value, what):
@@ -285,8 +334,10 @@ def generated_files():
                                     sort_keys=True))
     if extra:
         listed.append((extra, extra_classes))
-    # one file for the row rule (r43): a field empty after strip(), an object
-    # with a duplicate key, and one id whose results differ only in case
+    # one file for the row rule (r43, r45): a field with no visible character
+    # (spaces, a no-break space, a zero-width space, a Hangul filler), an object
+    # with a duplicate key, one id whose results differ only in case, a valid row
+    # carrying U+2028 inside a string, and a row stating `NaN`
     rule_classes = list(GENERATED_CLASSES[0])
     rule = [json.dumps({"id": "blank1", "class": rule_classes[0],
                         "result": "  "}, sort_keys=True),
@@ -295,7 +346,19 @@ def generated_files():
             json.dumps({"id": "case1", "class": rule_classes[0],
                         "result": "pass"}, sort_keys=True),
             json.dumps({"id": "case1", "class": rule_classes[0],
-                        "result": "PASS"}, sort_keys=True)]
+                        "result": "PASS"}, sort_keys=True),
+            json.dumps({"id": "nbsp1", "class": "\u00a0",
+                        "result": "pass"}, sort_keys=True, ensure_ascii=False),
+            json.dumps({"id": "\u200b", "class": rule_classes[0],
+                        "result": "pass"}, sort_keys=True, ensure_ascii=False),
+            json.dumps({"id": "filler1", "class": rule_classes[0],
+                        "result": "\u115f"}, sort_keys=True,
+                       ensure_ascii=False),
+            json.dumps({"id": "sep1", "class": rule_classes[0],
+                        "result": "pass", "note": "a\u2028b"},
+                       sort_keys=True, ensure_ascii=False),
+            '{"id": "nan1", "class": "%s", "result": "pass", "score": NaN}'
+            % rule_classes[0]]
     listed.append((rule, rule_classes))
     return listed
 
@@ -326,12 +389,12 @@ def read_corpus(corpus):
                       "%s cannot be read as UTF-8: %s"
                       % (CLASSES_NAME, type(exc).__name__)) from None
     try:
-        lines = (folder / ROWS_NAME).read_text(encoding="utf-8").splitlines()
+        lines = lines_of((folder / ROWS_NAME).read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError) as exc:
         raise Refused("count_corpus_unfit",
                       "%s cannot be read as UTF-8: %s"
                       % (ROWS_NAME, type(exc).__name__)) from None
-    classes = [line.strip() for line in classes_text.splitlines() if line.strip()]
+    classes = [line.strip() for line in lines_of(classes_text) if line.strip()]
     if not isinstance(expected, dict) or expected.get("schema") != EXPECTED_SCHEMA:
         raise Refused("count_corpus_unfit",
                       "the corpus is not a %s document" % EXPECTED_SCHEMA)
@@ -421,8 +484,8 @@ def strip_marks(lines):
             out.append(line)
             continue
         try:
-            row = json.loads(line,
-                            object_pairs_hook=_no_duplicate_keys)
+            row = json.loads(line, object_pairs_hook=_no_duplicate_keys,
+                             parse_constant=_reject_constant)
         except (ValueError, RecursionError):
             out.append(line)
             continue
@@ -461,13 +524,13 @@ def _unclassifiable_kinds(lines, classes):
         if not line.strip():
             continue
         try:
-            row = json.loads(line,
-                            object_pairs_hook=_no_duplicate_keys)
+            row = json.loads(line, object_pairs_hook=_no_duplicate_keys,
+                             parse_constant=_reject_constant)
         except (ValueError, RecursionError):
             malformed += 1
             continue
         if not isinstance(row, dict) or not all(
-                isinstance(row.get(key), str) and row.get(key)
+                isinstance(row.get(key), str) and visible(row.get(key))
                 for key in ("id", "class", "result")):
             continue                     # a row that is no row: neither kind
         if row["id"] in ids:
@@ -486,14 +549,19 @@ def count_rows(lines, classes):
     the judge's own answer for a derived corpus; a script is never its own
     expectation.
 
-    The row rule, one (r43), and the same in `scripts/count_rows.py` and the
-    corpus's own `count_rows.py`: a `id`, `class` or `result` that is **empty
-    after `strip()`** is unclassifiable (a whitespace-only field names nothing),
-    and a JSON object that states a **duplicate key** is unclassifiable
+    The row rule, one (r43, r45), and the same in `scripts/count_rows.py` and
+    the corpus's own `count_rows.py`: a `id`, `class` or `result` that is **empty
+    to the eye** -- no character outside Unicode's separator and "other"
+    categories and no default-ignorable one, so a space, a no-break space, a
+    zero-width space or a Hangul filler names nothing -- is unclassifiable, and
+    a JSON object that states a **duplicate key** is unclassifiable
     (`gate_base`'s `object_pairs_hook`, so the second value cannot silently
-    replace the first). A `result` word is compared exactly -- the contract names
-    two different values as a contrary, and no list of words is documented (the
-    plan's PUB-1a names none), so `"pass"` and `"PASS"` are two results.
+    replace the first). `NaN`, `Infinity` and `-Infinity` are no JSON, and a row
+    carrying one is unclassifiable. A `result` word is compared exactly -- the
+    contract names two different values as a contrary, and no list of words is
+    documented (the plan's PUB-1a names none), so `"pass"` and `"PASS"` are two
+    results. The lines come from `lines_of`, so U+2028 inside a string is a
+    character, not a line end.
     """
     ids, unclassifiable, duplicates, rows = {}, 0, 0, 0
     for line in lines:
@@ -501,12 +569,13 @@ def count_rows(lines, classes):
             continue
         rows += 1
         try:
-            row = json.loads(line, object_pairs_hook=_no_duplicate_keys)
+            row = json.loads(line, object_pairs_hook=_no_duplicate_keys,
+                             parse_constant=_reject_constant)
         except (ValueError, RecursionError):
             unclassifiable += 1
             continue
         if not isinstance(row, dict) or not all(
-                isinstance(row.get(key), str) and row.get(key).strip()
+                isinstance(row.get(key), str) and visible(row.get(key))
                 for key in ("id", "class", "result")):
             unclassifiable += 1
             continue
@@ -560,7 +629,7 @@ def run_script(script, rows, classes, lines=None):
         raise Refused("count_script_missing", "no count script at %s" % script)
     if lines is None:
         try:
-            lines = Path(rows).read_text(encoding="utf-8").splitlines()
+            lines = lines_of(Path(rows).read_text(encoding="utf-8"))
         except (OSError, UnicodeDecodeError) as exc:
             raise Refused("count_script_failed",
                           "the rows at %s cannot be read: %s"
@@ -652,7 +721,7 @@ def derived_differences(script, rows, classes):
     project's own rows are counted by their own total (below).
     """
     try:
-        lines = Path(rows).read_text(encoding="utf-8").splitlines()
+        lines = lines_of(Path(rows).read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError) as exc:
         raise Refused("count_script_failed",
                       "the rows at %s cannot be read: %s"
@@ -742,8 +811,8 @@ def _row_contents(lines):
         if not line.strip():
             continue
         try:
-            row = json.loads(line,
-                            object_pairs_hook=_no_duplicate_keys)
+            row = json.loads(line, object_pairs_hook=_no_duplicate_keys,
+                             parse_constant=_reject_constant)
         except (ValueError, RecursionError):
             out.append("raw:" + line.strip())
             continue
@@ -791,7 +860,7 @@ def check_record(record, corpus, expected):
     try:
         # r39 (3): the BOM is not text -- decoded away, so a file that is only a
         # BOM and blanks is CTL-2's empty input, not one unclassifiable row
-        lines = raw.decode("utf-8-sig").splitlines()
+        lines = lines_of(raw)
     except UnicodeDecodeError as exc:
         raise Refused("count_record_invalid",
                       "the record's rows are not UTF-8: %s" % exc) from None
@@ -806,8 +875,8 @@ def check_record(record, corpus, expected):
     # **content**: the same rows with the labels gone, another line ending, a
     # blank line or another order are the corpus's rows, whatever their path
     try:
-        corpus_lines = Path(corpus_rows).read_text(
-            encoding="utf-8").splitlines()
+        corpus_lines = lines_of(Path(corpus_rows).read_text(
+            encoding="utf-8"))
     except (OSError, UnicodeDecodeError) as exc:
         raise Refused("count_record_invalid",
                       "the corpus's own rows cannot be read: %s"

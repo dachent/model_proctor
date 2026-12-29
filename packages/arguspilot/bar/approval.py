@@ -699,8 +699,9 @@ def findings_text(lines):
 
 def findings_lines(text):
     """The findings a posted list states, in the order it states them."""
-    rows = str(text or "").splitlines()[1:]
-    return [one[2:] if one.startswith("- ") else one for one in rows]
+    rows = str(text or "").split(chr(10))[1:]
+    return [one[2:] if one.startswith("- ") else one for one in rows
+            if one]
 
 
 def findings_digest(text):

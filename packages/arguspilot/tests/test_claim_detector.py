@@ -146,6 +146,16 @@ class Wire(unittest.TestCase):
             "The suite passes [read:r1=pass].", reads)
         self.assertEqual(answer["statements"][0]["answer"], "backed")
 
+    def test_a_wire_row_carrying_a_separator_is_one_row(self):
+        """r45 (1): U+2028 inside a row is no row end -- no false refusal."""
+        path = Path(tempfile.mkdtemp(prefix="claim-wire-")) / "wire.jsonl"
+        path.write_text(json.dumps({"id": "r1", "tool": "read",
+                                    "result": "pass", "note": "a\u2028b"},
+                                   ensure_ascii=False) + "\n",
+                        encoding="utf-8", newline="\n")
+        self.assertEqual(claim_detector.reads_from_wire(path),
+                         {"r1": {"state": "pass"}})
+
 
 class SecretShape(unittest.TestCase):
     def test_a_ticket_key_is_not_a_secret_and_a_seeded_key_is_one(self):

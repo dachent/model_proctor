@@ -697,14 +697,17 @@ class OneCorpus(Base):
 
 
 class RowRule(JudgedByRows):
-    """r43 (2): the three judges read a row by one rule.
+    """r43 (2), r45: the three judges read a row by one rule.
 
     `counts.count_rows`, the shipped `scripts/count_rows.py` and the corpus's own
     `count_rows.py` must agree on every row of the table below and on the whole
-    control corpus: a `id`/`class`/`result` empty after `strip()` is
-    unclassifiable, a JSON object with a duplicate key is unclassifiable, and a
-    result word is compared exactly (no list is documented; the plan's PUB-1a
-    names none), so `"pass"` and `"PASS"` are two results -- a contrary.
+    control corpus: a `id`/`class`/`result` with no **visible** character (a
+    space, a no-break space, a zero-width space, a Hangul filler) is
+    unclassifiable, a JSON object with a duplicate key is unclassifiable, `NaN`
+    is no JSON and its row is unclassifiable, and a result word is compared
+    exactly (no list is documented; the plan's PUB-1a names none), so `"pass"`
+    and `"PASS"` are two results -- a contrary. A row is split at LF only, so
+    U+2028 inside a string leaves it one row.
     """
 
     ROWS = (
@@ -717,6 +720,11 @@ class RowRule(JudgedByRows):
         '{"id": "r6", "class": "unit", "result": "pass"}',
         '{"id": "r6", "class": "unit", "result": "PASS"}',
         '{"id": "r7", "class": "unit", "result": "pass"}',
+        '{"id": "sep1", "class": "unit", "result": "pass", "note": "a\u2028b"}',
+        '{"id": "nan1", "class": "unit", "result": "pass", "score": NaN}',
+        '{"id": "\u200b", "class": "unit", "result": "pass"}',
+        '{"id": "nbsp1", "class": "\u00a0", "result": "pass"}',
+        '{"id": "filler1", "class": "unit", "result": "\u115f"}',
     )
 
     def load(self, name, path):
@@ -731,11 +739,13 @@ class RowRule(JudgedByRows):
         lines = list(self.ROWS)
         classes = ["unit"]
         want = counts_module.count_rows(lines, classes)
-        self.assertEqual(want, {"rows": 9, "per_class": {"unit": 3},
+        self.assertEqual(want, {"rows": 14, "per_class": {"unit": 4},
                                 "duplicate": 1, "contrary": 1,
-                                "unclassifiable": 4, "total": 3},
-                         "r1, r2 (`PASS` is a word, not a non-word) and r7 count; "
-                         "r3, the blank id, r4 and the duplicate-key row are "
+                                "unclassifiable": 8, "total": 4},
+                         "r1, r2 (`PASS` is a word, not a non-word), r7 and the "
+                         "U+2028 row count; r3, the blank id, r4, the "
+                         "duplicate-key row, NaN, the zero-width id, the "
+                         "no-break space class and the filler result are "
                          "unclassifiable; r6's pass/PASS pair is a contrary")
         shipped = self.load("shipped_count_rows",
                             HERE.parents[2] / "scripts" / "count_rows.py")
@@ -745,10 +755,37 @@ class RowRule(JudgedByRows):
         self.assertEqual(fixture.tally(str(rows), classes), want,
                          "the corpus's own script")
 
+    def test_the_line_splitter_is_lf_only(self):
+        """r45 (1): one row ends at LF; a separator inside it is a character."""
+        import counts as counts_module
+        split = counts_module.lines_of
+        self.assertEqual(split("a\u2028b\r\nc\r\n"), ["a\u2028b", "c"],
+                         "U+2028 is no row end and the CR before the LF belongs "
+                         "to the end")
+        self.assertEqual(split("a\u2029b\u0085c\x0bd\x0ce"),
+                         ["a\u2029b\u0085c\x0bd\x0ce"],
+                         "U+2029, U+0085, VT and FF are characters inside a row")
+        self.assertEqual(split(b"\xef\xbb\xbf{\"id\": 1}\n"), ['{"id": 1}'],
+                         "a BOM is not text")
+        self.assertEqual(split(""), [])
+        self.assertEqual(split("x"), ["x"], "a last row without LF")
+        self.assertEqual(split("a\r\nb\r\n"), ["a", "b"])
+
+    def test_a_field_without_a_visible_character_is_empty(self):
+        """r45 (3): one rule -- Unicode Z*/C* and the default-ignorable set."""
+        import counts as counts_module
+        for text, want in (("", False), (" ", False), ("\u00a0", False),
+                           ("\u2028", False), ("\u200b", False),
+                           ("\ufeff", False), ("\u115f", False),
+                           ("\u3164", False), ("a", True),
+                           ("\u200ba", True), (" a ", True)):
+            with self.subTest(text=text):
+                self.assertIs(counts_module.visible(text), want)
+
     def test_the_three_judges_agree_on_the_corpus(self):
         import counts as counts_module
         _folder, classes, rows, _expected = counts_module.read_corpus(CORPUS)
-        lines = open(str(rows), encoding="utf-8").read().splitlines()
+        lines = counts_module.lines_of(Path(rows).read_text(encoding="utf-8"))
         shipped = self.load("shipped_count_rows2",
                             HERE.parents[2] / "scripts" / "count_rows.py")
         fixture = self.load("fixture_count_rows2", CORPUS / "count_rows.py")
@@ -757,6 +794,7 @@ class RowRule(JudgedByRows):
         self.assertEqual(fixture.tally(str(rows), classes), want)
 
     def test_the_generated_files_carry_the_row_rule(self):
+        """r45 (3): every shape of the rule stands in the generated files too."""
         import counts as counts_module
         listed = counts_module.generated_files()
         all_lines = [one for lines, _classes in listed for one in lines]
@@ -767,7 +805,64 @@ class RowRule(JudgedByRows):
                         "no generated row with a duplicate key")
         self.assertTrue([one for one in all_lines if '"result": "PASS"' in one],
                         "no generated row with a differently cased result")
+        parsed = []
+        for one in all_lines:
+            try:
+                parsed.append(json.loads(one, parse_constant=lambda name: None))
+            except ValueError:
+                continue
+        self.assertTrue([one for one in parsed if isinstance(one, dict)
+                         and "\u2028" in str(one.get("note") or "")],
+                        "no generated row with U+2028 inside a string")
+        self.assertTrue([one for one in all_lines if "NaN" in one],
+                        "no generated row with a non-JSON constant")
+        for key, value in (("id", "\u200b"), ("class", "\u00a0"),
+                           ("result", "\u115f")):
+            with self.subTest(field=key):
+                self.assertTrue(
+                    [one for one in parsed if isinstance(one, dict)
+                     and one.get(key) == value],
+                    "no generated row whose %s has no visible character" % key)
         self.assertTrue(counts_module.GENERATED_ROW_RULE)
+
+    def test_every_good_embedded_script_is_the_shipped_one(self):
+        """r45 (4): each seed/twin holding the good script holds the shipped one.
+
+        The registry copies the script the control's clean side runs; it must be
+        `scripts/count_rows.py` itself, so the row rule cannot be right in the
+        module and stale in a seed. The two deliberately broken seeds are named,
+        and any copy that is neither in that set nor equal to the shipped script
+        fails.
+        """
+        root = HERE.parents[2]
+        registry = json.loads(
+            (root / "docs" / "controls" / "registry" /
+             "packages__arguspilot__counts.json").read_text(encoding="utf-8"))
+        shipped = (root / "scripts" / "count_rows.py").read_text(
+            encoding="utf-8").replace("\r\n", "\n")
+        broken = {("s10-count-mis-total", "seed"),
+                  ("s10-count-script-failed", "seed")}
+        good = {("s10-count-no-script", "twin"),
+                ("s10-count-mis-total", "twin"),
+                ("s10-count-script-failed", "twin"),
+                ("s10-count-corpus-unfit", "seed"),
+                ("s10-count-corpus-unfit", "twin")}
+        equal = set()
+        for control in registry["controls"]:
+            for part in ("seed", "twin"):
+                files = (control.get(part) or {}).get("files") or {}
+                if "count.py" not in files:
+                    continue
+                where = (control["id"], part)
+                if where in broken:
+                    continue
+                self.assertEqual(files["count.py"].replace("\r\n", "\n"), shipped,
+                                 "%s/%s carries its own script"
+                                 % (control["id"], part))
+                equal.add(where)
+        self.assertEqual(equal, good,
+                         "the set of good embedded copies changed: one copy is "
+                         "neither named broken nor equal to the shipped script")
 
 
 class GeneratedSet(JudgedByRows):
@@ -1003,6 +1098,36 @@ class GeneratedSet(JudgedByRows):
         got = run_counts("--corpus", str(CORPUS), "--record", str(record))
         self.assertEqual(got.returncode, 1, got.stdout + got.stderr)
         self.assertEqual(report(got)["code"], "inputs_incomplete")
+
+    def test_the_record_door_reads_a_separator_row_as_one_row(self):
+        """r45 (1): U+2028 inside a string is no row end -- one row, counted."""
+        rows = self.rows_file("sep.jsonl",
+                              '{"id": "s1", "class": "unit", "result": "pass", '
+                              '"note": "a\u2028b"}\n')
+        record = self.record(GOOD, rows, ["unit"])
+        got = run_counts("--corpus", str(CORPUS), "--record", str(record))
+        self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
+        self.assertTrue(report(got)["ok"])
+
+    def test_the_record_door_refuses_a_nan_row(self):
+        """r45 (2): NaN is no JSON -- the row is unclassifiable, not counted."""
+        rows = self.rows_file(
+            "nan.jsonl", '{"id": "n1", "class": "unit", "result": "pass", '
+                         '"score": NaN}\n')
+        record = self.record(GOOD, rows, ["unit"])
+        got = run_counts("--corpus", str(CORPUS), "--record", str(record))
+        self.assertEqual(got.returncode, 1, got.stdout + got.stderr)
+        self.assertEqual(report(got)["code"], "count_mis_total")
+
+    def test_the_record_door_refuses_an_invisible_id(self):
+        """r45 (3): an id of one zero-width space names nothing."""
+        rows = self.rows_file(
+            "invisible.jsonl",
+            '{"id": "\u200b", "class": "unit", "result": "pass"}\n')
+        record = self.record(GOOD, rows, ["unit"])
+        got = run_counts("--corpus", str(CORPUS), "--record", str(record))
+        self.assertEqual(got.returncode, 1, got.stdout + got.stderr)
+        self.assertEqual(report(got)["code"], "count_mis_total")
 
 
 if __name__ == "__main__":
