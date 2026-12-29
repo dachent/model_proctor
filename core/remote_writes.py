@@ -314,6 +314,11 @@ def _comments(value):
     return value
 
 
+def _own_note(intent):
+    """The text the writer posts for an intent whose object was found without it."""
+    return "the %s for %s" % (str(intent.kind).replace("_", " "), intent.key)
+
+
 def body_with_key(body, key, placement="comment:last-line"):
     body = body or ""
     if placement == "commit:trailer":
@@ -332,6 +337,53 @@ def _answer_of(answered):
     if not isinstance(text, str):
         return None
     return text.strip() or None
+
+
+#: The kinds whose object is a comment on a ticket: their intent's `target` is
+#: that ticket's key (r25 1). `ticket_key` is the *subject* the record names and
+#: may be another ticket (a page about PROJ-7 is written on the page ticket), so
+#: it is never the ticket to read the object from. The code-host kinds and
+#: `custody_export` keep the frozen `lookup_by_key`: their target is a number, a
+#: branch or a store, not a ticket.
+TICKET_TARGET_KINDS = ("comment", "plan_publish", "field_write", "status_write",
+                       "page", "prompt", "anchor_post")
+
+
+def _word(adapter, state):
+    """The platform's word for a harness state, through the adapter's own map.
+
+    r25 (2): `read_ticket` answers the platform's word ("Done"); a comparison
+    with a harness state ("DONE") asks the adapter's one translator, which the
+    gate forwards. An adapter without it (a scene, a double) answers the state as
+    it came.
+    """
+    reader = getattr(adapter, "platform_word", None)
+    if callable(reader):
+        try:
+            return str(reader(state))
+        except Exception:                  # noqa: BLE001 - the word as it came
+            return str(state)
+    return str(state)
+
+
+def _lookup(adapter, intent, key=None):
+    """The key's object: the ticket it was **written on** first, the search after.
+
+    r25 (1): the ticket is the intent's `target` -- the object's own ticket -- and
+    only for a kind whose object is a comment on a ticket (`TICKET_TARGET_KINDS`)
+    and whose object stands on the tracker (`adapter_of`). `ticket_key` is the
+    subject and may be another ticket or none; asking it answered "missing" for a
+    page written on the page ticket, and the page was written again. An adapter
+    without `lookup_on`, or any other kind, keeps the frozen `lookup_by_key`.
+    """
+    wanted = key or getattr(intent, "key", None)
+    reader = getattr(adapter, "lookup_on", None)
+    ticket = str(getattr(intent, "target", "") or "").strip()
+    if (ticket and callable(reader)
+            and getattr(intent, "kind", None) in TICKET_TARGET_KINDS
+            and adapter_of(intent) == "tracker"):
+        return reader(ticket, wanted)
+    return adapter.lookup_by_key(wanted)
 
 
 def _answer_required(adapter, intent):
@@ -723,16 +775,23 @@ class RemoteWriter:
                         f"the key {key} carries another write (kind "
                         f"{held.kind!r}, target {held.target!r}); nothing is "
                         f"sent")
+                if held.state == "CONFIRMED":
+                    # r29: a settled intent answers from its row whatever the
+                    # ticket reads now; the version check is for an OPEN one
+                    return held, "confirmed", result
                 if (expected_version is not None
-                        and held.expected_version != stand_version):
+                        and held.expected_version != stand_version
+                        and stand_version != _word(adapter,
+                                                   held.intended_value or "")):
+                    # r29: a state that is neither the one it stood on nor the
+                    # one it meant is a re-base -- somebody else moved the
+                    # ticket, and the act is not sent into their column
                     raise RemoteWriteRefused(
                         "begin", ifc.DUPLICATE_EVENT,
                         f"the key {key} stands on version "
                         f"{held.expected_version!r}, and this call hands in "
                         f"{stand_version!r}: a write is not re-based by "
                         f"reading again, and nothing is sent")
-                if held.state == "CONFIRMED":
-                    return held, "confirmed", result
                 if held.state == "INTENDED" and result is None:
                     if self._listing(adapter, held, poll=True):
                         # the key is on the ticket and the row was never claimed:
@@ -986,6 +1045,11 @@ class RemoteWriter:
         listing = self._listing(adapter, intent,
                                 poll=(state is not None
                                       or intent.kind in ("field_write",)))
+        if listing is not None:
+            # r28: the writer's own note for this write is not the object; a
+            # settle that posted it and died before its row does not read it
+            listing = [row for row in listing
+                       if _own_note(intent) not in (getattr(row, "body", "") or "")]
         if uses_listing and listing is None:
             return Reading("doubt", None, False, "the listing failed")
         if listing is not None and len(listing) > 1:
@@ -995,31 +1059,117 @@ class RemoteWriter:
                            f"then reconcile")
         reads = self._ticket_state(adapter, intent) if state is not None else None
         try:
-            found = adapter.lookup_by_key(intent.key)
+            found = _lookup(adapter, intent)
+            if getattr(found, "body_hash", None) == body_hash(
+                    body_with_key(_own_note(intent), intent.key)):
+                # r28: the writer's own note for this write is not the object it
+                # is looking for -- a settle that posted it and died before its
+                # row does not read it as the write
+                raise ifc.InterfaceRefused(INTERFACE, "lookup_by_key",
+                                           ifc.KEY_LOOKUP_MISSING, intent.key)
         except ifc.InterfaceRefused as exc:
             if exc.code == ifc.KEY_LOOKUP_MISSING:
                 if listing:
                     return Reading("doubt", None, False,
                                    "the listing shows it, the lookup does not "
                                    "yet")
-                if state is not None and reads == state:
+                if state is not None and reads == _word(adapter, state):
+                    mover = getattr(adapter, "moved_by_us", None)
+                    if not callable(mover):
+                        return Reading("doubt", None, False,
+                                       f"the ticket already reads {state!r} and "
+                                       f"this adapter cannot say whose move it "
+                                       f"was: in doubt, nothing is sent")
+                    try:
+                        ours = bool(mover(intent.target, state,
+                                          intent.expected_version,
+                                          intent.created_at))
+                    except Exception:      # noqa: BLE001 - unreadable = doubt
+                        return Reading("doubt", None, False,
+                                       f"the ticket already reads {state!r} and "
+                                       f"its change history could not be read: "
+                                       f"in doubt, nothing is sent")
+                    if ours:
+                        # r27 (3): the ticket reads the state this write meant,
+                        # and the platform's own history shows THIS move: the
+                        # newest status change, by our account, from the state it
+                        # stood on to the one meant, not older than the attempt.
+                        return Reading("landed", None, False,
+                                       f"the ticket reads {state!r} and this "
+                                       f"harness moved it there: the write "
+                                       f"landed")
                     return Reading("doubt", None, False,
                                    f"the ticket already reads {state!r} while "
                                    f"neither the lookup nor the listing shows "
                                    f"the key yet: the write landed, and nothing "
                                    f"is sent again")
-                if state is not None and reads != intent.expected_version:
-                    # neither the state it stood on nor the one it meant: the
-                    # transition may have landed and been moved on, and a resend
-                    # would be a second one (review2 W4)
+                if state is not None and reads != _word(
+                        adapter, intent.expected_version):
+                    # neither the state it stood on nor the one it meant. r28:
+                    # the history decides -- OUR move to the state since the
+                    # attempt means it landed and a person moved the ticket on
+                    # (the note is owed, the move is not made again); no such
+                    # move means it never landed, and the window decides the
+                    # rest. An adapter that cannot answer keeps the old doubt.
+                    since = getattr(adapter, "moved_since", None)
+                    if callable(since):
+                        try:
+                            moved = bool(since(intent.target, state,
+                                               intent.expected_version,
+                                               intent.created_at))
+                        except Exception:      # noqa: BLE001 - unreadable = doubt
+                            return Reading(
+                                "doubt", None, False,
+                                f"the ticket reads {reads!r} and its change "
+                                f"history could not be read: in doubt, nothing "
+                                f"is sent")
+                        if moved:
+                            return Reading(
+                                "moved_on", None, False,
+                                f"the move to {state!r} landed and the ticket "
+                                f"reads {reads!r} since: moved on, nothing is "
+                                f"sent again")
+                        return Reading("absent", None, False,
+                                       f"not found, and the history shows no "
+                                       f"move of ours to {state!r} since the "
+                                       f"attempt (the ticket reads {reads!r})")
                     return Reading("doubt", None, False,
                                    f"the ticket reads {reads!r}, neither the "
                                    f"state before ({intent.expected_version!r}) "
                                    f"nor the intended one ({state!r}): in doubt, "
                                    f"never absent, nothing is sent again")
+                if state is not None:
+                    # r28: the ticket reads the state it stood on -- the move may
+                    # still have landed and a person moved it back, its note
+                    # never written. The history answers that (our move since the
+                    # attempt, not necessarily the newest change): landed and
+                    # moved on, nothing is sent again. Otherwise the window
+                    # holds: a request of ours under way may write a moment later.
+                    since = getattr(adapter, "moved_since", None)
+                    if callable(since):
+                        try:
+                            moved_on = bool(since(intent.target, state,
+                                                  intent.expected_version,
+                                                  intent.created_at))
+                        except Exception:      # noqa: BLE001 - unreadable = doubt
+                            return Reading(
+                                "doubt", None, False,
+                                f"the ticket reads {reads!r} and its change "
+                                f"history could not be read: in doubt, nothing "
+                                f"is sent")
+                        if moved_on:
+                            return Reading(
+                                "moved_on", None, False,
+                                f"the move to {state!r} landed and the ticket was "
+                                f"moved back to {reads!r} since: moved on, "
+                                f"nothing is sent again")
+                    return Reading("absent", None, False,
+                                   f"not found, and the ticket still reads "
+                                   f"{reads!r}, the state it stood on")
                 return Reading("absent", None, False, "not found")
             return Reading("doubt", None, False,
-                           f"the lookup answered {exc.code}")
+                           f"the lookup answered {exc.code}: "
+                           f"{(exc.detail or '')[:200]}")
         except Exception as exc:
             return Reading("doubt", None, False,
                            f"the lookup failed ({type(exc).__name__})")
@@ -1121,13 +1271,34 @@ class RemoteWriter:
             _kinds, uses_listing = _expected(stored.kind, adapter)
             return self._not_found(adapter, stored, lease, current,
                                    uses_listing)
+        if reading.verdict == "moved_on":
+            # r28: the move happened (the history says so), the ticket was moved
+            # back, and only our note is missing -- the record is owed and the
+            # transition is not made again.
+            if not self._ensure_note(adapter, stored):
+                return self._doubt(stored, f"{reading.why}: the note could not be "
+                                           f"posted, so it is owed, never "
+                                           f"confirmed", current)
+            return self._land(stored, None, current, reading.why)
         if reading.verdict == "doubt":
             return self._doubt(stored, f"{reading.why}: in doubt, never "
                                        f"confirmed", current)
+        if reading.verdict == "landed":
+            # r26: the state is the proof (the platform's history names this
+            # harness as the mover); there is no object, so the row claims none.
+            # r28: and the note it owes is posted here or the land waits.
+            if not self._ensure_note(adapter, stored):
+                return self._doubt(stored, f"{reading.why}: the note could not be "
+                                           f"posted, so it is owed, never "
+                                           f"confirmed", current)
+            return self._land(stored, None, current, reading.why)
         if reading.verdict == "absent":
             _kinds, uses_listing = _expected(stored.kind, adapter)
-            return self._not_found(adapter, stored, lease, current,
-                                   uses_listing)
+            # r27: the settle window covers a request STILL UNDER WAY (the client
+            # gave up at its timeout, the platform writes a moment later), not
+            # only a lagging search -- so an absence is final after
+            # `settle_seconds` whatever read it, in a sweep too.
+            return self._not_found(adapter, stored, lease, current, uses_listing)
         self._ensure_note(adapter, stored)
         if not attempted and not reading.compared:
             return self._doubt(
@@ -1348,20 +1519,22 @@ class RemoteWriter:
         posts it here — through the gate, under the intent's own key, once — and a
         settle that finds the note already there posts none, so a kill between the
         note and the row costs nothing.
+
+        r28: True when the note stands after the call; False when the kind needs
+        one and it could not be posted (the caller keeps the doubt rather than
+        confirming an act whose record is missing).
         """
         if stored.kind not in ("field_write", "status_write"):
-            return
+            return True
         try:
             if self._listing(adapter, stored, poll=True):
-                return
-            adapter.comment(stored.target,
-                            "the %s for %s" % (stored.kind.replace("_", " "),
-                                               stored.key),
-                            stored.key)
+                return True
+            adapter.comment(stored.target, _own_note(stored), stored.key)
         except Exception:
             # the note is not the write: a failure here is no doubt about the
             # value, and the next settle tries again (the listing decides)
-            return
+            return False
+        return True
 
     def _settled_end(self, stored, current, read_back, why):
         """A settled end that is not a landing: CONFIRMED, and never sent again.
@@ -1443,7 +1616,7 @@ class RemoteWriter:
                                current)
         self._sleep(SETTLE_GAP_SECONDS)
         try:
-            adapter.lookup_by_key(stored.key)
+            _lookup(adapter, stored)
         except ifc.InterfaceRefused as exc:
             if exc.code != ifc.KEY_LOOKUP_MISSING:
                 return self._doubt(stored, f"the second lookup failed "
@@ -1511,7 +1684,7 @@ class RemoteWriter:
 
     def send(self, adapter, call, *, kind, target, body="", key=None,
              ticket_key=None, run_id=None, key_placement="comment:last-line",
-             ttl_seconds=60, expected_version=None,
+             ttl_seconds=60, expected_version=None, state=None,
              call_checks_history=False):
         """One write. Withdraw only on the gate's own refusal before entry;
         every other failure is doubt, and after entry this never raises.
@@ -1543,7 +1716,8 @@ class RemoteWriter:
         status = (kind == "status_write"
                   and isinstance(adapter, outbound_gate.GatedTrackerAdapter))
         before = None
-        intended = (body if status and not call_checks_history else None)
+        intended = (state if kind == "status_write" and state is not None
+                    else (body if status and not call_checks_history else None))
         if status and not call_checks_history:
             try:
                 before = getattr(adapter.read_ticket(target), "state", None)
@@ -1558,7 +1732,8 @@ class RemoteWriter:
                     f"the state of {target!r} before the write could not be "
                     f"read, so its settle could not tell a landing from another "
                     f"transition: nothing is begun and nothing is sent")
-        stand_version = (expected_version if kind == "field_write" else None)
+        stand_version = (expected_version if kind == "field_write"
+                         else (before if kind == "status_write" else None))
         if isinstance(ttl_seconds, bool) or not isinstance(
                 ttl_seconds, (int, float)) or not math.isfinite(
                     float(ttl_seconds)) or ttl_seconds <= 0:

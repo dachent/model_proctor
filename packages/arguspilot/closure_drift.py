@@ -380,7 +380,7 @@ def _read(adapter, ticket):
     return word, None
 
 
-def _judge(ticket, word, state, words):
+def _judge(ticket, word, state, words, done_word=None):
     """One row for one ticket, or None when the two sides agree."""
     base = {"ticket": ticket, "tracker": word, "ledger": state,
             "word": word}
@@ -390,7 +390,8 @@ def _judge(ticket, word, state, words):
                     detail="the tracker's status %r is in none of the "
                            "project's three lists (CFG-1 R1)" % word)
     if category == "done":
-        if state == HARNESS_WORD and word == HARNESS_WORD:
+        harness_done = done_word or HARNESS_WORD
+        if state == HARNESS_WORD and word == harness_done:
             return None
         if state == HARNESS_WORD:
             return dict(
@@ -471,6 +472,8 @@ def check(conn, adapter, words, tickets=None, routes=()):
     if keys is None:
         keys = _ledger_keys(conn)
     asked = _keys(routes, "route") or []
+    reader = getattr(adapter, "platform_word", None)
+    done_word = str(reader(HARNESS_WORD)) if callable(reader) else HARNESS_WORD
     rows, fine, read = [], [], 0
     for ticket in keys + [one for one in asked if one not in keys]:
         state = _state(conn, ticket)
@@ -480,7 +483,7 @@ def check(conn, adapter, words, tickets=None, routes=()):
                          "ledger": state, "word": None, "detail": why})
         else:
             read += 1
-            row = _judge(ticket, word, state, words)
+            row = _judge(ticket, word, state, words, done_word)
             if row is None:
                 fine.append(ticket)
             else:

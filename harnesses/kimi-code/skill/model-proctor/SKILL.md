@@ -161,7 +161,13 @@ root and a different `control.db`.
 **Before a project's first dispatch** (the lead or the owner who onboards it):
 `python core/conformance.py --interface <name> --adapter <path.py:Class>` against
 the project's own tracker and code-host adapters, run once on the test project —
-not a call in every dispatch.
+not a call in every dispatch. The Jira tracker's own live run — the same frozen
+suite over the shipped transport, plus one ticket's read, comment, find-again and
+read-back — is the owner's, on the project's throwaway test project and one
+ticket the owner names, never a lane's and never on a ticket that carries work:
+`python packages/arguspilot/live_conformance.py --live --site <site> --project <test project> --ticket <ticket>`
+(it refuses without `--live`, without a project and without the credential
+profile; `--transition-to <state>` adds that read-back).
 
 ## Lane table (live routing policy — flash-first with evidence-driven escalation)
 

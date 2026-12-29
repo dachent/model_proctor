@@ -742,9 +742,11 @@ class GatedTrackerAdapter:
     #: The reads this proxy forwards beside the frozen interface, by name, and
     #: nothing else: `principal_account` is the account the credential is
     #: authenticated as, which `RemoteWriter.drift` asks to tell a keyless object
-    #: of ours from another account's (LED-4#0). A read, never gated; the shipped
-    #: reader caches its answer, so a tick does not ask twice.
-    BESIDE = ("principal_account",)
+    #: of ours from another account's (LED-4#0); `lookup_on` reads one ticket's
+    #: own comments for a key, the path that ends the search's lag for a write
+    #: the ledger already knows the ticket of (r24 11). Reads, never gated.
+    BESIDE = ("principal_account", "lookup_on", "platform_word", "moved_by_us",
+              "moved_since")
 
     def __init__(self, inner, gate):
         self._inner = inner

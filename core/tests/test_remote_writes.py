@@ -200,6 +200,43 @@ class _Base(unittest.TestCase):
         self.addCleanup(self.project.close)
 
 
+class TheWindow(_Base):
+    """r27 (1): the window covers a request STILL UNDER WAY, in a sweep too."""
+
+    class Late(Remote):
+        """The platform writes the comment after the client's timeout."""
+
+        def __init__(self, path, **kwargs):
+            super().__init__(path, **kwargs)
+            self.calls = 0
+            self.pending = None
+
+        def comment(self, ticket, body, intent_key):
+            self.calls += 1
+            self.pending = (ticket, body, intent_key)
+            raise TimeoutError("the client gave up waiting")
+
+        def land(self):
+            super().comment(*self.pending)
+            self.pending = None
+
+    def test_a_write_that_lands_after_the_timeout_is_never_doubted_into_a_resend(self):
+        late = self.Late(self.project.remote_path)
+        adapter = self.project.gate.gated_tracker(late)
+        first = send(self.project.writer, adapter, key="bvh:late")
+        self.assertNotEqual(first.intent.state, "CONFIRMED", first.why)
+        # a tick's sweep runs five seconds later: the request may still land
+        self.project.clock.now += 5
+        outcomes = self.project.writer.reconcile(adapter)
+        self.assertEqual([one.result.outcome for one in outcomes if one.result],
+                         ["OUTCOME_UNKNOWN"], [one.why for one in outcomes])
+        # the platform's write lands, and the second send reads it, never writes
+        late.land()
+        again = send(self.project.writer, adapter, key="bvh:late")
+        self.assertEqual(again.intent.state, "CONFIRMED", again.why)
+        self.assertEqual(late.calls, 1, "the comment was sent twice")
+
+
 class OwnLeaseTest(_Base):
     """1: every call takes its own lease; a live lease is lease_held."""
 

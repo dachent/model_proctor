@@ -75,7 +75,7 @@ TOP_KEYS = ("schema", "project_id", "tracker", "code", "selection", "plan_home",
 #: What the ask filter (S9) reads: the shell the owner types in, what the agent
 #: can do itself, and the steps only the owner can take. All optional.
 OWNER_SHELLS = ("powershell", "cmd")
-TRACKER_KEYS = ("kind", "url", "project", "owner", "statuses",
+TRACKER_KEYS = ("kind", "url", "project", "owner", "statuses", "states",
                 "blocks_link", "blocker_wait")
 CODE_KEYS = ("host", "repo", "default_branch", "owner")
 SELECTION_KEYS = ("keys", "epic", "milestone")
@@ -473,7 +473,42 @@ def _tracker(config):
     tracker["blocker_wait"] = _whole(wait, "tracker.blocker_wait", low=1,
                                      high=MAX_BLOCKER_WAIT)
     tracker["statuses"] = statuses
+    if "states" in tracker:
+        tracker["states"] = _states(tracker["states"], statuses)
     return tracker
+
+
+def _states(value, statuses):
+    """`tracker.states`: {harness state: the platform's word} (r24 10).
+
+    Optional. A harness state without an entry stands for itself; one word for
+    two harness states is refused (the ticket's own word could not say which it
+    is), and the word `DONE` stands on must be one of the project's done
+    statuses -- a Done the board does not call done is not a Done.
+    """
+    if not isinstance(value, dict) or not value:
+        _shape("tracker.states", "is an object of harness state -> platform word")
+    import state_schema
+    out, by_word = {}, {}
+    for state, word in value.items():
+        if state not in state_schema.TICKET_STATES:
+            _shape("tracker.states", "%r is not a harness state %s"
+                   % (state, list(state_schema.TICKET_STATES)))
+        _text(word, "tracker.states[%r]" % (state,))
+        if word.strip().casefold() in by_word:
+            _shape("tracker.states", "%r and %r both stand on %r"
+                   % (by_word[word.strip().casefold()], state, word))
+        by_word[word.strip().casefold()] = state
+        out[str(state)] = word.strip()
+    done_word = out.get("DONE", "DONE")
+    done = {str(one).strip().casefold()
+            for one in (statuses or {}).get("done") or ()}
+    if done and done_word.casefold() not in done:
+        _shape("tracker.states",
+               "DONE stands on %r, which is not one of the project's done "
+               "statuses %s" % (done_word, sorted((statuses or {}).get("done")
+                                                  or ())))
+    return out
 
 
 def _url(value, where):

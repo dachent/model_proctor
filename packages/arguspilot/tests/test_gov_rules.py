@@ -361,6 +361,24 @@ class Wake(GovCase):
         self.assertEqual(governor.leases().held_slots(), [],
                          "a refused wake gives its slot back")
 
+    def test_a_ticket_quiet_in_the_platforms_word_starts_nothing(self):
+        """r25 (2): the project's word is "Done"; the harness state is "DONE"."""
+        governor = self.governor()
+        session = self.tick(governor).dispatch["started"][0]["session_id"]
+        self.host(governor).finish(session)
+        reasons.arm_watch(governor.store(), self.conn, LANE, "w-4",
+                          "2000-01-01T00:00:00Z")
+        import dataclasses
+        tracker = governor._raw_tracker
+        tracker.platform_word = lambda state: {"DONE": "Done"}.get(
+            str(state), str(state))
+        tracker.tickets[adapter_doubles.TICKET] = dataclasses.replace(
+            tracker.tickets[adapter_doubles.TICKET], state="Done",
+            revision=tracker.tickets[adapter_doubles.TICKET].revision + 1)
+        report = self.tick(governor)
+        self.assertEqual(report.dispatch["woken"], [], report.dispatch)
+        self.assertEqual(report.dispatch["started"], [], report.dispatch)
+
     def test_a_quiet_ticket_starts_and_wakes_nothing(self):
         governor = self.governor()
         session = self.tick(governor).dispatch["started"][0]["session_id"]

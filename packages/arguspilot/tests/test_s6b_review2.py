@@ -71,6 +71,9 @@ class F(ja.SceneTransport):
         def go():
             if self.scene.get("not_offered"):
                 raise RuntimeError("not offered")
+            # r28: the platform states WHEN a move happened; the writer's
+            # "moved since the attempt" rule reads it
+            self.scene["now_ms"] = time.time()
             return ja.SceneTransport.transition(self, key, state)
         return self._w("transition", go)
 
@@ -277,8 +280,8 @@ class Fields(Base):
         self.assertIn("field_unsupported", str(ctx.exception))
 
     def test_the_live_transport_has_a_field_leg(self):
-        self.assertTrue(callable(getattr(ja.AccliTransport, "read_field", None)))
-        self.assertTrue(callable(getattr(ja.AccliTransport, "set_field", None)))
+        self.assertTrue(callable(getattr(ja.JiraHttpTransport, "read_field", None)))
+        self.assertTrue(callable(getattr(ja.JiraHttpTransport, "set_field", None)))
 
 
 class Mutants(Base):
@@ -293,7 +296,7 @@ class Mutants(Base):
     GUARDS = (
         ("jira_adapter.py", 'if rows is None:\n            return None'),
         ("jira_adapter.py", 'if intent_key_in(_body_of(row)) == intent_key]'),
-        ("jira_adapter.py", 'if held.state != state and not self._we_moved_it('),
+        ("jira_adapter.py", 'if ticket.state != word:'),
         ("jira_adapter.py", 'if str(expected_version) != before.version:'),
         ("jira_adapter.py", 'if expected_version is None or str(expected_version)'
                             ' != current.version:'),
@@ -305,7 +308,7 @@ class Mutants(Base):
         ("transition_wrapper.py", 'if comment.author_id != self._owner_account:'),
         ("transition_wrapper.py", 'if owner_lines.done_for(acts, key, record_hash)'
                                   ' is None:'),
-        ("transition_wrapper.py", 'if observed != state:'),
+        ("transition_wrapper.py", 'if observed != word:'),
         ("closure_scope.py", 'if named and ticket not in named:'),
         ("closure_scope.py", 'if not out:\n        raise'),
         ("closure_scope.py", 'if holds:\n        raise'),
