@@ -320,10 +320,14 @@ class GreenTicks(GovCase):
             ("GET", api + "/pullrequests/1/comments?pagelen=100"): (200, {"values": []}),
             ("GET", api + "/pullrequests/1/approve?q=%22bvh%3Abar%22"): (200, {
                 "values": []}),
+            # a ref with a slash is resolved to its commit before a read: the
+            # platform's `/src/{commit}/{path}` takes no branch name with one
+            ("GET", api + "/refs/branches/integration%2Fs2"): (200, {
+                "name": "integration/s2", "target": {"hash": base}}),
         }
         for path, text in files.items():
             table[("GET", api + "/src/%s/%s" % (sha, path))] = (200, text.encode())
-            table[("GET", api + "/src/integration/s2/%s" % path)] = (
+            table[("GET", api + "/src/%s/%s" % (base, path))] = (
                 200, text.encode())
 
         def dynamic(method, url, body):
