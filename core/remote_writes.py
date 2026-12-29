@@ -1051,19 +1051,20 @@ class RemoteWriter:
                                    "yet")
                 if state is not None and reads == _word(adapter, state):
                     mover = getattr(adapter, "moved_by_us", None)
-                    ours = False
-                    if callable(mover):
-                        try:
-                            ours = bool(mover(intent.target, state,
-                                              intent.expected_version,
-                                              intent.created_at))
-                        except TypeError:
-                            try:
-                                ours = bool(mover(intent.target, state))
-                            except Exception:  # noqa: BLE001 - unknown, no guess
-                                ours = False
-                        except Exception:      # noqa: BLE001 - unknown, no guess
-                            ours = False
+                    if not callable(mover):
+                        return Reading("doubt", None, False,
+                                       f"the ticket already reads {state!r} and "
+                                       f"this adapter cannot say whose move it "
+                                       f"was: in doubt, nothing is sent")
+                    try:
+                        ours = bool(mover(intent.target, state,
+                                          intent.expected_version,
+                                          intent.created_at))
+                    except Exception:      # noqa: BLE001 - unreadable = doubt
+                        return Reading("doubt", None, False,
+                                       f"the ticket already reads {state!r} and "
+                                       f"its change history could not be read: "
+                                       f"in doubt, nothing is sent")
                     if ours:
                         # r27 (3): the ticket reads the state this write meant,
                         # and the platform's own history shows THIS move: the
@@ -1089,9 +1090,30 @@ class RemoteWriter:
                                    f"nor the intended one ({state!r}): in doubt, "
                                    f"never absent, nothing is sent again")
                 if state is not None:
-                    # r27 (1): the ticket reads exactly the state it stood on, so
-                    # this transition did not land -- but the window still holds:
-                    # a request of ours under way may write a moment later.
+                    # r28: the ticket reads the state it stood on -- the move may
+                    # still have landed and a person moved it back, its note
+                    # never written. The history answers that (our move since the
+                    # attempt, not necessarily the newest change): landed and
+                    # moved on, nothing is sent again. Otherwise the window
+                    # holds: a request of ours under way may write a moment later.
+                    since = getattr(adapter, "moved_since", None)
+                    if callable(since):
+                        try:
+                            moved_on = bool(since(intent.target, state,
+                                                  intent.expected_version,
+                                                  intent.created_at))
+                        except Exception:      # noqa: BLE001 - unreadable = doubt
+                            return Reading(
+                                "doubt", None, False,
+                                f"the ticket reads {reads!r} and its change "
+                                f"history could not be read: in doubt, nothing "
+                                f"is sent")
+                        if moved_on:
+                            return Reading(
+                                "doubt", None, False,
+                                f"the move to {state!r} landed and the ticket was "
+                                f"moved back to {reads!r} since: moved on, "
+                                f"nothing is sent again")
                     return Reading("absent", None, False,
                                    f"not found, and the ticket still reads "
                                    f"{reads!r}, the state it stood on")

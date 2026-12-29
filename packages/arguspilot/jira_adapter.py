@@ -1961,6 +1961,36 @@ class JiraTrackerAdapter:
                 return False
         return True
 
+    def moved_since(self, key, state, expected_version=None, not_before=None):
+        """Did OUR move to `state` happen since the attempt (not the newest)?
+
+        r28: the case a note's loss leaves behind -- the transition landed, its
+        note was never written, and a person moved the ticket back. The move is
+        ours, from the state it stood on to the one meant, not older than the
+        attempt by more than five minutes; a later change by anybody does not
+        erase it. A refusal or an unreadable row is "not known", never "ours".
+        """
+        mover = self._mover()
+        if not mover:
+            return False
+        word = self._platform_word(state)
+        before = (self._platform_word(expected_version)
+                  if expected_version is not None else None)
+        began = _moment(not_before) if not_before else None
+        for row in self._history(key):
+            if _text(row.get("field")).lower() != "status":
+                continue
+            if _text(row.get("to")) != word or _text(row.get("by")) != mover:
+                continue
+            if before is not None and _text(row.get("from")) != before:
+                continue
+            if began is not None:
+                moved_at = _moment(row.get("at_ms"))
+                if moved_at is None or moved_at < began - 300:
+                    continue
+            return True
+        return False
+
     def _we_moved_it(self, key, state):
         """Did our own account move this ticket to `state` at any time?"""
         mover = self._mover()
@@ -2166,8 +2196,11 @@ class JiraTrackerAdapter:
         note = transition_note(key, state, source_id)
         word = self._platform_word(state)
         ticket = self.read_ticket(key)
-        ours_before = ticket.state != word and self._we_moved_it(key, state)
-        if ticket.state != word and not ours_before:
+        # r28: a ticket we closed once and a person reopened is moved again. What
+        # that old move proved (it landed and its note was lost) is the writer's
+        # question -- it knows the attempt's time -- never a reason to skip a move
+        # this call was asked for.
+        if ticket.state != word:
             try:
                 self._transport.transition(key, word)
             except Exception as exc:

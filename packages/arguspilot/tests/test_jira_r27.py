@@ -161,3 +161,94 @@ class TheNewestMove(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AgainAfterAReopen(Base):
+    """r28: a ticket we closed and a person reopened is closed again."""
+
+    def test_the_second_close_makes_the_move_once_more(self):
+        world = jira_double.condition_world()
+        world["tickets"]["PROJ-7"] = {"status": "In Progress"}
+        double = jira_double.JiraHttpDouble(world, site="acme.atlassian.net")
+        # our earlier close, then a person's reopen: the history holds both
+        double._history_rows["PROJ-7"] = [
+            {"field": "status", "from": "In Progress", "to": "Done",
+             "by": "harness-bot"},
+            {"field": "status", "from": "Done", "to": "In Progress",
+             "by": "agent"}]
+        adapter, _same = self.adapter(double)
+        adapter.transition("PROJ-7", "DONE", "jira:comment:1000",
+                           "bvh:r28:again")
+        self.assertEqual(
+            double.issues["PROJ-7"]["fields"]["status"]["name"], "Done",
+            "the move was skipped because of an old close of ours")
+        ours = [one for one in double._history_rows["PROJ-7"]
+                if one.get("by") == "harness-bot" and one.get("to") == "Done"]
+        self.assertEqual(len(ours), 2, double._history_rows["PROJ-7"])
+
+
+class MovedOnSince(Base):
+    """r28: the move landed, its note was lost, a person moved it back."""
+
+    MOMENT = 1766224800.0          # 2026-12-20T10:00:00Z, the double's own clock
+
+    def project(self):
+        import gov_kit
+        import grant_register
+        import ledger as ledger_module
+        import lease_store
+        import outbound_gate
+        roots = gov_kit.Roots()
+        self.addCleanup(roots.close)
+        conn = roots.migrated_store()
+        world = jira_double.condition_world()
+        world["tickets"]["PROJ-7"] = {"status": "In Progress"}
+        double = jira_double.JiraHttpDouble(world, site="acme.atlassian.net")
+        # our move landed, its note never did, and a person moved it back
+        double._history_rows["PROJ-7"] = [
+            {"field": "status", "from": "In Progress", "to": "Done",
+             "by": "harness-bot"}]
+        adapter = jira_adapter.JiraTrackerAdapter(
+            transport=double, site="https://acme.atlassian.net",
+            account="harness-bot@example.invalid", credential=lambda: "token",
+            project="PROJ", owner="agent", owner_account="agent",
+            done_statuses=["Done"])
+        policy = {"scan": "secret-engine/v1", "fail_closed": False}
+        gate = outbound_gate.OutboundGate(conn=conn, lane="s3j/r28",
+                                          policy=policy)
+        ledger = ledger_module.Ledger(conn=conn)
+        register = grant_register.AuthorityRegister(ledger)
+        leases = lease_store.LeaseStore(roots.db)
+        writer = remote_writes.RemoteWriter(
+            roots.db, lane="s3j/r28", policy=policy, repo="example/name",
+            settle_seconds=30, sleep=lambda seconds: None,
+            clock=lambda: self.MOMENT, lease_store=leases)
+        self.addCleanup(writer.close)
+        return conn, double, gate.gated_tracker(adapter), writer
+
+    def test_nothing_is_sent_and_the_outcome_says_moved_on(self):
+        _conn, double, gated, writer = self.project()
+        key = "bvh:r28:moved-on"
+        # the killed attempt: the move had gone out (the platform shows it and a
+        # person has since moved the ticket back), and nothing marked it returned
+        with writer.holding() as lease:
+            intent, mode, _ = writer.begin(
+                gated, "status_write", "PROJ-7", body="DONE", key=key,
+                state_before="In Progress")
+            writer.claim(intent, lease)
+            out = writer._after(writer.intent(intent.intent_id), lease, gated,
+                                raised="TimeoutError", state="DONE")
+        self.assertNotEqual(out.intent.state, "CONFIRMED", out.why)
+        self.assertIn("moved on", out.why)
+
+        def call(watched, intent_key):
+            return watched.transition("PROJ-7", "DONE", "jira:comment:1000",
+                                      intent_key)
+
+        again = writer.send(gated, call, kind="status_write", target="PROJ-7",
+                            body="DONE", key=key, ttl_seconds=60)
+        self.assertNotEqual(again.intent.state, "CONFIRMED", again.why)
+        self.assertEqual(len(double._history_rows.get("PROJ-7") or []), 1,
+                         "the move was made a second time")
+        self.assertEqual(
+            double.issues["PROJ-7"]["fields"]["status"]["name"], "In Progress")
