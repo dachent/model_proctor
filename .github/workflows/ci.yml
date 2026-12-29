@@ -206,12 +206,15 @@ jobs:
       - name: Keep this run's per-test reports
         # Even a failed run must leave its reports behind: they are the arm's
         # evidence for the sprint compare, and a red suite is the case they matter most.
+        # The replay outputs go with them (S3-O48): the report names the folder,
+        # and the sprint compare reads the four files from a downloaded artifact.
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: test-reports-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             test-reports/
+            evals/replay/out/
             current-counts.json
             report.json
           if-no-files-found: warn
