@@ -286,6 +286,12 @@ class JiraHttpDouble:
                              if one.get("id")}
         return self
 
+    def now(self):
+        """The platform's own clock, as Jira stamps a changelog row."""
+        import datetime
+        return datetime.datetime.now(datetime.timezone.utc).strftime(
+            "%Y-%m-%dT%H:%M:%S")
+
     TICKET_IN_PATH = re.compile(r"([A-Za-z][A-Za-z0-9_]*-\d+)")
 
     def _ticket_rate_limited(self, path):
@@ -623,7 +629,7 @@ class JiraHttpDouble:
         issue["fields"]["status"] = {"name": target["to"]}
         self._history_rows.setdefault(key, []).append(
             {"field": "status", "from": status, "to": target["to"],
-             "by": self.account})
+             "by": self.account, "at": self.now()})
         if self.transition_drop > 0:
             # the transition landed; the reply never reached the caller
             self.transition_drop -= 1
