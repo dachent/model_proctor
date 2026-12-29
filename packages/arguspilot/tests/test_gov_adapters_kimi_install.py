@@ -39,11 +39,13 @@ TICKET = "PROJ-9"
 REVISION = "7d0d1585a2f9370078f077b50c4a4a48d2972f58"
 
 
-class Installed(unittest.TestCase):
+class _InstalledWorld(unittest.TestCase):
     """One temp governor root, the shipped installer, and its first tick.
 
     The install exports a release and proves its lock, which costs most of a
-    minute: one install, one proof.
+    minute: one install, one proof. The world lives here, with no test method of
+    its own, so a subclass's nodes never run an inherited node twice (r36: the
+    ids below are distinct).
     """
 
     def setUp(self):
@@ -224,6 +226,11 @@ class Installed(unittest.TestCase):
         self.fail("no JSON report: %r" % (done.stderr[-800:],))
 
     # -- the proof ---------------------------------------------------------
+
+
+class Installed(_InstalledWorld):
+    """The honest node: the install, the start, and the refusal by name."""
+
     def test_the_installed_form_starts_and_ticks(self):
         self.start_host()
         argv = [sys.executable, "-c", "print('an-invented-bearer')"]
@@ -277,7 +284,7 @@ class Installed(unittest.TestCase):
             self.fail("a project config the installer did not accept was built")
 
 
-class InstalledTick(Installed):
+class InstalledTick(_InstalledWorld):
     """r35: the installer's own config runs a whole tick, in this process.
 
     (The honest node above stays in `Installed`; this one inherits only its
@@ -365,8 +372,10 @@ class InstalledTick(Installed):
             second = governor.run_tick()
         finally:
             governor.close()
+        # the recorded page is replayed (occurrence 0); nothing NEW is posted
         self.assertEqual([one for one in second.pages
-                          if one.get("code") == "release_changed"], [],
+                          if one.get("code") == "release_changed"
+                          and int(one.get("occurrence") or 0) >= 1], [],
                          second.pages)
         self.assertEqual(len(double._comment_rows.get(self.PAGE_TICKET) or []), 1,
                          "the second tick posted a page")

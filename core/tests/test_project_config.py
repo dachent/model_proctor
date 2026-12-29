@@ -114,6 +114,62 @@ class ValidatedType(_Base):
         with self.assertRaises(TypeError):
             once["tracker"]["statuses"]["workable"] += ("X",)
 
+    def test_a_nested_block_is_a_dict_a_reader_recognises(self):
+        """r36: a block is the same read-only kind as the config, not a proxy.
+
+        Every reader that asks `isinstance(block, dict)` before reading a block
+        (the tracker's names, its statuses, the holds, the checks, the limits)
+        saw a `MappingProxyType` as "not a mapping" and silently read nothing --
+        a project file's `tracker.project`, `tracker.owner` and `tracker.states`
+        never reached the adapter.
+        """
+        once = self.accepted(valid())
+        for key in ("tracker", "code", "selection", "plan_home", "verification",
+                    "settings", "policy", "data_policy"):
+            self.assertIsInstance(once[key], dict, key)
+        self.assertIsInstance(once["tracker"]["statuses"], dict)
+        self.assertIsInstance(once["data_policy"]["publish"], dict)
+
+    def test_every_write_is_refused_at_every_depth(self):
+        once = self.accepted(valid())
+        cases = (
+            ("set", lambda block: block.__setitem__("x", 1)),
+            ("del", lambda block: block.__delitem__("kind")),
+            ("update", lambda block: block.update({"x": 1})),
+            ("setdefault", lambda block: block.setdefault("x", 1)),
+            ("pop", lambda block: block.pop("kind")),
+            ("popitem", lambda block: block.popitem()),
+            ("clear", lambda block: block.clear()),
+            ("ior", lambda block: block.__ior__({"x": 1})),
+        )
+        blocks = (once, once["tracker"], once["tracker"]["statuses"],
+                  once["verification"], once["data_policy"]["publish"])
+        for block in blocks:
+            for name, mutate in cases:
+                with self.assertRaises(TypeError, msg=name):
+                    mutate(block)
+        # the tuple of a list is frozen too
+        with self.assertRaises(TypeError):
+            once["tracker"]["statuses"]["workable"] += ("X",)
+
+    def test_the_read_only_kind_keeps_its_serialisations(self):
+        """r36: the differences from the proxy, written down.
+
+        `json.dumps` now works (the proxy was not JSON serialisable); `copy`,
+        `deepcopy` and `pickle.dumps` refuse with the same one message as before,
+        and `_thaw` still gives plain values.
+        """
+        once = self.accepted(valid())
+        self.assertIn('"tracker"', json.dumps(once))
+        for name, call in (("copy", lambda: copy.copy(once)),
+                           ("deepcopy", lambda: copy.deepcopy(once)),
+                           ("pickle", lambda: __import__("pickle").dumps(once))):
+            with self.assertRaises(TypeError, msg=name):
+                call()
+        thawed = project_config._thaw(once)
+        self.assertIs(type(thawed), dict)
+        self.assertIs(type(thawed["tracker"]), dict)
+
     def test_validate_does_not_change_the_caller_s_object(self):
         config = valid()
         before = copy.deepcopy(config)
