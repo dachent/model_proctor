@@ -277,6 +277,55 @@ class Installed(unittest.TestCase):
             self.fail("a project config the installer did not accept was built")
 
 
+class TrackerTransportRefused(unittest.TestCase):
+    """r34: the shipped installer refuses a tracker transport, by name.
+
+    The tracker speaks Jira Cloud REST v3 through the shipped transport (r24 13);
+    a `tracker_transport` factory is not written and the install refuses. This
+    holds the refusal itself: a lane that loosens it makes this node red.
+    """
+
+    def test_the_shipped_installer_refuses_a_tracker_transport(self):
+        tmp = Path(tempfile.mkdtemp(prefix="wire-c-transport-"))
+        self.addCleanup(__import__("shutil").rmtree, str(tmp), True)
+        transports = tmp / "transports.json"
+        transports.write_text(json.dumps({
+            "tracker_transport": "kimi_fixtures:tracker_transport",
+            "code_transport": "kimi_fixtures:code_transport"}), encoding="utf-8")
+        runtime = tmp / "runtime"
+        runtime.mkdir(exist_ok=True)
+        (runtime / "python.exe").write_bytes(b"MZ")
+        # the governor's roots move with BVH_ROOT: the release is only written
+        # inside the tree the lock may name
+        harness = tmp / "harness"
+        root = harness / "gov"
+        root.mkdir(parents=True)
+        for name in ("wt", "cache", "sessions"):
+            (harness / name).mkdir(parents=True, exist_ok=True)
+        env = dict(os.environ)
+        env["BVH_ROOT"] = str(harness)
+        env[selftest_gate.ENV] = jira_adapter.selftest_token()
+        done = subprocess.run(
+            [sys.executable, "-X", "utf8", str(_REPO / "scripts" / "install.py"),
+             "--governor-release", REVISION, "--gov-root", str(root),
+             "--repo-root", str(_REPO), "--no-first-tick",
+             "--runtime", str(runtime),
+             "--project", str(fx.project_file(tmp)),
+             "--transports", str(transports)],
+            capture_output=True, text=True, encoding="utf-8", timeout=300,
+            cwd=str(_REPO), env=env)
+        self.assertNotEqual(done.returncode, 0,
+                            (done.stdout[-600:], done.stderr[-600:]))
+        said = (done.stdout or "") + (done.stderr or "")
+        self.assertIn("tracker_transport", said)
+        # the refusal's OWN reason, not the generic unknown-key one: the tracker
+        # speaks Jira Cloud REST v3 through the shipped transport
+        self.assertIn("speaks Jira Cloud REST", said)
+        # and nothing was written: no config, no release
+        self.assertFalse((root / "config.json").exists(),
+                         "the refused install wrote a config")
+
+
 class Upgrade(unittest.TestCase):
     """Two releases over one store: the import record stands once."""
 

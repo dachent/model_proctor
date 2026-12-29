@@ -511,7 +511,9 @@ def bitbucket_table(repo="example/assignment", main=None):
             (_PKG.parents[1] / "docs" / "controls" / "rule-register.json"
              ).read_bytes(),
     }
-    for ref in ("main", "integration%2Fs1", "integration/s1"):
+    # r47: a ref is resolved to its commit before the blob is read, so the same
+    # bytes answer at the commit the branch names -- the read the bar makes now
+    for ref in ("main", "integration%2Fs1", "integration/s1", sha):
         for path, body in files.items():
             table[("GET", "%s/src/%s/%s" % (api, ref, path))] = reply(body)
     for base in ("main", "integration/s1", "integration%2Fs1"):
