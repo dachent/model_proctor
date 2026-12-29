@@ -541,6 +541,72 @@ class Shipped(unittest.TestCase):
         for name, surface in report["surfaces"].items():
             self.assertTrue(surface["exists"], f"{name} has no producer")
 
+    def test_the_shipped_command_refuses_bad_readings_in_a_proven_tree(self):
+        # SEL-a12 / O63: the shipped entry point, the readings fixture, and a
+        # tree whose shipped hook has a passing record (so the hooks check
+        # cannot answer first). The refusal must be the readings one, with
+        # every problem naming its component.
+        with tempfile.TemporaryDirectory(prefix="launch-shipped-bad-") as tree:
+            done = cli("--config", str(PKG / "launch.json"),
+                       "--observed", str(FIXTURES / "observed.mismatch.json"),
+                       "--repo", str(proven(tree)), "--json")
+        self.assertEqual(done.returncode, launch_gate.EXIT_REFUSED,
+                         done.stdout + done.stderr)
+        report = json.loads(done.stdout)
+        self.assertEqual(report["code"], "preflight_refused", report)
+        self.assertFalse(report["ok"], report)
+        self.assertGreaterEqual(len(report["problems"]), 1,
+                                "a refusal that names nothing")
+        for problem in report["problems"]:
+            self.assertRegex(problem,
+                             r"^(kimi_code|superpowers|gitleaks|python)",
+                             "a problem does not name its component")
+
+    def test_the_shipped_command_refuses_a_tree_without_a_hook_by_name(self):
+        # The other case: readings that match, and a repository with no
+        # core.hooksPath. The refusal is the hook's own, by its own code --
+        # never a silent pass and never the readings' code.
+        lock = json.loads((REPO_ROOT / "versions.lock.json")
+                          .read_text(encoding="utf-8"))
+        with tempfile.TemporaryDirectory(prefix="launch-nohook-") as scratch:
+            folder = Path(scratch)
+            readings = folder / "observed.json"
+            readings.write_text(json.dumps(readings_from_lock(lock)),
+                                encoding="utf-8")
+            plain = folder / "plain"
+            plain.mkdir()
+
+            def git(*argv):
+                done = subprocess.run(["git", *argv], cwd=str(plain),
+                                      capture_output=True, text=True,
+                                      timeout=120)
+                self.assertEqual(done.returncode, 0, done.stderr)
+            git("init", "-q")
+            (plain / "README.md").write_text("a fixture" + chr(10),
+                                             encoding="utf-8")
+            git("add", "-A")
+            git("-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                "commit", "-qm", "the base")
+            self.assertEqual(subprocess.run(
+                ["git", "config", "--get", "core.hooksPath"], cwd=str(plain),
+                capture_output=True, text=True, timeout=120).returncode, 1,
+                "the fixture tree has a hooks path")
+            done = cli("--config", str(PKG / "launch.json"),
+                       "--observed", str(readings), "--repo", str(plain),
+                       "--json")
+            # the same reading the gate takes, in this process: one source
+            hook_code = hooks_check.check(str(plain)).code
+        self.assertTrue(hook_code, "the fixture tree has a hook the check passes")
+        self.assertEqual(done.returncode, launch_gate.EXIT_REFUSED,
+                         done.stdout + done.stderr)
+        report = json.loads(done.stdout)
+        self.assertEqual(report["code"], "hooks_refused", report)
+        self.assertFalse(report["ok"], report)
+        self.assertTrue(any(problem.startswith("%s:" % (hook_code,))
+                            for problem in report["problems"]),
+                        "the refusal does not name the hook's own code (%s): %s"
+                        % (hook_code, report["problems"]))
+
     def test_the_gate_on_this_machine_is_a_report_not_a_crash(self):
         """The entry point as it ships: real readings, relative config, no stand-in."""
         import os
@@ -559,16 +625,15 @@ class Shipped(unittest.TestCase):
             self.assertEqual(report["ok"], done.returncode == launch_gate.EXIT_OK)
             self.assertTrue(report["lock"].endswith("versions.lock.json"))
             if done.returncode == launch_gate.EXIT_REFUSED:
-                # 22e: the folder the command stands in is named, and this
-                # checkout has no core.hooksPath — a named hook refusal, not a
-                # crash; a readings refusal keeps its own code.
+                # 22e: the folder the command stands in is named; a refusal
+                # always names something. Which refusal it is, and that each
+                # problem names its component, is shown by the two nodes above
+                # (a proven tree and a tree without a hook); this one stands on
+                # whatever this machine reads, so it only requires a report.
                 self.assertIn(report["code"], ("preflight_refused",
                                                 "hooks_refused"))
-                if report["code"] == "preflight_refused":
-                    for problem in report["problems"]:
-                        self.assertRegex(
-                            problem,
-                            r"^(kimi_code|superpowers|gitleaks|python)")
+                self.assertTrue(report["problems"],
+                                "a refusal that names nothing")
             else:
                 self.assertTrue(report["components"])
 
