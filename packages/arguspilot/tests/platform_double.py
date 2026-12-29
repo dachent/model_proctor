@@ -112,6 +112,9 @@ class Platform:
 
     def __init__(self, present=None):
         self.repo = REPO
+        #: The approval count a rule states (GitHub's review count, Bitbucket's
+        #: `require_approvals_to_merge`): ONE unless a test needs more.
+        self.approvals_required = 1
         self.branches = {BASE_BRANCH: BASE_SHA, "main": BASE_SHA}
         self.commits = {
             BASE_SHA: {"tree": "tree-base", "message": "base", "parents": []},
@@ -205,7 +208,8 @@ class Platform:
                                   else [{"actor_type": "Team", "actor_id": 9}]}
             rules.append({"type": "pull_request", "ruleset_id": rid,
                           "source": "repo",
-                          "parameters": {"required_approving_review_count": 1}})
+                          "parameters": {"required_approving_review_count":
+                                         self.approvals_required}})
         if "owner_only_merge" in here:
             self.next_ruleset += 1
             rid = self.next_ruleset
@@ -259,7 +263,7 @@ class Platform:
         if "required_checks" in here:
             add("require_passing_builds_to_merge", value=1)
         if "required_approvals" in here:
-            add("require_approvals_to_merge", value=1)
+            add("require_approvals_to_merge", value=self.approvals_required)
         if "governor_approval" in here:
             # the restriction that requires default reviewers; who they are is
             # the repository's list (`default_reviewers`), read separately
@@ -564,7 +568,7 @@ class GitHub:
                 return Answer(404, {"message": "Branch not protected"})
             here = s.present.get(ref, set())
             body = {"required_pull_request_reviews":
-                    {"required_approving_review_count": 1}
+                    {"required_approving_review_count": s.approvals_required}
                     if "required_approvals" in here else None,
                     "required_status_checks":
                     {"strict": False, "contexts": ["suites"]}
