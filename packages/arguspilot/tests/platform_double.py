@@ -694,15 +694,15 @@ class Bitbucket:
             return Answer(200, {"hash": sha, "message": one["message"],
                                 "date": one.get("date") or CREATED_AT})
         if method == "GET" and tail.startswith("/src/"):
+            # Bitbucket documents `/src/{commit}/{path}`: the first segment is a
+            # commit (or a branch/tag whose name has no slash), and nothing
+            # else. A ref carrying a slash cannot travel here — `/src/
+            # integration/s2/README.md` names the commit `integration` — so a
+            # client that holds a ref resolves it first (`/refs/branches/…`,
+            # r47). The double states what the platform states, no more.
             rest = tail[len("/src/"):]
-            rel, sha = "", ""
-            for name in sorted(s.branches, key=len, reverse=True):
-                if rest.startswith(name + "/"):
-                    sha, rel = s.branches[name], rest[len(name) + 1:]
-                    break
-            else:
-                rev, _, rel = rest.partition("/")
-                sha = s.branches.get(rev) or resolve(s, rev)
+            rev, _, rel = rest.partition("/")
+            sha = s.branches.get(rev) or resolve(s, rev)
             tree = s.commits.get(sha, {}).get("tree")
             blob = s.trees.get(tree, {}).get(rel)
             if blob is None:

@@ -62,6 +62,10 @@ GREEN = ("success", "green")
 #: A page count past this is "not all shown", never a silent truncation.
 MAX_PAGES = 50
 SHORT_SHA = re.compile(r"^[0-9a-f]{12,39}$")
+#: A revision `/src/{commit}/{path}` resolves itself: 7 to 40 hex characters is
+#: a commit's own name and one path segment is all it needs (r47). Any other
+#: revision is a branch or tag and is resolved to its commit before the read.
+COMMIT_NAME = re.compile(r"^[0-9a-f]{7,40}$")
 #: The bar's findings key: an approval's key and its grammar live in
 #: `approval.KEY_SHAPE` (one shape, minted there and parsed here).
 #: A findings list's key: the pull request, the head, and -- since r20 (7d) --
@@ -1733,10 +1737,32 @@ class BitbucketHost(RestHost):
                     out.append(str(path))
         return tuple(out)
 
+    def _ref_commit(self, ref):
+        """The commit a branch or tag names, read once (r47).
+
+        Bitbucket documents `/src/{commit}/{path}`: the first path segment is a
+        commit, so a ref that carries a slash cannot travel there —
+        `/src/integration/s2/README.md` names the commit `integration` and the
+        path `s2/README.md`. Every read at a ref the bar holds (`main`,
+        `integration/...`) is therefore resolved through the ref's own endpoint
+        first, and the blob is read at the commit it named: one state for the
+        read, and a branch that moves cannot change what the read sees.
+        """
+        body = self.json("GET", "%s/refs/branches/%s" % (self.api, _branch(ref)),
+                         call="read_blob")
+        commit = (body.get("target") or {}).get("hash")
+        if not isinstance(commit, str) or not commit.strip():
+            _refuse("read_blob", ifc.ADAPTER_UNKNOWN,
+                    "the ref %r names no commit" % (ref,))
+        return commit.strip()
+
     def read_blob(self, rev, path):
         rev = _text(rev, "read_blob", "rev")
         path = _text(path, "read_blob", "path")
-        answer = self.call("GET", "%s/src/%s/%s" % (self.api, quote(rev),
+        # a commit's own name is one segment and needs no resolution; anything
+        # else is a branch or tag, and `/src/` takes no ref with a slash (r47)
+        commit = rev if COMMIT_NAME.match(rev) else self._ref_commit(rev)
+        answer = self.call("GET", "%s/src/%s/%s" % (self.api, quote(commit),
                                                     quote(path)),
                            accept="*/*", call="read_blob")
         return getattr(answer, "body", b"") or b""
