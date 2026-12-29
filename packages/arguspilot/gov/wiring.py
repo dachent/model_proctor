@@ -247,9 +247,14 @@ class Project(object):
         tries = 1 if again else SETTINGS_TRIES
         wait = 0.0 if again else SETTINGS_WAIT_S
         try:
+            # CFG-2 / S3-O67: the project's own "not wanted" list, from its
+            # config, handed to the reading the same way the CLI's document is.
+            declared = tuple(((self.config.get("settings") or {})
+                              .get("not_wanted") or ()))
             report = settings.refuse_or_run(
                 store, self.governor.code_host, self.governor.tracker,
-                self.config, integration=tuple(integration), tries=tries,
+                self.config, integration=tuple(integration),
+                not_wanted=declared, tries=tries,
                 wait=wait, now=SETTINGS_NOW)
             body = {"state": "ok", "recorded": report.recorded,
                     "counted": report.counted,

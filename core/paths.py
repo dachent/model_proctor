@@ -316,6 +316,16 @@ def resolve(op, target, role=ROLE_AGENT, explicit_roots=(), environ=None,
         if key == "custody" and op in ("delete", "rename") and \
                 not _in_manifest_diff(canon, root, manifest_diff):
             raise PathRefused(op, target, "custody_manifest_no_diff", root=key)
+        if key == "custody" and op in ("write", "overwrite", "append") \
+                and canon.exists() \
+                and not _in_manifest_diff(canon, root, manifest_diff):
+            # r38 (STO-3#0): writing over a file already in custody is the
+            # delete's case -- it replaces cited evidence, which may go only
+            # when the manifest's own diff says it went. Creating a file is
+            # free. The exists() check lives in this one rule: a caller
+            # resolves immediately before its write, and the race between the
+            # two is named in the report, never papered over.
+            raise PathRefused(op, target, "custody_manifest_no_diff", root=key)
         return target
 
     return target

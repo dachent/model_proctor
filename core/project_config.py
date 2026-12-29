@@ -85,7 +85,7 @@ VERIFICATION_KEYS = ("trusted_commands", "verify_timeout_s",
                      "stagnation_threshold", "max_dispatches",
                      "dispatch_timeout_s", "grace_s", "lanes")
 PUBLISH_KEYS = ("auto_publish_generated", "credential_profile")
-SETTINGS_KEYS = ("release_refs",)
+SETTINGS_KEYS = ("release_refs", "not_wanted")
 STATUS_KEYS = ("workable", "done", "held")
 
 TRACKER_KINDS = ("jira", "bitbucket", "github", "fixture")
@@ -748,6 +748,26 @@ def _settings(config):
     if len(set(refs)) != len(refs):
         _shape("settings.release_refs", "names a ref twice")
     settings["release_refs"] = list(refs)
+    # CFG-2 / S3-O67: the settings the owner states as not wanted. A mandatory
+    # setting named here is REFUSED at the reading by name; it is never taken out
+    # of the check. The names are the preflight's own vocabulary, one source.
+    declared = settings.get("not_wanted", [])
+    if not isinstance(declared, list):
+        _shape("settings.not_wanted", "must be a list of setting names")
+    for name in declared:
+        _text(name, "settings.not_wanted")
+    if len(set(declared)) != len(declared):
+        _shape("settings.not_wanted", "names a setting twice")
+    if declared:
+        import settings_preflight
+        known = settings_preflight.known_settings()
+        for name in declared:
+            if name in known or name.startswith(settings_preflight.OWNER_ONLY):
+                continue
+            shown = _printable(name) or "a name that cannot be shown"
+            _shape("settings.not_wanted",
+                   "%r is not a setting the preflight reads" % (shown,))
+    settings["not_wanted"] = list(declared)
     return settings
 
 

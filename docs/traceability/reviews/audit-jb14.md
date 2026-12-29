@@ -1,6 +1,6 @@
 # J-b r23 — S3-O62 (1620b76e) and S3-O64 (cfc76aee), read as an outsider
 
-Both read against `1938473a`. Own clone `C:/Dev/scratch/bvharness/lanes/s1/S2-P02/repo`; for the cuts it was detached at `1620b76e` (O62's head, an ancestor of nothing else in the train), `git status` empty before and after. No repair, no registry change, no commit. Drivers: `judge/jb14_cuts.py`, `judge/jb14_cuts2.py`; raw `83-*.txt` under `C:/Dev/scratch/o10`.
+Both read against `1938473a`. Own clone of the reader; for the cuts it was detached at `1620b76e` (O62's head, an ancestor of nothing else in the train), `git status` empty before and after. No repair, no registry change, no commit. Drivers: `judge/jb14_cuts.py`, `judge/jb14_cuts2.py`; raw outputs beside them.
 
 ## Findings, worst first
 
@@ -26,7 +26,7 @@ Both read against `1938473a`. Own clone `C:/Dev/scratch/bvharness/lanes/s1/S2-P0
 
 ### The parts that hash the changed file
 
-`lanes/s1/S3-train12-parts.md` lists 20 parts for `core/project_config.py` (the O62 section; the `adapters.py` and `kimi_install` sections are 0, and the `test_launch_gate.py` section belongs to O63, not to either commit read here). The file's part labels are one ahead of the registry index (verified at `1620b76e`: "CFG-1#1 mixed providers" is registry CFG-1#0, and so on) — the rows below keep the file's labels. O64's two product files (`core/remote_writes.py`, `packages/arguspilot/gov/wiring.py`) have no section in the file, so no part is cut for them here; the findings above are the whole reading of that commit.
+`S3-train12-parts.md` lists 20 parts for `core/project_config.py` (the O62 section; the `adapters.py` and `kimi_install` sections are 0, and the `test_launch_gate.py` section belongs to O63, not to either commit read here). The file's part labels are one ahead of the registry index (verified at `1620b76e`: "CFG-1#1 mixed providers" is registry CFG-1#0, and so on) — the rows below keep the file's labels. O64's two product files (`core/remote_writes.py`, `packages/arguspilot/gov/wiring.py`) have no section in the file, so no part is cut for them here; the findings above are the whole reading of that commit.
 
 Every node below was green before its cut (`83-*.txt`; the batch-2 nodes are in batch 1's baseline list).
 
