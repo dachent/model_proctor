@@ -253,7 +253,17 @@ class TransitionWrapper:
                 self._adapter, call, kind="status_write", target=key, body=note,
                 key=intent_key, ticket_key=ticket_key or key, state=state)
 
-        out = send()
+        try:
+            out = send()
+        except remote_writes.RemoteWriteRefused as exc:
+            # r29: the state it stood on moved (a person into a column of their
+            # own) -- nothing is sent, and the caller hears the reason as an
+            # outcome, not as a crash
+            return Outcome(key=key, requested=state, state=NOT_CONFIRMED,
+                           code=exc.code, sent=False, intent_key=intent_key,
+                           source_id=source, author_id=comment.author_id,
+                           evidence=capture,
+                           why="nothing was sent: %s" % (exc.detail or exc.code))
         intent = out.intent
         mismatch = _mismatch(collection, out, made.get("delivery"))
         if mismatch is not None:
