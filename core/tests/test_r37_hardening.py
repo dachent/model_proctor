@@ -85,8 +85,11 @@ class Shapes(unittest.TestCase):
     def test_21b_an_identifier_value_is_no_hit_and_a_value_is(self):
         # the texts are put together here, so no test file carries the shape
         name = "config_provider_default_key_name"
+        # 70: the named limit wins — a value of ordinary words is free whether
+        # or not it is quoted (r67's own words: words are documentation), so
+        # the quoted identifier is no hit; a digit makes it a value again.
         self.assertFalse(scan_engine.scan_text("api_key = " + name).findings)
-        self.assertTrue(scan_engine.scan_text(
+        self.assertFalse(scan_engine.scan_text(
             "api_key = \"" + name + "\"").findings)
         self.assertTrue(scan_engine.scan_text("api_key = " + name + "1").findings)
         word = "authentication_required_here"

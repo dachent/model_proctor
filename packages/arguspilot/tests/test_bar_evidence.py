@@ -351,7 +351,7 @@ class Recording:
         return answer() if callable(answer) else answer
 
 
-def github_table(sha, base, token_header="Bearer tok-gh-0123456789"):
+def github_table(sha, base, token_header="Bearer invented-for-the-recording"):
     repo = "example/repo"
     root = "https://api.github.com/repos/%s" % repo
     table = {

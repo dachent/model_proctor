@@ -56,6 +56,110 @@ POLICY_REFUSED = "policy_refused"
 # the matched text: findings keep only the rule name and the position.
 _WORD = "KEY"      # a name in the join: no constant folding (54)
 
+# ---------------------------------------------------------------------------
+# 69/70: three grammars, written once, shared by every assignment rule.
+#
+# A NAME is what a key is called: letters, digits, `_`, `-` and `.`
+# (`X-Api-Key-Prod`, `OAUTH_REFRESH_TOKEN`, `client-secret-live`). The pattern
+# takes the whole token in ONE greedy run and the credential word is looked for
+# in that token afterwards, in code: `[name]*word[name]*` tried the word at
+# every offset of a token and then rescanned the rest, so a run of `secret`
+# cost the square of its length (4k 0.09 s, 8k 0.39 s, 16k 1.41 s; 1 MiB an
+# hour). One run costs its own length once.
+_NAME = r"A-Za-z0-9_.\-"
+# The gap between a name, its sign and its value is ONE run: spaces (never a
+# line end), quotes of every kind, brackets and a backslash from escaped JSON.
+# The two sets are disjoint, so each character has exactly one way to match;
+# two runs beside each other would split a run of spaces in as many ways as it
+# has characters, which is the other half of the same fault.
+_H = r"[^\S\r\n]"
+_CLOSERS = r"[\"'\]\(\)\}\>]"
+# a backslash is in the gap only where it escapes a quote or a bracket: the
+# escaped-JSON form `\"api_key\": \"…\"`. A bare backslash ends the gap, so a
+# regex written as text (`bearer\s+…`) is not read as a name and a value.
+_ESC = r"\\[\\\"'\[\]]"
+_GAP = r"(?:%s|%s|%s)*" % (_H, _CLOSERS, _ESC)
+_SIGN = r"[=:][=:]*>?"
+
+
+def _name_word(words, piece=False):
+    """The token must carry this word — asserted in place, never rescanned (70).
+
+    An assignment rule takes the word ANYWHERE in the name token
+    (`mypassword`, `dbPassword`, `MYAPIKEY`, `PGPASSWORD`), so the assertion
+    walks the token from its start and stops at the first word it meets; that
+    is one pass, not a rescan, and it stays linear. The scheme rule
+    (bearer, token) needs the stronger form: the word must stand at the
+    token's start or after a separator, because `testbearer-` is a name and
+    not a scheme (71).
+
+    Consuming `[name]*word[name]*` instead made the engine retry the word at
+    every offset AND rescan the rest, which cost the square of a repeated
+    word; a rejected match found afterwards in code would also hide any real
+    hit inside its span.
+    """
+    if piece:
+        return r"(?=(?:[%s]*[._-])?(?:%s))" % (_NAME, words)
+    return r"(?=[%s]*?(?:%s))" % (_NAME, words)
+
+
+def _name_run():
+    """One token of name characters, taken whole and never given back.
+
+    `(?![NAME])` after the run makes it maximal: without it the engine could
+    end the name early and start the value inside the token
+    (`--access-tok` + `en=hunter2secret`).
+    """
+    return r"[%s]+(?![%s])" % (_NAME, _NAME)
+
+
+def _value(floor=16):
+    """One run with no space and no closing quote, from `floor` characters.
+
+    Dots and punctuation are part of a value (`SG.<16>.<22>`, `v2.<32>`,
+    `Kx9!mP4@vL7#nQ2$wR8%zT5`); a quote, an angle bracket, a backslash, a
+    space or a control character ends it — a binary blob therefore stops at
+    the first opcode byte instead of reading as text. It begins with a letter
+    or a digit — no credential begins with `[` or `(` — which keeps a regex or
+    a shell snippet in a note from reading as a token. Placeholders, markers
+    and code-shaped words are freed after the match, not by making this class
+    narrower.
+    """
+    return r"(?P<value>[A-Za-z0-9][^\s\\\"'`<>\x00-\x1f\x7f-\x9f]{%d,})" \
+        % (floor - 1)
+
+
+def _assigned(words, floor=16):
+    """A name, an assignment and a value; a flag's own space is an assignment.
+
+    Neither arm gives a character back inside a token: the word is one
+    assertion, the name is one run, the gap is one run, the value is one run.
+    """
+    return (r"(?i)(?<![%s])(?:%s(?P<keyname>%s)%s%s%s"
+            r"|-{1,3}%s(?P<flagname>%s)%s+%s)%s"
+            % (_NAME, _name_word(words), _name_run(), _GAP, _SIGN, _GAP,
+               _name_word(words), _name_run(), _H, _GAP, _value(floor)))
+
+
+# The credential words: what a name says the value is. `refresh`, `id` and
+# `signing` tokens belong here as much as the older spellings, and a bare
+# `secret` names a credential wherever it stands in the name.
+_CRED_WORDS = (
+    r"api[._-]?key|api[._-]?token|access[._-]?token|auth[._-]?token|"
+    r"bearer[._-]?token|refresh[._-]?token|id[._-]?token|"
+    r"client[._-]?secret|secret[._-]?key|access[._-]?key|"
+    r"private[._-]?key|signing[._-]?secret|webhook[._-]?(?:secret|token)|"
+    r"password|passwd|passphrase|credentials?|secret")
+
+# rule name -> the word its name token must carry (one assertion, 70)
+_NAME_WORDS = {
+    "provider-key-assignment": _CRED_WORDS,
+    "aws-secret-access-key": r"aws[._-]?secret[._-]?access[._-]?key",
+    "basic-auth": r"authorization",
+    "bearer-token": r"bearer|token",
+}
+
+
 RULES = (
     # 58: a letter or digit before a token is part of its name, `_` is a
     # separator — `\b` misses `prod_sk-…` (an underscore is a word character),
@@ -81,40 +185,33 @@ RULES = (
     # assembled: this module must not carry the shape its own rule names
     ("pgp-private-key",
      r"-----BEGIN PGP PRIVATE " + _WORD + " BLOCK-----"),
-    # 62: the same forms the table drives — JSON (`{"Authorization": "Basic …"}`),
-    # a header list, `curl -H`; the DECODED user:password decides, so ordinary
-    # words after Basic stay free
+    # 62/69: Basic, Bearer and `curl` in every form the table drives — a JSON
+    # string, a header list, `curl -H`, a dict subscript, escaped JSON. The
+    # name is one run and the word is checked in code (`_NAME_WORDS`), and the
+    # DECODED user:password decides for Basic, so ordinary words after `Basic`
+    # stay free.
     ("basic-auth",
-     r'(?i)[\\\"\']?authorization[\\\"\']*\s*[=:]\s*[\\\"\']*basic\s*[\\\"\']*'
-     r'(?P<value>[A-Za-z0-9+/=]{8,})'),
-    # 62: `curl -u`, and a URL that carries a user and a password before its host
+     (r"(?i)(?<![%s])%s(?P<keyname>%s)%s%s%sbasic%s%s"
+      % (_NAME, _name_word(_NAME_WORDS["basic-auth"]), _name_run(),
+         _GAP, _SIGN, _GAP, _GAP, _value(8)))),
+    # 62: `curl -u`, `--user`, `--user=`, no space after the flag, and a URL
+    # that carries a user and a password before its host. The flag arm is
+    # judged afterwards against the line it stands on (`curl` must be there),
+    # so a long flag list costs nothing and `docker -u` is not a curl.
     ("basic-credential",
-     r'(?i)(?:curl\s[^\n]{0,80}?(?<![A-Za-z0-9])'
-     r'(?:-u|--user)(?:[=\s]+)[\"\']?|'
-     r'(?<![A-Za-z0-9])[a-z][a-z0-9+.-]{1,12}://)'
-     r'(?P<value>[^:/\s@\"\']+:[^@\s/\"\']{3,})'),
-    # 62: the value follows a space in every real form (bare, JSON, a header
-    # list, curl -H); a quote is part of the text, not of the token
+     (r"(?i)(?<![%s])(?:(?:-{1,3}user|-u)(?:=%s*|%s*)|"
+      r"[a-z][a-z0-9+.-]{1,12}://)(?P<value>[^:/\\\s@\"']+:[^@\\\s/\"']{3,})"
+      % (_NAME, _H, _H))),
+    # 62/69/70: the scheme is a name token followed by a gap, one run each.
+    # `Token` is a scheme only as a flag or where `Authorization` names the
+    # header (`_bearer_ok`); a bare `token` in prose is no bearer.
     ("bearer-token",
-     r"(?i)(?<![A-Za-z0-9])bearer\s+"
-     r"(?P<value>[A-Za-z0-9._~+/=-]{20,})"),
-    # A closing quote or bracket between the name and the sign is part of the
-    # name's form (JSON, a dict, a subscript), and a space may sit before it.
-    # 67: a credential WORD anywhere in the assigned name — a prefix, a suffix,
-    # digits around it — because the name is the part that says what the value is
-    # (`FIREWORKS_API_KEY_PROD`, `AZURE_CLIENT_SECRET_V2`, `API_KEY_BACKUP`,
-    # `JIRA_API_TOKEN`). No trailing boundary: `_PROD` is part of the name.
+     (r"(?i)(?<![%s])%s(?P<keyname>%s)%s%s"
+      % (_NAME, _name_word(_NAME_WORDS["bearer-token"], piece=True),
+         _name_run(), _GAP, _value()))),
     ("aws-secret-access-key",
-     r'(?i)(?<![A-Za-z0-9_])[A-Za-z0-9_]*aws_?secret_?access_?key[A-Za-z0-9_]*'
-     r'\s*[\\"\'\]\)}]*\s*[=:]\s*[\\"\']*'
-     r'(?P<value>[A-Za-z0-9/+=]{40})'),
-    ("provider-key-assignment",
-     r'(?i)(?<![A-Za-z0-9_])[A-Za-z0-9_]*'
-     r'(?:api[_-]?key|apikey|api[_-]?token|access[_-]?token|auth[_-]?token|'
-     r'bearer[_-]?token|client[_-]?secret|secret[_-]?key|access[_-]?key|'
-     r'password|passwd|passphrase)[A-Za-z0-9_]*'
-     r'\s*[\\"\'\]\)}]*\s*[=:]\s*[\\"\']*'
-     r'(?P<value>[A-Za-z0-9_\-/+=]{20,})'),
+     _assigned(_NAME_WORDS["aws-secret-access-key"], floor=40)),
+    ("provider-key-assignment", _assigned(_CRED_WORDS)),
 )
 
 # Reviewed, whole-token false patterns (R24: a ticket key or another known
@@ -305,39 +402,44 @@ def _identifier_value(match, text, rule):
 
 # The invisible characters a copy can carry inside a token (61): stripped for
 # matching only, and the finding's place is the original text's.
-# 67: every invisible character of Unicode category Cf, not a hand-listed few:
-# a copy can put any of them inside a token. Stripped for matching only; the
-# finding's place stays the original text's. The ranges are the one source: the
-# matcher and the membership set are both built from them, so a per-character
-# test costs a hash lookup, never a regex call or a rebuilt set (68).
-_CF_RANGES = ((0x00AD, 0x00AD), (0x0600, 0x0605), (0x061C, 0x061C),
-              (0x06DD, 0x06DD), (0x070F, 0x070F), (0x08E2, 0x08E2),
-              (0x180E, 0x180E), (0x200B, 0x200F), (0x202A, 0x202E),
-              (0x2060, 0x2064), (0x2066, 0x206F), (0xFEFF, 0xFEFF),
-              (0xFFF9, 0xFFFB), (0x110BD, 0x110BD), (0x110CD, 0x110CD),
-              (0x13430, 0x13438), (0x1BCA0, 0x1BCA3), (0x1D173, 0x1D17A),
-              (0xE0001, 0xE0001), (0xE0020, 0xE007F))
-_CF_CLASS = "[" + "".join(
+# 67: every invisible character of Unicode category Cf, not a hand-listed few.
+# 69: and the default-ignorable characters that are not Cf — the combining
+# grapheme joiner U+034F, the variation selectors, the Hangul fillers, the
+# Mongolian and Khmer free variation selectors — because a copy carries those
+# inside a token just as well. The ranges are the one source: the matcher and
+# the membership set are both built from them, so a per-character test costs a
+# hash lookup, never a regex call or a rebuilt set (68).
+_IGNORABLE_RANGES = ((0x00AD, 0x00AD), (0x034F, 0x034F), (0x0600, 0x0605),
+                     (0x061C, 0x061C), (0x06DD, 0x06DD), (0x070F, 0x070F),
+                     (0x08E2, 0x08E2), (0x115F, 0x1160), (0x17B4, 0x17B5),
+                     (0x180B, 0x180E), (0x200B, 0x200F), (0x202A, 0x202E),
+                     (0x2060, 0x2064), (0x2066, 0x206F), (0x3164, 0x3164),
+                     (0xFE00, 0xFE0F), (0xFEFF, 0xFEFF), (0xFFA0, 0xFFA0),
+                     (0xFFF9, 0xFFFB), (0x110BD, 0x110BD), (0x110CD, 0x110CD),
+                     (0x13430, 0x13438), (0x1BCA0, 0x1BCA3), (0x1D173, 0x1D17A),
+                     (0xE0001, 0xE0001), (0xE0020, 0xE007F),
+                     (0xE0100, 0xE01EF))
+_IGNORABLE_CLASS = "[" + "".join(
     re.escape(chr(low)) if low == high
     else re.escape(chr(low)) + "-" + re.escape(chr(high))
-    for low, high in _CF_RANGES) + "]"
-_CF = re.compile(_CF_CLASS)
-_CF_SET = frozenset(chr(cp) for low, high in _CF_RANGES
-                    for cp in range(low, high + 1))
+    for low, high in _IGNORABLE_RANGES) + "]"
+_IGNORABLE = re.compile(_IGNORABLE_CLASS)
+_IGNORABLE_SET = frozenset(chr(cp) for low, high in _IGNORABLE_RANGES
+                           for cp in range(low, high + 1))
 
 
-def _cf_indexes(text):
+def _ignorable_indexes(text):
     """(stripped text, the kept original indexes or None).
 
-    None when the text carries no Cf character, so an ordinary file is read
-    once. The kept indexes are computed once here and handed to the caller:
-    rebuilding a set of dropped positions inside a per-character test made the
-    cost of a text with k invisibles k times its length (68).
+    None when the text carries no invisible character, so an ordinary file is
+    read once. The kept indexes are computed once here and handed to the
+    caller: rebuilding a set of dropped positions inside a per-character test
+    made the cost of a text with k invisibles k times its length (68).
     """
-    if _CF_SET.isdisjoint(text):
+    if _IGNORABLE_SET.isdisjoint(text):
         return text, None
-    kept = [i for i, ch in enumerate(text) if ch not in _CF_SET]
-    return _CF.sub("", text), kept
+    kept = [i for i, ch in enumerate(text) if ch not in _IGNORABLE_SET]
+    return _IGNORABLE.sub("", text), kept
 
 
 # 64: a pair of placeholders is documentation, not a credential — `${USER}`,
@@ -379,6 +481,13 @@ def _basic_has_secret(value):
     credential in plain text.
     """
     import base64
+    value = "".join(ch for ch in (value or "") if ch not in _IGNORABLE_SET)
+    pad = value.find("=")
+    if pad != -1:
+        # base64 ends at its own padding: text after it is not part of the value
+        while pad < len(value) and value[pad] == "=":
+            pad += 1
+        value = value[:pad]
     try:
         raw = base64.b64decode(value + "=" * (-len(value) % 4), validate=True)
         decoded = raw.decode("utf-8", "replace")
@@ -388,12 +497,48 @@ def _basic_has_secret(value):
     return bool(colon) and bool(user) and len(password.strip()) >= 3
 
 
+def _bearer_ok(name, match, text):
+    """`Bearer` anywhere; `Token` as a flag or under `Authorization` (69/70).
+
+    A line that ends with the word `token` and a long word on the next line is
+    no credential; `--token <value>` is a flag that names a credential; the
+    scheme `Token` otherwise belongs to an Authorization header.
+    """
+    lowered = (name or "").lower()
+    if "bearer" in lowered:
+        return True
+    if lowered.startswith("-"):
+        return True
+    line_start = text.rfind("\n", 0, match.start("value")) + 1
+    return "authorization" in text[line_start:match.start("value")].lower()
+
+
+def _curl_before(match, text):
+    """True when a `curl` command stands earlier on this match's own line (69).
+
+    The flag arm was once bounded to 80 characters of flags before `-u`, and a
+    longer flag list walked past it. Reading the line instead costs one pass per
+    match and keeps the rule linear; a `docker -u` on a line without `curl` is
+    no curl credential.
+    """
+    start = match.start("value")
+    line_start = text.rfind("\n", 0, start) + 1
+    return "curl" in text[line_start:start].lower()
+
+
+def _basic_credential_ok(match, text):
+    """A URL's own userinfo, or a user flag on a line that runs `curl` (69)."""
+    start = match.start("value")
+    head = text[max(0, start - 12):start]
+    return "://" in head or _curl_before(match, text)
+
+
 def _scan_one(text, allow, allow_markers, path, reviewed=None):
     # 63: BOTH readings are scanned — the original text and, only when an
     # invisible character is there, the text with category Cf stripped.
     # Stripping alone loses a key whose only separator is that character
     # (`note` + U+200B + key), so the union is taken, one finding per place.
-    stripped, kept = _cf_indexes(text)
+    stripped, kept = _ignorable_indexes(text)
     passes = [(text, None)]
     if kept is not None:
         passes.append((stripped, kept))
@@ -431,10 +576,18 @@ def _scan_one(text, allow, allow_markers, path, reviewed=None):
                         continue
                     if _placeholder_pair(value):
                         continue
+                    if not _basic_credential_ok(match, source):
+                        continue
                 elif value is not None:
+                    if rule == "bearer-token" and not _bearer_ok(
+                            match.groupdict().get("keyname"), match, source):
+                        continue
                     if _whole_token_marker(value, markers):
                         continue
-                    if rule in IDENTIFIER_RULES and _wordish(value):
+                    # 69: a bearer value that is only words is documentation,
+                    # judged as the assignment values are
+                    if (rule in IDENTIFIER_RULES or rule == "bearer-token") \
+                            and _wordish(value):
                         continue
                     if _identifier_value(match, source, rule):
                         continue

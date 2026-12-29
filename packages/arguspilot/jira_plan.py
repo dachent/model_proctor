@@ -1510,11 +1510,11 @@ def selftest():
             "CREDENTIAL_TOKEN_KEY"
         assert plan_shape_hit('{"client_secret": ' + _J + '"' + "a" * 22 + '"}') == \
             "CREDENTIAL_TOKEN_KEY"
-        assert plan_shape_hit("refresh_token = aaaaaaaaaaaaaaaaaaaaaa") == \
+        assert plan_shape_hit("refresh_token = " + fill) == \
             "CREDENTIAL_TOKEN_KEY"
-        assert plan_shape_hit('{"refreshToken": "aaaaaaaaaaaaaaaaaaaaaa"}') == \
+        assert plan_shape_hit('{"refreshToken": "' + fill + '"}') == \
             "CREDENTIAL_TOKEN_KEY"
-        assert plan_shape_hit("refreshToken = aaaaaaaaaaaaaaaaaaaaaa") == \
+        assert plan_shape_hit("refreshToken = " + fill) == \
             "CREDENTIAL_TOKEN_KEY"
         assert plan_shape_hit("oauth_token = " + fill) == \
             "CREDENTIAL_TOKEN_KEY"
@@ -1554,7 +1554,7 @@ def selftest():
                 "patient_ssn: SYNTH-0000001",
                 '{"token": "synthetic-token-value-12345678"}',
                 '{"authToken": "synthetic-authtoken-123456"}',
-                '{"id_token": "synthetic-id-token-12345678"}',
+                '{"id_token": "synthetic-id-token-' + _J + "12345678" + '"}',
                 # Provider-prefixed values are SPLIT into adjacent literals so
                 # GitHub push protection does not read a synthetic fixture as a
                 # real credential; the runtime value is unchanged.
@@ -1649,9 +1649,9 @@ def selftest():
             ("plan_shape_blocked: CREDENTIAL_TOKEN_KEY",
              plan + '\nconfig {"client_secret": ' + '"' + "a" * 22 + '"}\n'),
             ("plan_shape_blocked: CREDENTIAL_TOKEN_KEY",
-             plan + "\nrefreshToken: aaaaaaaaaaaaaaaaaaaaaa\n"),
+             plan + "\nrefreshToken: " + "a" * 22 + "\n"),
             ("plan_shape_blocked: CREDENTIAL_TOKEN_KEY",
-             plan + '\n{"refresh_token": "aaaaaaaaaaaaaaaaaaaaaa"}\n'),
+             plan + '\n{"refresh_token": "' + "a" * 22 + '"}\n'),
             ("plan_shape_blocked: CREDENTIAL_TOKEN_KEY",
              plan + "\noauth_token = " + "a" * 22 + "\n"),
             ("plan_shape_blocked: CREDENTIAL_TOKEN_KEY",
