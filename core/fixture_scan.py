@@ -177,15 +177,26 @@ def main(argv=None):
                            % len(hits)) if hits else "",
                 "hits": [{"path": path, "header": name} for path, name in hits],
                 "seen": seen, "roots": list(folders)}
+    if not seen:
+        # a check that read nothing proves nothing: an empty tree, a wrong
+        # folder or a repository with no fixture body is refused, never clean
+        document["ok"] = False
+        document["code"] = "fixture_scan_nothing_read"
+        document["detail"] = ("no file was read under %d root(s): an empty "
+                              "tree proves nothing" % len(folders))
     if args.json:
         print(json.dumps(document, indent=2))
+    elif not document["ok"]:
+        print("fixture_scan: %s" % (document["detail"],))
     elif hits:
         for path, name in hits:
             print("%s: %s" % (path, name))
     else:
         print("fixture_scan: %d file(s) read under %d root(s); no tool output"
               % (seen, len(folders)))
-    return 1 if hits else 0
+    if not document["ok"]:
+        return 2 if not hits else 1
+    return 0
 
 
 if __name__ == "__main__":

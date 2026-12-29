@@ -412,6 +412,33 @@ class FixtureOutputTest(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertTrue(json.loads(done.stdout)["ok"])
 
+    def test_a_walk_that_read_no_file_is_refused(self):
+        # STO-6 R24 (S3-O56 r24): a check that saw no file proves nothing. An
+        # empty tree, a wrong folder or a repository whose index names no
+        # fixture body is refused by the command itself, not reported clean.
+        here = str(ROOT / "core" / "fixture_scan.py")
+        folder = Path(tempfile.mkdtemp(prefix="fixture-empty-"))
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+        empty = subprocess.run(
+            [sys.executable, "-B", here, "--folder", str(folder), "--json"],
+            capture_output=True, text=True, timeout=180)
+        self.assertEqual(empty.returncode, 2, empty.stdout + empty.stderr)
+        answer = json.loads(empty.stdout)
+        self.assertEqual(answer["code"], "fixture_scan_nothing_read", answer)
+        self.assertEqual(answer["seen"], 0, answer)
+        repo = Path(tempfile.mkdtemp(prefix="fixture-repo-"))
+        self.addCleanup(shutil.rmtree, repo, ignore_errors=True)
+        git = subprocess.run(["git", "init", "-q", str(repo)],
+                             capture_output=True, text=True, timeout=180)
+        self.assertEqual(git.returncode, 0, git.stderr)
+        bare = subprocess.run(
+            [sys.executable, "-B", here, "--repo", str(repo), "--json"],
+            capture_output=True, text=True, timeout=180)
+        self.assertEqual(bare.returncode, 2, bare.stdout + bare.stderr)
+        answer = json.loads(bare.stdout)
+        self.assertEqual(answer["code"], "fixture_scan_nothing_read", answer)
+        self.assertEqual(answer["seen"], 0, answer)
+
     def test_every_header_matches_its_own_shape(self):
         """A header list emptied to go green, or one that sweeps in this
         repository's own `tool.result` events, is refused."""

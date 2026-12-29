@@ -33,7 +33,7 @@
         "args": [],
         "expect_exit": 0
       },
-      "note": "STO-6 R24: a fixture body is hand-written. The header list and the scan are the shipped module the tests import and CI and the pre-push gate list run; the seed plants one pasted transcript and is refused with the code, the twin is the same tree without it. A corpus row of the S-FX behaviour set may state the record shapes; a pasted block anywhere still fails."
+      "note": "STO-6 R24: a fixture body is hand-written. The header list and the scan are the shipped module the tests import and CI and the pre-push gate list run; the seed plants one pasted transcript and is refused with the code, the twin is the same tree without it. A corpus row of the S-FX behaviour set may state the record shapes; a pasted block anywhere still fails. r24: a walk that read no file is refused too (exit 2, `fixture_scan_nothing_read`) -- an empty tree, a wrong folder or a repository whose index names no fixture body is not a clean answer; the seed and the twin both read files, so neither changes."
     }
   ]
 }
