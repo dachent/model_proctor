@@ -855,7 +855,10 @@ def settle_writes(governor, at=None):
                         "state": getattr(intent, "state", None),
                         "sent": bool(getattr(one, "sent", False)),
                         "outcome": getattr(result, "outcome", None),
-                        "reason": str(getattr(one, "why", "") or "")[:200]})
+                        # r30: a refusal's own words (the store's code and its
+                        # pid list) are what a stuck row is read by; 200 cut
+                        # them off, so the room is one line of detail.
+                        "reason": str(getattr(one, "why", "") or "")[:800]})
     body = {"state": "swept", "open": len(pending), "tried": len(keys),
             "settled": settled}
     # r25 (6b): a ticket the platform answers under another key has moved. It is
