@@ -29,6 +29,7 @@ reason naming rules and counts only.
 
 Stdlib only, Python 3.10.
 """
+import bisect
 import json
 import os
 import re
@@ -520,22 +521,6 @@ def _basic_has_secret(value):
     return bool(colon) and bool(user) and len(password.strip()) >= 3
 
 
-def _bearer_ok(name, match, text):
-    """`Bearer` anywhere; `Token` as a flag or under `Authorization` (69/70).
-
-    A line that ends with the word `token` and a long word on the next line is
-    no credential; `--token <value>` is a flag that names a credential; the
-    scheme `Token` otherwise belongs to an Authorization header.
-    """
-    lowered = (name or "").lower()
-    if "bearer" in lowered:
-        return True
-    if lowered.startswith("-"):
-        return True
-    line_start = text.rfind("\n", 0, match.start("value")) + 1
-    return "authorization" in text[line_start:match.start("value")].lower()
-
-
 def _basic_span(match):
     """(value, start) of the arm that matched: curl's pair or a URL's (74)."""
     if match.groupdict().get("curl_value") is not None:
@@ -543,32 +528,97 @@ def _basic_span(match):
     return match.groupdict().get("value"), match.start("value")
 
 
-def _curl_before(text, start):
+_FIRST_NEEDLES = {"curl": re.compile(r"curl", re.I),
+                  "authorization": re.compile(r"authorization", re.I)}
+
+
+class _LineFacts(object):
+    """What the after-match checks read, once per line rather than per match (75).
+
+    `_curl_before` and `_bearer_ok` used to cut the line from its start at
+    every match, which cost the square of one long line (a megabyte of
+    `-u a:bbb ` took about ninety seconds). The line starts are already
+    sorted, and the first `curl` and the first `authorization` of each line are
+    found once and kept; a match asks its own line, and for a command continued
+    with a backslash the lines above it, twenty at most.
+    """
+
+    def __init__(self, text, starts):
+        self.text = text
+        self.starts = starts
+        self._first = {}
+        self._continued = {}
+
+    def index(self, position):
+        return bisect.bisect_right(self.starts, position) - 1
+
+    def begin(self, index):
+        return self.starts[index]
+
+    def end(self, index):
+        return (self.starts[index + 1] - 1
+                if index + 1 < len(self.starts) else len(self.text))
+
+    def first(self, needle, index):
+        key = (needle, index)
+        if key not in self._first:
+            found = _FIRST_NEEDLES[needle].search(self.text, self.begin(index),
+                                                  self.end(index))
+            self._first[key] = found.start() if found else -1
+        return self._first[key]
+
+    def continued_above(self, index):
+        """True when the line at `index` ends with a backslash: a broken command."""
+        if index not in self._continued:
+            self._continued[index] = (
+                self.text[self.begin(index):self.end(index)].rstrip()
+                .endswith("\\"))
+        return self._continued[index]
+
+
+def _curl_before(facts, start):
     """True when a `curl` command stands before this flag — over continued lines.
 
     69: the flag arm was once bounded to 80 characters of flags before `-u`,
-    and a longer flag list walked past it; reading the line costs one pass per
-    match. 74: a shell command may be broken with a trailing backslash, so the
-    lines above it are read too, twenty at most: `curl -sS \\` and then
-    `-u user:pw` on the next line is one command.
+    and a longer flag list walked past it. 74: a shell command may be broken
+    with a trailing backslash, so the lines above it are read too, twenty at
+    most. 75: a line's first `curl` is read from `_LineFacts`, once per line —
+    never the line from its start at every match.
     """
-    line_start = text.rfind("\n", 0, start) + 1
-    parts = [text[line_start:start]]
-    while line_start > 0 and len(parts) <= 20:
-        before = text.rfind("\n", 0, line_start - 1) + 1
-        previous = text[before:line_start]
-        if not previous.rstrip().endswith("\\"):
-            break
-        parts.insert(0, previous)
-        line_start = before
-    return "curl" in "".join(parts).lower()
+    index = facts.index(start)
+    found = facts.first("curl", index)
+    if found != -1 and found < start:
+        return True
+    for _step in range(20):
+        index -= 1
+        if index < 0 or not facts.continued_above(index):
+            return False
+        if facts.first("curl", index) != -1:
+            return True
+    return False
 
 
-def _basic_credential_ok(match, text):
+def _basic_credential_ok(facts, start):
     """A URL's own userinfo, or a user flag in a command that runs `curl`."""
-    _value_text, start = _basic_span(match)
-    head = text[max(0, start - 12):start]
-    return "://" in head or _curl_before(text, start)
+    head = facts.text[max(0, start - 12):start]
+    return "://" in head or _curl_before(facts, start)
+
+
+def _bearer_ok(name, facts, start):
+    """`Bearer` anywhere; `Token` as a flag or under `Authorization` (69/70/75).
+
+    A line that ends with the word `token` and a long word on the next line is
+    no credential; `--token <value>` is a flag that names a credential; the
+    scheme `Token` otherwise belongs to an Authorization header, whose first
+    place on the line `_LineFacts` finds once.
+    """
+    lowered = (name or "").lower()
+    if "bearer" in lowered:
+        return True
+    if lowered.startswith("-"):
+        return True
+    found = facts.first("authorization", facts.index(start))
+    return found != -1 and found < start
 
 
 def _scan_one(text, allow, allow_markers, path, reviewed=None):
@@ -585,6 +635,7 @@ def _scan_one(text, allow, allow_markers, path, reviewed=None):
     findings = []
     seen = set()
     for source, indexes in passes:
+        facts = _LineFacts(source, _line_starts(source))
         allow_spans = [match.span() for _name, allow_re in allow_patterns
                        for match in allow_re.finditer(source)]
         for rule, pattern in _COMPILED:
@@ -616,11 +667,12 @@ def _scan_one(text, allow, allow_markers, path, reviewed=None):
                         continue
                     if _placeholder_pair(value):
                         continue
-                    if not _basic_credential_ok(match, source):
+                    if not _basic_credential_ok(facts, _basic_span(match)[1]):
                         continue
                 elif value is not None:
                     if rule == "bearer-token" and not _bearer_ok(
-                            match.groupdict().get("keyname"), match, source):
+                            match.groupdict().get("keyname"), facts,
+                            match.start("value")):
                         continue
                     if _whole_token_marker(value, markers):
                         continue
