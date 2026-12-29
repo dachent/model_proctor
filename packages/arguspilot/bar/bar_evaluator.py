@@ -55,61 +55,86 @@ TIERS = ("T0", "T1", "T2", "T3")
 #: an issue by using one of the supported keywords ... close, closes, closed,
 #: fix, fixes, fixed, resolve, resolves, resolved" followed by the issue's number.
 COMMIT_WORDS = (
-    # Bitbucket Cloud, the Issues service's table, word by word.
-    ("resolve an issue", "bitbucket", "close", "close #845"),
-    ("resolve an issue", "bitbucket", "closes", "closes #845"),
-    ("resolve an issue", "bitbucket", "closed", "closed #845"),
-    ("resolve an issue", "bitbucket", "closing", "closing #845"),
-    ("resolve an issue", "bitbucket", "fix", "fix bug #89"),
-    ("resolve an issue", "bitbucket", "fixed", "fixed #89"),
-    ("resolve an issue", "bitbucket", "fixes", "fixes issue #746"),
-    ("resolve an issue", "bitbucket", "fixing", "fixing #89"),
-    ("resolve an issue", "bitbucket", "resolve", "resolve #3117"),
-    ("resolve an issue", "bitbucket", "resolves", "resolves #3117"),
-    ("resolve an issue", "bitbucket", "resolved", "resolved #3117"),
-    ("resolve an issue", "bitbucket", "resolving", "resolving #3117"),
-    ("reopen an issue", "bitbucket", "reopen", "reopen #746"),
-    ("reopen an issue", "bitbucket", "reopens", "reopens #746"),
-    ("reopen an issue", "bitbucket", "reopening", "reopening #78"),
-    ("mark an issue on hold", "bitbucket", "hold", "hold #123"),
-    ("mark an issue on hold", "bitbucket", "holds", "holds #123"),
-    ("mark an issue on hold", "bitbucket", "holding", "holding #123"),
-    ("mark an issue wontfix", "bitbucket", "wontfix", "wontfix #12"),
-    ("mark an issue invalid", "bitbucket", "invalidate", "invalidate #45"),
-    ("mark an issue invalid", "bitbucket", "invalidates", "invalidates #45"),
-    ("mark an issue invalid", "bitbucket", "invalidated", "invalidated #45"),
-    ("mark an issue invalid", "bitbucket", "invalidating", "invalidating #45"),
+    # Bitbucket Cloud, the Issues service's table, word by word. The fifth value
+    # is `acts`: a word that **changes an issue's state** is a smart commit the
+    # bar refuses; a word that only **links** a changeset to an issue
+    # ("link to a changeset for the issue") changes nothing, and a PR text
+    # "see #206" is ordinary work (r44).
+    ("resolve an issue", "bitbucket", "close", "close #845", True),
+    ("resolve an issue", "bitbucket", "closes", "closes #845", True),
+    ("resolve an issue", "bitbucket", "closed", "closed #845", True),
+    ("resolve an issue", "bitbucket", "closing", "closing #845", True),
+    ("resolve an issue", "bitbucket", "fix", "fix bug #89", True),
+    ("resolve an issue", "bitbucket", "fixed", "fixed #89", True),
+    ("resolve an issue", "bitbucket", "fixes", "fixes issue #746", True),
+    ("resolve an issue", "bitbucket", "fixing", "fixing #89", True),
+    ("resolve an issue", "bitbucket", "resolve", "resolve #3117", True),
+    ("resolve an issue", "bitbucket", "resolves", "resolves #3117", True),
+    ("resolve an issue", "bitbucket", "resolved", "resolved #3117", True),
+    ("resolve an issue", "bitbucket", "resolving", "resolving #3117", True),
+    ("reopen an issue", "bitbucket", "reopen", "reopen #746", True),
+    ("reopen an issue", "bitbucket", "reopens", "reopens #746", True),
+    ("reopen an issue", "bitbucket", "reopening", "reopening #78", True),
+    ("mark an issue on hold", "bitbucket", "hold", "hold #123", True),
+    ("mark an issue on hold", "bitbucket", "holds", "holds #123", True),
+    ("mark an issue on hold", "bitbucket", "holding", "holding #123", True),
+    ("mark an issue wontfix", "bitbucket", "wontfix", "wontfix #12", True),
+    ("mark an issue invalid", "bitbucket", "invalidate", "invalidate #45", True),
+    ("mark an issue invalid", "bitbucket", "invalidates", "invalidates #45",
+     True),
+    ("mark an issue invalid", "bitbucket", "invalidated", "invalidated #45",
+     True),
+    ("mark an issue invalid", "bitbucket", "invalidating", "invalidating #45",
+     True),
     ("link to a changeset for the issue", "bitbucket", "addresses",
-     "addresses #55"),
-    ("link to a changeset for the issue", "bitbucket", "re", "re bug #55"),
+     "addresses #55", False),
+    ("link to a changeset for the issue", "bitbucket", "re", "re bug #55",
+     False),
     ("link to a changeset for the issue", "bitbucket", "references",
-     "references #55"),
-    ("link to a changeset for the issue", "bitbucket", "ref", "ref #55"),
-    ("link to a changeset for the issue", "bitbucket", "refs", "refs #55"),
-    ("link to a changeset for the issue", "bitbucket", "see", "see #34 and #456"),
-    # GitHub, the closing keywords (the table's own list).
-    ("link a pull request to an issue", "github", "close", "close #12"),
-    ("link a pull request to an issue", "github", "closes", "closes #12"),
-    ("link a pull request to an issue", "github", "closed", "closed #12"),
-    ("link a pull request to an issue", "github", "fix", "fix #12"),
-    ("link a pull request to an issue", "github", "fixes", "fixes #12"),
-    ("link a pull request to an issue", "github", "fixed", "fixed #12"),
-    ("link a pull request to an issue", "github", "resolve", "resolve #12"),
-    ("link a pull request to an issue", "github", "resolves", "resolves #12"),
-    ("link a pull request to an issue", "github", "resolved", "resolved #12"),
+     "references #55", False),
+    ("link to a changeset for the issue", "bitbucket", "ref", "ref #55", False),
+    ("link to a changeset for the issue", "bitbucket", "refs", "refs #55",
+     False),
+    ("link to a changeset for the issue", "bitbucket", "see",
+     "see #34 and #456", False),
+    # GitHub, the closing keywords: each closes the linked issue on merge.
+    ("link a pull request to an issue", "github", "close", "close #12", True),
+    ("link a pull request to an issue", "github", "closes", "closes #12", True),
+    ("link a pull request to an issue", "github", "closed", "closed #12", True),
+    ("link a pull request to an issue", "github", "fix", "fix #12", True),
+    ("link a pull request to an issue", "github", "fixes", "fixes #12", True),
+    ("link a pull request to an issue", "github", "fixed", "fixed #12", True),
+    ("link a pull request to an issue", "github", "resolve", "resolve #12",
+     True),
+    ("link a pull request to an issue", "github", "resolves", "resolves #12",
+     True),
+    ("link a pull request to an issue", "github", "resolved", "resolved #12",
+     True),
 )
 
 
 def _words(platform):
-    """One platform's own words, in the table's order."""
-    return tuple(word for _action, one, word, _text in COMMIT_WORDS
-                 if one == platform)
+    """One platform's words that **act**, in the table's order (r44).
+
+    A word that only links a changeset to an issue changes nothing on it, so it
+    is no smart commit and no marker is built from it; the table keeps it (with
+    `acts=False`) so the test can show it is documented and not refused.
+    """
+    return tuple(word for _action, one, word, _text, acts in COMMIT_WORDS
+                 if one == platform and acts)
 
 
-#: The Bitbucket shape: the word, an optional `issue`/`bug`/`ticket`, then the
+def _link_words(platform):
+    """One platform's words that only link, in the table's order (r44)."""
+    return tuple(word for _action, one, word, _text, acts in COMMIT_WORDS
+                 if one == platform and not acts)
+
+
+#: The Bitbucket shape: the acting word, an optional colon (with or without a
+#: space after it, as GitHub's), an optional `issue`/`bug`/`ticket`, then the
 #: number -- and, as the page states, the keyword is case insensitive.
 _BITBUCKET_COMMAND = re.compile(
-    r"\b(?:%s)\s+(?:(?:issue|bug|ticket)\s+)?#\d+\b"
+    r"\b(?:%s)\s*:?\s*(?:(?:issue|bug|ticket)\s+)?#\d+\b"
     % "|".join(sorted(_words("bitbucket"), key=len, reverse=True)),
     re.IGNORECASE)
 #: The GitHub shape: the word, an optional colon (a colon WITHOUT a space after
@@ -129,13 +154,15 @@ MARKERS = (
      "colon with or without a space after it, and a repository or an address "
      "before the number"),
     ("smart_commit", _BITBUCKET_COMMAND,
-     "Bitbucket Cloud: the Issues service's `<command> <issue id>` table, every "
-     "word (resolve: close, closes, closed, closing, fix, fixed, fixes, fixing, "
-     "resolve, resolves, resolved, resolving; reopen: reopen, reopens, "
-     "reopening; hold: hold, holds, holding; wontfix; invalid: invalidate, "
-     "invalidates, invalidated, invalidating; link: addresses, re, references, "
-     "ref, refs, see), an optional issue/bug/ticket before the number, and case "
-     "insensitive keywords as the page states"),
+     "Bitbucket Cloud: the Issues service's `<command> <issue id>` table -- the "
+     "words that ACT on an issue (resolve: close, closes, closed, closing, fix, "
+     "fixed, fixes, fixing, resolve, resolves, resolved, resolving; reopen: "
+     "reopen, reopens, reopening; hold: hold, holds, holding; wontfix; invalid: "
+     "invalidate, invalidates, invalidated, invalidating), an optional colon with "
+     "or without a space, an optional issue/bug/ticket before the number, and "
+     "case insensitive keywords as the page states. The page's link words "
+     "(addresses, re, references, ref, refs, see) change nothing on an issue and "
+     "are documented in the table with `acts=False`, never refused (r44)"),
     ("smart_commit",
      re.compile(r"\b(?i:%s)\s+#(?:comment|time|[A-Za-z][A-Za-z0-9_-]+)\b"
                 % project_config.KEY_PATTERNS["jira"]),

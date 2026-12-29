@@ -246,14 +246,40 @@ class DocumentedWords(Base):
                                "started_at": "2026-12-24T10:00:00Z"},
                           approvals=["owner-acct", "gov-bot"], **over)
 
-    def test_every_documented_word_refuses(self):
-        for action, platform, word, example in evaluator.COMMIT_WORDS:
-            with self.subTest(platform=platform, word=word):
+    def test_every_acting_word_refuses_and_every_link_word_does_not(self):
+        """r44: refused is what ACTS. A link word (`see #206`) changes nothing
+        on an issue and is ordinary work; a word that changes its state is the
+        smart commit the bar refuses."""
+        acting, linking = [], []
+        for action, platform, word, example, acts in evaluator.COMMIT_WORDS:
+            if acts:
+                acting.append((action, platform, word, example))
+            else:
+                linking.append((action, platform, word, example))
+        self.assertTrue(acting and linking, (len(acting), len(linking)))
+        for action, platform, word, example in acting:
+            with self.subTest(platform=platform, word=word, acts=True):
                 done = self.cli(self.green(commit_message=example))
                 self.assertEqual(done.returncode, 1,
                                  (action, word, done.stdout, done.stderr))
                 self.assertIn("smart_commit", document(done)["codes"],
                               (action, word))
+        for action, platform, word, example in linking:
+            with self.subTest(platform=platform, word=word, acts=False):
+                done = self.cli(self.green(commit_message=example))
+                self.assertEqual(done.returncode, 0,
+                                 (action, word, done.stdout, done.stderr))
+                self.assertNotIn("smart_commit", document(done)["codes"],
+                                 (action, word))
+
+    def test_a_bare_reference_in_a_pull_request_text_is_not_refused(self):
+        """r44: `see #206` in the body or the title is work, not a smart commit."""
+        for text in ("see #206", "addresses #206", "references #206",
+                     "ref #206", "refs #206", "re #206"):
+            with self.subTest(text=text):
+                done = self.cli(self.green(pr_body=text))
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertNotIn("smart_commit", document(done)["codes"])
 
     def test_the_table_names_every_action_the_page_documents(self):
         actions = {one[0] for one in evaluator.COMMIT_WORDS
@@ -267,9 +293,16 @@ class DocumentedWords(Base):
         words = {one[2] for one in evaluator.COMMIT_WORDS}
         for word in ("reopen", "hold", "wontfix", "invalidate", "see"):
             self.assertIn(word, words)
+        # r44: only the link action's words do not act
+        for action, platform, word, _example, acts in evaluator.COMMIT_WORDS:
+            self.assertEqual(acts,
+                             action != "link to a changeset for the issue",
+                             (action, platform, word))
 
     def test_a_colon_without_a_space_is_the_same_keyword(self):
-        for text in ("fixes:#12", "closes:#12", "resolve:#12"):
+        for text in ("fixes:#12", "closes:#12", "resolve:#12",
+                     "wontfix:#12", "reopen:#746", "hold:#123",
+                     "invalidates:#45", "closes:bug #12"):
             with self.subTest(text=text):
                 done = self.cli(self.green(commit_message=text))
                 self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
