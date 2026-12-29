@@ -869,6 +869,34 @@ class _LedgerBase(Base):
         world.update(over)
         return world
 
+    def refused_by_the_version(self, call):
+        """A send refused by the row's version: an outcome or a raised refusal."""
+        try:
+            out = call()
+        except Exception as exc:                     # noqa: BLE001 - named below
+            self.assertIn("duplicate_event", str(exc))
+            return None
+        self.assertFalse(out.confirmed, out)
+        # the rule is "not confirmed, nothing sent": a named refusal or an
+        # outcome, whichever side the writer states it on
+        self.assertTrue(str(out.why or "").strip(), out)
+        return out
+
+    def restarted(self, roots, policy=None):
+        """A writer whose clock is past the settle window (the retry's own)."""
+        import lease_store
+        import remote_writes
+        import time as _time
+        later = _time.time() + 3600
+        return remote_writes.RemoteWriter(
+            roots.db, lane="s3j/probe",
+            policy=policy or {"scan": "secret-engine/v1", "fail_closed": False},
+            repo="example/name", settle_seconds=30,
+            sleep=lambda seconds: None,
+            lease_store=lease_store.LeaseStore(
+                roots.db, clock=lambda: remote_writes._iso(later)),
+            clock=lambda: later)
+
     def project(self, owner_comment=None):
         import gov_kit
         import grant_register
@@ -1138,10 +1166,11 @@ class ClosingToDone(_LedgerBase):
         restart = self.restarted(roots, double, gated)
         self.addCleanup(restart.close)
         restart.reconcile(gated)
-        again = self.close(self.wrapper(double, gated, restart, register),
-                           "bvh:close-3")
-        self.assertTrue(again.confirmed,
-                        "%s %s %s" % (again.state, again.code, again.why))
+        # the row stands on In Progress and the platform now reads Done: a write
+        # is not re-based by reading again, and nothing is sent
+        self.refused_by_the_version(
+            lambda: self.close(self.wrapper(double, gated, restart, register),
+                               "bvh:close-3"))
         self.assertEqual(len(double._history_rows.get(self.TICKET) or []), 1)
 
 
@@ -1231,11 +1260,13 @@ class AutomationScopes(Base):
                          ("absent", "1 enabled"), stated)
 
     def test_another_projects_rule_only_is_a_listing_that_was_read(self):
+        # the lead's ruling (r39): read completely, no rule reaches this
+        # project -- that IS the proof, and the value is empty
         adapter = self.adapter([self.rule(
             scopes=["ari:cloud:jira:%s:project/10002" % self.CLOUD])])
         stated = self.setting(adapter)
         self.assertEqual(stated.get("transition_automations_off"),
-                         ("present", "no enabled rule"), stated)
+                         ("present", ""), stated)
 
     def test_a_next_link_without_a_query_part_is_unknown(self):
         adapter = self.adapter(self.many(last_state="ENABLED"),
@@ -1363,12 +1394,10 @@ class OldMove(_LedgerBase):
             clock=lambda: later)
         self.addCleanup(restart.close)
         restart.reconcile(gated)
-        again = self.close(transition_wrapper.TransitionWrapper(
-            restart, gated, owner_account="agent", register=register),
-            "bvh:old-move-1")
-        self.assertFalse(again.confirmed,
-                         "somebody else's move was confirmed as ours: %r"
-                         % (again,))
+        self.refused_by_the_version(
+            lambda: self.close(transition_wrapper.TransitionWrapper(
+                restart, gated, owner_account="agent", register=register),
+                "bvh:old-move-1"))
         moves = [one for one in double._history_rows.get(self.TICKET) or []
                  if one.get("by") == "harness-bot"]
         self.assertEqual(len(moves), 0, moves)
@@ -1461,6 +1490,71 @@ class LandedNoteLost(_LedgerBase):
         self.assertIn("moved", str(outcomes[0].why or "").lower(),
                       outcomes[0])
         self.assertFalse(outcomes[0].sent, outcomes[0])
+
+
+class HeldByAPerson(_LedgerBase):
+    """A person moved the ticket to HELD while our close was open (r29 2).
+
+    Our attempt wrote nothing; a person put PROJ-7 on HELD; the restart's retry
+    must send nothing -- `expected_version` is the state the intent stood on, and
+    a state a person chose is not ours to move. Today the absence rule reads a
+    ticket in neither the old nor the intended state as absent, and a later send
+    moves it out of HELD.
+    """
+
+    TICKET = "PROJ-7"
+    RECORD = "abcdef012345"
+
+    def world(self, **over):
+        world = super().world(**over)
+        world["statuses"].append({"id": "5", "name": "HELD",
+                                  "category": "indeterminate"})
+        world["projects"]["PROJ"]["issue_types"][0]["statuses"].append(
+            {"id": "5", "name": "HELD",
+             "statusCategory": {"key": "indeterminate"}})
+        world["workflow_statuses"].append(
+            {"id": "5", "name": "HELD", "reference": "5",
+             "category": "indeterminate"})
+        world["workflows"][0]["statuses"].append({"reference": "5"})
+        world.setdefault("transitions", {}).setdefault("HELD", [])
+        return world
+
+    def close(self, wrapper, intent_key):
+        return wrapper.transition(self.TICKET, "DONE",
+                                  source_id="jira:comment:1000",
+                                  intent_key=intent_key, ticket_key=self.TICKET,
+                                  record_hash=self.RECORD)
+
+    def test_a_state_a_person_chose_is_never_moved_by_us(self):
+        import transition_wrapper
+        roots, _conn, double, _gate, gated, writer, register = self.project(
+            owner_comment={"body": "DONE %s %s" % (self.TICKET, self.RECORD),
+                           "by": "agent"})
+        double.transition_failures = 1          # our attempt wrote nothing
+        wrapper = transition_wrapper.TransitionWrapper(
+            writer, gated, owner_account="agent", register=register)
+        first = self.close(wrapper, "bvh:held-1")
+        self.assertFalse(first.confirmed, first)
+        # a person moves it to HELD while our close is open
+        double.issues[self.TICKET]["fields"]["status"] = {"name": "HELD"}
+        double._history_rows.setdefault(self.TICKET, []).append(
+            {"field": "status", "from": "In Progress", "to": "HELD",
+             "by": "agent"})
+        double.advance()
+        writes = lambda: [one for one in double.calls if one[0] == "POST"
+                          and "transitions" in one[1]]
+        before = len(writes())
+        restart = self.restarted(roots)
+        self.addCleanup(restart.close)
+        restart.reconcile(gated)
+        self.refused_by_the_version(
+            lambda: self.close(transition_wrapper.TransitionWrapper(
+                restart, gated, owner_account="agent", register=register),
+                "bvh:held-1"))
+        self.assertEqual(len(writes()), before,
+                         "the ticket was moved out of HELD by our retry")
+        self.assertEqual(double.issues[self.TICKET]["fields"]["status"]["name"],
+                         "HELD")
 
 
 class AutomationSummary(Base):
