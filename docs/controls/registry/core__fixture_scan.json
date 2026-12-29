@@ -1,0 +1,39 @@
+{
+  "schema": "bvh.controls.registry/1",
+  "module": "core/fixture_scan.py",
+  "controls": [
+    {
+      "id": "sto-6-fixture-tool-output",
+      "requirement": "STO-6",
+      "owner_step": "S3-O56",
+      "module": "core/fixture_scan.py",
+      "state": "live",
+      "acceptance_test": "core/tests/test_scan_engine.py::FixtureOutputTest::test_the_shipped_check_refuses_a_planted_fixture",
+      "entry_point": [
+        "python",
+        "{repo}/core/fixture_scan.py",
+        "--folder",
+        "{tree}",
+        "--json"
+      ],
+      "seed": {
+        "files": {
+          "case.md": "one case, hand-written, no tool text\n",
+          "pasted.md": "a case\n<function_results>\n{\"ok\": true}\n</function_results>\n"
+        },
+        "args": [],
+        "expect_exit": 1,
+        "expect_code": "fixture_tool_output"
+      },
+      "twin": {
+        "files": {
+          "case.md": "one case, hand-written, no tool text\n",
+          "another.md": "a second case, also hand-written\n"
+        },
+        "args": [],
+        "expect_exit": 0
+      },
+      "note": "STO-6 R24: a fixture body is hand-written. The header list and the scan are the shipped module the tests import and CI and the pre-push gate list run; the seed plants one pasted transcript and is refused with the code, the twin is the same tree without it. A corpus row of the S-FX behaviour set may state the record shapes; a pasted block anywhere still fails. r24: a walk that read no file is refused too (exit 2, `fixture_scan_nothing_read`) -- an empty tree, a wrong folder or a repository whose index names no fixture body is not a clean answer; the seed and the twin both read files, so neither changes."
+    }
+  ]
+}

@@ -533,6 +533,32 @@ class MergedSide(gov_kit.GovCase):
                          "one page, after a restart")
         self.assertEqual(len(sink.keys), 1, sink.keys)
 
+    def test_a_landed_batch_attributes_its_merges_and_the_fact_survives_a_restart(self):
+        # LED-4#5, its own node: the attribution itself, not only its
+        # consequence. `_batch_numbers` names the numbers a batch's `merges`
+        # landed, `_train` adds them to `_landed`, `_save` writes them to the
+        # bar's `landed`, and the next process reads that list back. Cut any of
+        # those three and this node is red where the "never paged outside"
+        # nodes could still pass by reading nothing.
+        state, host, base = self.world("github")
+        five = self.merge(state, base, "2026-12-02T00:00:00Z")
+        folder, state_root = self.root()
+        sink = Sink(os.path.join(folder, "pages.json"))
+        hook = self.hook(host, base, state_root, sink)
+        hook._merged_from[base] = host_module.iso_at("2026-12-01T00:00:00Z")
+        self.land(state_root, [five], folder)
+        hook.tick(now=self.moment("2026-12-03T00:00:00Z"))
+        self.assertEqual(hook._landed, {five},
+                         "the batch's record named a merge and it was not kept")
+        saved = json.loads(Path(state_root, "bar-drift.json").read_text(
+            encoding="utf-8"))["bar"]
+        self.assertIn(five, [int(one) for one in saved.get("landed") or ()],
+                      "the attribution was not written for the next process")
+        after = self.hook(host, base, state_root, sink)
+        after.tick(now=self.moment("2026-12-03T01:00:00Z"))
+        self.assertIn(five, after._landed,
+                      "a restarted governor did not read the landed fact back")
+
     def test_a_kill_between_the_page_and_the_save_loses_nothing(self):
         """Point 5: the watermark moves after the pages, and the key is stable."""
         state, host, base = self.world("github")
