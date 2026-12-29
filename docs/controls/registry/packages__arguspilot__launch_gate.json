@@ -35,7 +35,7 @@
         "files_from_digest": {
           ".githooks/pre-push": "38674985a78049f38b0f97c68e0dcfeede4838da7c07e307d1b5e195e4bc4379",
           "core/hooks_check.py": "5709bb287aa3cb48025fd0598fc986510c9e87d2d8a297a444184bdb3a226684",
-          "core/scan_engine.py": "e32fdb4995339b4a6f76dd11ed618ba22212845fc28b506c005d31998604222b"
+          "core/scan_engine.py": "9a187723f466d3f63da0b33e2b740b92f1e0c0556846899121a852ca44ac2314"
         }
       },
       "twin": {
@@ -55,7 +55,7 @@
         "files_from_digest": {
           ".githooks/pre-push": "38674985a78049f38b0f97c68e0dcfeede4838da7c07e307d1b5e195e4bc4379",
           "core/hooks_check.py": "5709bb287aa3cb48025fd0598fc986510c9e87d2d8a297a444184bdb3a226684",
-          "core/scan_engine.py": "e32fdb4995339b4a6f76dd11ed618ba22212845fc28b506c005d31998604222b"
+          "core/scan_engine.py": "9a187723f466d3f63da0b33e2b740b92f1e0c0556846899121a852ca44ac2314"
         }
       },
       "acceptance_test": "packages/arguspilot/tests/test_launch_gate.py::Refusal::test_a_missing_component_is_named_and_the_exit_is_documented",
@@ -94,7 +94,7 @@
         "files_from_digest": {
           ".githooks/pre-push": "38674985a78049f38b0f97c68e0dcfeede4838da7c07e307d1b5e195e4bc4379",
           "core/hooks_check.py": "5709bb287aa3cb48025fd0598fc986510c9e87d2d8a297a444184bdb3a226684",
-          "core/scan_engine.py": "e32fdb4995339b4a6f76dd11ed618ba22212845fc28b506c005d31998604222b"
+          "core/scan_engine.py": "9a187723f466d3f63da0b33e2b740b92f1e0c0556846899121a852ca44ac2314"
         }
       },
       "twin": {
@@ -115,7 +115,7 @@
         "files_from_digest": {
           ".githooks/pre-push": "38674985a78049f38b0f97c68e0dcfeede4838da7c07e307d1b5e195e4bc4379",
           "core/hooks_check.py": "5709bb287aa3cb48025fd0598fc986510c9e87d2d8a297a444184bdb3a226684",
-          "core/scan_engine.py": "e32fdb4995339b4a6f76dd11ed618ba22212845fc28b506c005d31998604222b"
+          "core/scan_engine.py": "9a187723f466d3f63da0b33e2b740b92f1e0c0556846899121a852ca44ac2314"
         }
       },
       "acceptance_test": "packages/arguspilot/tests/test_launch_gate.py::Surfaces::test_an_enabled_surface_without_a_producer_refuses",

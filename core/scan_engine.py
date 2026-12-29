@@ -73,7 +73,12 @@ _NAME = r"A-Za-z0-9_.\-"
 # two runs beside each other would split a run of spaces in as many ways as it
 # has characters, which is the other half of the same fault.
 _H = r"[^\S\r\n]"
-_CLOSERS = r"[\"'\]\(\)\}\>]"
+# 73: a backtick and a Markdown `*` stand where a name or a value is marked
+# up (`API_KEY`: `…`, **password:** …), so the gap takes them too.
+_CLOSERS = r"[\"'`*\]\(\)\}\>]"
+# the base64 alphabet, for the run Basic auth decodes (73)
+_B64 = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+                 "0123456789+/=")
 # a backslash is in the gap only where it escapes a quote or a bracket: the
 # escaped-JSON form `\"api_key\": \"…\"`. A bare backslash ends the gap, so a
 # regex written as text (`bearer\s+…`) is not read as a name and a value.
@@ -194,14 +199,15 @@ RULES = (
      (r"(?i)(?<![%s])%s(?P<keyname>%s)%s%s%sbasic%s%s"
       % (_NAME, _name_word(_NAME_WORDS["basic-auth"]), _name_run(),
          _GAP, _SIGN, _GAP, _GAP, _value(8)))),
-    # 62: `curl -u`, `--user`, `--user=`, no space after the flag, and a URL
-    # that carries a user and a password before its host. The flag arm is
-    # judged afterwards against the line it stands on (`curl` must be there),
-    # so a long flag list costs nothing and `docker -u` is not a curl.
+    # 62/73: `curl -u`, `--user`, `--user=`, no space after the flag, a quoted
+    # pair (`curl -u "user:pass"`, `--user='user:pass'`), and a URL that
+    # carries a user and a password before its host. The flag arm is judged
+    # afterwards against the line it stands on (`curl` must be there), so a
+    # long flag list costs nothing and `docker -u` is not a curl.
     ("basic-credential",
-     (r"(?i)(?<![%s])(?:(?:-{1,3}user|-u)(?:=%s*|%s*)|"
+     (r"(?i)(?<![%s])(?:(?:-{1,3}user|-u)(?:=%s|%s)|"
       r"[a-z][a-z0-9+.-]{1,12}://)(?P<value>[^:/\\\s@\"']+:[^@\\\s/\"']{3,})"
-      % (_NAME, _H, _H))),
+      % (_NAME, _GAP, _GAP))),
     # 62/69/70: the scheme is a name token followed by a gap, one run each.
     # `Token` is a scheme only as a flag or where `Authorization` names the
     # header (`_bearer_ok`); a bare `token` in prose is no bearer.
@@ -478,7 +484,9 @@ def _basic_has_secret(value):
 
     The decoded form decides, so ordinary words after `Basic` stay free: no
     colon, no hit; a user and a password of at least three characters is a
-    credential in plain text.
+    credential in plain text. 73: the base64 run ends where its alphabet does,
+    so an unpadded value followed by `,` `)` `;` or `.` still decodes, and a
+    value shorter than a multiple of four is padded before decoding.
     """
     import base64
     value = "".join(ch for ch in (value or "") if ch not in _IGNORABLE_SET)
@@ -488,6 +496,13 @@ def _basic_has_secret(value):
         while pad < len(value) and value[pad] == "=":
             pad += 1
         value = value[:pad]
+    else:
+        end = len(value)
+        for index, ch in enumerate(value):
+            if ch not in _B64:
+                end = index
+                break
+        value = value[:end]
     try:
         raw = base64.b64decode(value + "=" * (-len(value) % 4), validate=True)
         decoded = raw.decode("utf-8", "replace")
