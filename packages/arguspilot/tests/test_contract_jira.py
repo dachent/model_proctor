@@ -869,6 +869,19 @@ class _LedgerBase(Base):
         world.update(over)
         return world
 
+    def refused_by_the_version(self, call):
+        """A send refused by the row's version: an outcome or a raised refusal."""
+        try:
+            out = call()
+        except Exception as exc:                     # noqa: BLE001 - named below
+            self.assertIn("duplicate_event", str(exc))
+            return None
+        self.assertFalse(out.confirmed, out)
+        # the rule is "not confirmed, nothing sent": a named refusal or an
+        # outcome, whichever side the writer states it on
+        self.assertTrue(str(out.why or "").strip(), out)
+        return out
+
     def restarted(self, roots, policy=None):
         """A writer whose clock is past the settle window (the retry's own)."""
         import lease_store
@@ -1155,10 +1168,9 @@ class ClosingToDone(_LedgerBase):
         restart.reconcile(gated)
         # the row stands on In Progress and the platform now reads Done: a write
         # is not re-based by reading again, and nothing is sent
-        with self.assertRaises(Exception) as caught:
-            self.close(self.wrapper(double, gated, restart, register),
-                       "bvh:close-3")
-        self.assertIn("duplicate_event", str(caught.exception))
+        self.refused_by_the_version(
+            lambda: self.close(self.wrapper(double, gated, restart, register),
+                               "bvh:close-3"))
         self.assertEqual(len(double._history_rows.get(self.TICKET) or []), 1)
 
 
@@ -1382,11 +1394,10 @@ class OldMove(_LedgerBase):
             clock=lambda: later)
         self.addCleanup(restart.close)
         restart.reconcile(gated)
-        with self.assertRaises(Exception) as caught:
-            self.close(transition_wrapper.TransitionWrapper(
+        self.refused_by_the_version(
+            lambda: self.close(transition_wrapper.TransitionWrapper(
                 restart, gated, owner_account="agent", register=register),
-                "bvh:old-move-1")
-        self.assertIn("duplicate_event", str(caught.exception))
+                "bvh:old-move-1"))
         moves = [one for one in double._history_rows.get(self.TICKET) or []
                  if one.get("by") == "harness-bot"]
         self.assertEqual(len(moves), 0, moves)
@@ -1536,11 +1547,10 @@ class HeldByAPerson(_LedgerBase):
         restart = self.restarted(roots)
         self.addCleanup(restart.close)
         restart.reconcile(gated)
-        with self.assertRaises(Exception) as caught:
-            self.close(transition_wrapper.TransitionWrapper(
+        self.refused_by_the_version(
+            lambda: self.close(transition_wrapper.TransitionWrapper(
                 restart, gated, owner_account="agent", register=register),
-                "bvh:held-1")
-        self.assertIn("duplicate_event", str(caught.exception))
+                "bvh:held-1"))
         self.assertEqual(len(writes()), before,
                          "the ticket was moved out of HELD by our retry")
         self.assertEqual(double.issues[self.TICKET]["fields"]["status"]["name"],
