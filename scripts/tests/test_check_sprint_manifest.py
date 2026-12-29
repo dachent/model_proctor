@@ -271,10 +271,19 @@ class Shipped(unittest.TestCase):
                  "--repo", str(root)], capture_output=True, text=True, timeout=180)
             self.assertEqual(done.returncode, 0, done.stdout[-1500:])
             self.assertTrue(json.loads(done.stdout)["ok"])
-    def test_sprint_twos_manifest_is_current(self):
+    def test_sprint_twos_manifest_is_current_at_its_own_freeze(self):
+        """Sprint 2 is frozen: its manifest is checked at the commit it was bound.
+
+        The digests it binds are the blobs at the commit that last wrote it
+        (`4714f171`, the merge that re-bound `core/replay_suite.py`), not at this
+        tree's HEAD — a later sprint's change to a generator (`packages/
+        arguspilot/replay_outputs.py`, O46) must not read as sprint 2's drift.
+        CI checks out the full history (`fetch-depth: 0`), so the commit is there.
+        """
+        frozen = "4714f171"
         done = subprocess.run([PY, "-B", str(SCRIPT), "check", "--manifest",
                                str(ROOT / "evals" / "ab" / "s2" / "manifest.json"),
-                               "--repo", str(ROOT), "--head", "HEAD"],
+                               "--repo", str(ROOT), "--head", frozen],
                               capture_output=True, text=True, timeout=300)
         self.assertEqual(done.returncode, 0, done.stdout[-2000:] + done.stderr[-800:])
         answer = json.loads(done.stdout)
@@ -284,6 +293,30 @@ class Shipped(unittest.TestCase):
         outputs = json.loads((ROOT / "docs" / "ab" / "manifest.json")
                              .read_text(encoding="utf-8"))["outputs"]
         self.assertEqual(len(outputs), 4, outputs)
+
+    def test_sprint_threes_manifest_is_current_at_head(self):
+        """The sprint this tree carries: its manifest, judged at HEAD (S3-O53).
+
+        Its base is sprint 2's integration head `ae4c9909` — the last sprint-2
+        commit on this line, an ancestor of HEAD; sprint 2's release head
+        `3c7fd98c` is not, and the tool refuses a base it cannot see in the
+        history it is given.
+        """
+        done = subprocess.run([PY, "-B", str(SCRIPT), "check", "--manifest",
+                               str(ROOT / "evals" / "ab" / "s3" / "manifest.json"),
+                               "--repo", str(ROOT), "--head", "HEAD"],
+                              capture_output=True, text=True, timeout=300)
+        self.assertEqual(done.returncode, 0, done.stdout[-2000:] + done.stderr[-800:])
+        answer = json.loads(done.stdout)
+        self.assertEqual(answer["sprint"], "s3", answer)
+        self.assertEqual(answer["base"],
+                         "ae4c9909d78ccb79631e1a70660650cb3cae3c46", answer)
+        outputs = json.loads((ROOT / "docs" / "ab" / "manifest.json")
+                             .read_text(encoding="utf-8"))["outputs"]
+        self.assertEqual(len(outputs), 4, outputs)
+        pointer = json.loads((ROOT / "evals" / "ab" / "current.json")
+                             .read_text(encoding="utf-8"))
+        self.assertEqual(pointer["sprint"], "s3", pointer)
 
 
 if __name__ == "__main__":
