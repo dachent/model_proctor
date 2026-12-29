@@ -31,6 +31,7 @@ for _path in (str(REPO / "core"), str(REPO / "packages" / "arguspilot"),
         sys.path.insert(0, _path)
 
 import mission_runner  # noqa: E402
+import test_gov_bar_final as bar_world  # noqa: E402
 
 
 def one_state(state_id, host="github"):
@@ -96,11 +97,12 @@ class ARepairedHead(unittest.TestCase):
 class AReceiptAtTheHeadThatDidNotPass(unittest.TestCase):
     """R096's repair boundary: a head's receipt there, and not a pass.
 
-    The mission's own reading asks its SQL for the receipt's status, so it would
-    stay green if the bar's status compare went away. This node asks the bar's
-    own reader, through the shipped `_receipts_reader`, with a real store and a
-    row at the head's tree whose terminal status is `failed`: the refusal must
-    name that status, not "no receipt" and not "does not validate".
+    Two readings of one store. The first asks the bar's own reader
+    (`bar_hook._receipts_reader`): the refusal must name the status the row
+    carries. The second carries the same store to the surface —
+    `bar.decision.decide` over the bar's real adapters on both hosts — where the
+    answer must be `approved == False` with `receipt_missing`: a list from an
+    inner reader is not a decision.
     """
 
     def test_the_bar_refuses_it_by_the_status_the_row_carries(self):
@@ -133,6 +135,74 @@ class AReceiptAtTheHeadThatDidNotPass(unittest.TestCase):
         self.assertIn("'failed'", str(refusals[0].detail),
                       "the refusal does not name the status the row carries: %r"
                       % (refusals[0].detail,))
+
+
+class TheReceiptOnTheBarsSurface(unittest.TestCase):
+    """The same store through `bar.decision.decide`, on both real adapters.
+
+    The bed is the bar's own (`test_gov_bar_final.GreenTicks`: a real control
+    store, the tape hosts that answer as the platform does, and `build()` the
+    governor uses), taken as a helper so only this node's reading runs. One
+    receipt at the head's tree whose terminal status is `failed` — the decision
+    must be `approved == False` and carry `receipt_missing` on GitHub **and**
+    Bitbucket.
+    """
+
+    def world(self):
+        """The bar's bed, owned by this test's cleanups."""
+        helper = bar_world.GreenTicks(
+            "test_one_green_pr_on_github_ending_in_one_approval")
+        helper.setUp()
+        self.addCleanup(helper._tidy)
+        bed = helper.bed()
+        self.addCleanup(bed._tidy)
+        return helper, bed
+
+    def test_a_failed_receipt_is_not_approved_on_either_host(self):
+        import bar_hook
+        import decision
+        import suite
+
+        for dialect in ("github", "bitbucket"):
+            with self.subTest(dialect=dialect):
+                helper, bed = self.world()
+                bed.receipt("tree-head", status="failed")
+                built = helper.github() if dialect == "github" \
+                    else helper.bitbucket()
+                adapter = built[0] if isinstance(built, tuple) else built
+                body = helper.body(bed, adapter)
+                if dialect == "bitbucket":
+                    body["sprint"] = "s2"
+                    self._ab(bed)
+                hook = bar_hook.build({"bar": body}, host=adapter, conn=bed.conn,
+                                      writer=suite.Writer(), ledger=bed.conn)
+                stores = decision.Stores(
+                    diff=adapter.changed_paths, tested_tree=hook.trees,
+                    receipts=hook.receipts, rulings=hook.rulings,
+                    accounts=hook.accounts, texts=hook._texts,
+                    check_authors=hook.check_authors)
+                answer = decision.decide(adapter, 1, stores,
+                                         cfg={"contains": None})
+                self.assertFalse(answer.approved, answer.as_dict())
+                self.assertIn("receipt_missing", answer.codes,
+                              answer.as_dict())
+
+    def _ab(self, bed):
+        """The A/B record that states a Bitbucket head's tested tree."""
+        for number, arm, tree in ((1, "A", "tree-main"), (2, "A", "tree-main"),
+                                  (3, "B", "tree-head")):
+            bed.conn.execute(
+                "INSERT INTO ab_runs(id, arm, sprint, attempt_no, tree_sha, "
+                "manifest_hash, status) VALUES(?,?,?,?,?,?,?)",
+                ("A-%d" % number if arm == "A" else "B-1", arm, "s2",
+                 1 if number != 2 else 2, tree, "m" * 64, "complete"))
+        bed.conn.execute(
+            "INSERT INTO ab_verdicts(id, sprint, a_run, a_repeat_run, b_run, "
+            "a_tree_sha, b_tree_sha, attempt_no, verdict, planted_checked, "
+            "compared_paths, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            ("V-1", "s2", "A-1", "A-2", "B-1", "tree-main", "tree-head", 1,
+             "PASS", 1, json.dumps([]), "2026-12-24T10:00:00Z"))
+        bed.conn.commit()
 
 
 if __name__ == "__main__":
