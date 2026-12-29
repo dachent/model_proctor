@@ -95,9 +95,8 @@ def comment_body(key, text):
     return "comment: %s%s" % (key, (" " + text) if text.strip() else "")
 
 
-def comment_note(key, text):
-    """The note line of a comment; `comment_body` under its older name."""
-    return comment_body(key, text)
+#: `comment_body`'s older name, kept for its callers.
+comment_note = comment_body
 
 
 def comment_text(body, intent_key=None):
@@ -503,21 +502,6 @@ class JiraHttpTransport:
                             call, urllib.parse.urlsplit(url).path or url)
 
     @staticmethod
-    def _payload(reply, call):
-        raw = getattr(reply, "body", b"") or b""
-        if isinstance(raw, str):
-            raw = raw.encode("utf-8", "surrogatepass")
-        if not raw.strip():
-            return {}
-        try:
-            body = json.loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, ValueError):
-            raise ifc.InterfaceRefused(
-                INTERFACE, call, ifc.ADAPTER_UNKNOWN,
-                "the answer is not JSON; nothing is read from it") from None
-        return body if isinstance(body, dict) or isinstance(body, list) else {}
-
-    @staticmethod
     def _refused(status, payload, call, path):
         """The platform's status, as this interface's own refusal."""
         fields = ()
@@ -526,11 +510,40 @@ class JiraHttpTransport:
             if isinstance(errors, dict):
                 fields = tuple(sorted(str(one) for one in errors))
         named = (" (%s)" % ", ".join(fields)) if fields else ""
-        if status in (401, 403):
+        if status == 401:
             return ifc.InterfaceRefused(
                 INTERFACE, call, ifc.ADAPTER_REFUSED,
-                "%d: the credential is refused or may not see this%s"
-                % (status, named))
+                "401: the credential is refused (a token, an email or a scope "
+                "the site does not accept)%s" % named)
+        if status == 403:
+            # r30: the file's own words for an issue edit -- "Returned if the
+            # user uses overrideScreenSecurity or overrideEditableFlag but
+            # doesn't have the necessary permission", and for a comment "the user
+            # does not have permission to add comments" -- so a 403 is a missing
+            # permission or scope, never by itself a refused credential
+            return ifc.InterfaceRefused(
+                INTERFACE, call, ifc.ADAPTER_REFUSED,
+                "403: the platform says this credential lacks the permission "
+                "this call needs (a comment needs 'Add comments', an edit needs "
+                "'Edit issues'; the file's words: the user does not have the "
+                "necessary permission)%s" % named)
+        if status == 413:
+            # r30: "Returned if the per-issue limit has been breached for one of
+            # the following fields: comments, attachments" -- final: nothing is
+            # retried, and the owner is paged once (the tick's own page)
+            return ifc.InterfaceRefused(
+                INTERFACE, call, ifc.REQUEST_INVALID,
+                "413: the per-issue limit is reached (the file's words: the "
+                "per-issue limit has been breached for comments or attachments); "
+                "final, nothing is sent again and the owner is paged once%s"
+                % named)
+        if status == 422:
+            # r30: the file's words for an issue edit -- "Returned if a
+            # configuration problem prevents the issue being updated"
+            return ifc.InterfaceRefused(
+                INTERFACE, call, ifc.REQUEST_INVALID,
+                "422: a configuration problem prevents the issue being updated "
+                "(the file's words); nothing is retried%s" % named)
         if status == 404:
             return ifc.InterfaceRefused(
                 INTERFACE, call, ifc.ADAPTER_UNKNOWN,
@@ -1238,7 +1251,7 @@ class JiraHttpTransport:
         # r29: the listing was read whole and no rule of it reaches this
         # project -- that is the proof the automations are off for it
         return {"name": "transition_automations_off", "state": "present",
-                "value": "no enabled rule"}
+                "value": ""}
 
     @staticmethod
     def _next_cursor(payload):
@@ -1388,18 +1401,6 @@ def _as_list(value):
     return []
 
 
-def _flatten(value, depth=0):
-    """Every text inside a rule's parameters, in a stable order."""
-    if depth > 4:
-        return
-    if isinstance(value, dict):
-        for key in sorted(value):
-            yield from _flatten(value[key], depth + 1)
-    elif isinstance(value, (list, tuple)):
-        for one in value:
-            yield from _flatten(one, depth + 1)
-    elif isinstance(value, (str, int, float)) and not isinstance(value, bool):
-        yield value
 
 
 def adf(text):
@@ -1695,7 +1696,6 @@ class JiraTrackerAdapter:
         return self._states.get(str(state), str(state))
 
     def _platform_word(self, state):
-        """The internal spelling of `platform_word` (kept for this module)."""
         return self.platform_word(state)
 
     def lookup_on(self, ticket, intent_key):

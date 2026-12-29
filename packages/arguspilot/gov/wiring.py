@@ -831,16 +831,27 @@ def settle_writes(governor, at=None):
     import re as _re
     for one in settled:
         moved = _re.search(r"issue (\S+) is now (\S+?)[:,]", one.get("reason") or "")
-        if moved is None:
+        if moved is not None:
+            import dispatch as _dispatch
+            _dispatch.page_condition(
+                governor, None, "ticket_moved",
+                [("from", moved.group(1)), ("to", moved.group(2))],
+                "The ticket %s is now %s: it moved, and nothing is written under "
+                "the old key. The intents written on it stay in doubt until the "
+                "ledger names the new key." % (moved.group(1), moved.group(2)),
+                at)
             continue
-        import dispatch as _dispatch
-        _dispatch.page_condition(
-            governor, None, "ticket_moved",
-            [("from", moved.group(1)), ("to", moved.group(2))],
-            "The ticket %s is now %s: it moved, and nothing is written under "
-            "the old key. The intents written on it stay in doubt until the "
-            "ledger names the new key." % (moved.group(1), moved.group(2)),
-            at)
+        # r30: the platform's per-issue limit is final -- nothing is retried, and
+        # the owner hears it once (the condition's subject is the ticket)
+        if "413:" in (one.get("reason") or "") \
+                and "per-issue limit" in (one.get("reason") or ""):
+            import dispatch as _dispatch
+            _dispatch.page_condition(
+                governor, None, "comment_limit", [("ticket", one.get("key") or "")],
+                "The platform will take no more on this ticket: its per-issue "
+                "limit is reached, so the comment this act needs cannot be "
+                "written. Nothing is retried; the owner clears comments on the "
+                "ticket and the act is made again.", at)
     if unanswered:
         # an intent whose kind writes elsewhere and no such adapter is
         # configured: named, never quietly left open

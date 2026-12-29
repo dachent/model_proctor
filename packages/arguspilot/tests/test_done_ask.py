@@ -871,6 +871,15 @@ class SpeakAgain(Base):
         self.assertRefused(done_ask.OWNER_SPOKE_AGAIN, world.do_close)
         self.assertEqual(world.tracker.keys, {})
 
+    def test_the_owner_s_edited_answer_line_is_named_not_silent(self):
+        """r30: an edit of the answer comment itself is refused by name."""
+        world = self.world()
+        world.issue()
+        # the owner edits the very comment that carried the line, before the close
+        world.set_answer(done_ask.done_line(TICKET, "0" * 64))
+        refused = self.assertRefused(done_ask.ANSWER_OLD_RECORD, world.do_close)
+        self.assertIn("earlier ask", refused.detail)
+
     def test_a_later_same_line_is_the_same_yes(self):
         # READ7-C F1 (the rule changed on purpose): the same DONE line again is
         # the same yes, not a new word — the close lands, on the newest comment,
