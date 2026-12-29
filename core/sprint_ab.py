@@ -31,7 +31,8 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 import ab_git  # noqa: E402
-from ab_files import _load, files_under, plant, sha256_file  # noqa: E402
+from ab_files import (_load, files_under, outputs_folder, plant,  # noqa: E402
+                      sha256_file)
 from ab_host import attempt_state, results_short  # noqa: E402
 import ab_table  # noqa: E402
 import quarantine  # noqa: E402
@@ -273,6 +274,9 @@ def collect(spec_source) -> Dict[str, Any]:
         if report["manifest_sha256"] != facts["manifest"]["sha256"]:
             raise AbRefused("run_manifest_differs",
                             "%s was run on another manifest" % arm)
+        # 72: the report names the folder as the machine that ran it saw it; a
+        # downloaded artifact holds that folder beside the report
+        folder = outputs_folder(report["outputs"], path)
         runs[arm] = {"run_id": str(report["run_id"]),
                      "attempt": int(report["attempt"]),
                      "sha": report["sha"], "tree_sha": report["tree_sha"],
@@ -280,8 +284,8 @@ def collect(spec_source) -> Dict[str, Any]:
                      "status": report["status"],
                      "tests": dict(report["tests"]),
                      "files": dict(facts["tests_files"][side]),
-                     "outputs": files_under(report["outputs"]),
-                     "folder": report["outputs"],
+                     "outputs": files_under(folder),
+                     "folder": str(folder),
                      "alias_of": arm_spec.get("alias_of")}
 
     saved_runs = named("host.runs", host_spec.get("runs"), "host_invalid")

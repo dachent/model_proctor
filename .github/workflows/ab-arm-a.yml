@@ -75,5 +75,6 @@ jobs:
           name: ab-arm-a-${{ github.run_id }}-${{ github.run_attempt }}-reference
           path: |
             test-reports/
+            evals/replay/out/
             report.json
           if-no-files-found: warn

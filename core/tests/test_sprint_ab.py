@@ -35,6 +35,105 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
+_SHOPS = []
+
+
+def setUpModule():
+    _SHOPS.append(lib.Shop())
+
+
+def tearDownModule():
+    while _SHOPS:
+        _SHOPS.pop().close()
+
+
+class Downloaded(unittest.TestCase):
+    """72: an artifact unpacked here still names the outputs its report holds.
+
+    In CI the report names the runner's own absolute path
+    (`D:/a/repo/repo/evals/replay/out/`). A downloaded artifact holds the same
+    folder under its workspace-relative spelling, beside report.json, so
+    `collect` must find it there: four files are compared, and a file that is
+    not in the artifact is missing.
+    """
+
+    PATHS = (lib.R1, lib.R3)
+
+    @classmethod
+    def setUpClass(cls):
+        cls.shop = _SHOPS[0]
+
+    def scene(self):
+        line = self.shop.line(files={lib.SOURCE: "def add():\n    return 2\n"})
+        line.pr(11, {lib.SOURCE: "def add():\n    return 3\n"})
+        self.shop.flush()
+        evidence = lib.Evidence(line)
+        for arm in ("a", "r", "b"):
+            data = getattr(evidence, arm)["outputs"]
+            data.clear()
+            for path in self.PATHS:
+                data[path] = ("%s\n" % path).encode()
+        return evidence
+
+    def downloaded(self, evidence, drop=None):
+        """The artifact as it lands: each arm in its own folder, the report
+        naming another machine's absolute path (72)."""
+        import shutil
+        spec_path = Path(evidence.write())
+        spec = json.loads(spec_path.read_text(encoding="utf-8"))
+        for arm in ("reference", "repeat", "candidate"):
+            report_path = Path(spec["runs"][arm]["report"])
+            report = json.loads(report_path.read_text(encoding="utf-8"))
+            artifact = spec_path.parent / ("artifact-" + arm)
+            target = artifact / "evals" / "replay" / "out"
+            target.parent.mkdir(parents=True)
+            shutil.move(str(Path(report["outputs"])), str(target))
+            if drop:
+                (target / drop).unlink()
+            report["outputs"] = "D:/a/elsewhere/evals/replay/out/"
+            written = artifact / "report.json"
+            written.write_text(json.dumps(report, indent=1), encoding="utf-8")
+            spec["runs"][arm]["report"] = str(written)
+        path = spec_path.with_name("downloaded-spec.json")
+        path.write_text(json.dumps(spec), encoding="utf-8")
+        return path
+
+    def collect(self, spec):
+        record = spec.with_name("downloaded-record.json")
+        done = lib.tool("collect", str(spec), "--out", str(record), read=record)
+        self.assertEqual(done.exit, 0, done.stdout + done.stderr)
+        self.record_path = record
+        return done.json
+
+    def test_every_output_of_a_downloaded_artifact_is_compared(self):
+        record = self.collect(self.downloaded(self.scene()))
+        for arm in ("reference", "candidate"):
+            self.assertEqual(sorted(record["facts"]["runs"][arm]["outputs"]),
+                             sorted(self.PATHS), arm)
+        verdict = self.compare()
+        items = verdict.get("items") or {}
+        for path in self.PATHS:
+            self.assertNotEqual(items.get(path), "missing", path)
+
+    def test_an_output_absent_from_the_artifact_is_missing(self):
+        record = self.collect(
+            self.downloaded(self.scene(), drop=lib.R3))
+        self.assertEqual(
+            sorted(record["facts"]["runs"]["candidate"]["outputs"]),
+            [path for path in sorted(self.PATHS) if path != lib.R3])
+        verdict = self.compare()
+        self.assertEqual((verdict.get("items") or {}).get(lib.R3), "missing")
+
+    def compare(self):
+        path = self.record_path.with_name("downloaded-verdict.json")
+        if path.exists():
+            path.unlink()
+        done = lib.tool("compare", str(self.record_path), "--json-out", str(path),
+                        read=path)
+        self.assertIsNotNone(done.json, done.stdout + done.stderr)
+        return done.json
+
+
 class PlantedCheck(unittest.TestCase):
     """The planted check must fail when the comparison cannot see the change."""
 
