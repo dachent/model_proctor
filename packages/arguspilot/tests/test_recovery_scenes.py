@@ -64,12 +64,16 @@ class ARepairedHead(unittest.TestCase):
     def test_a_red_head_is_not_approved_and_its_repair_is(self):
         state = one_state("bar-repair")
         reading = state.get("reading") or {}
-        self.assertTrue(state.get("ok"), json.dumps(reading, default=str)[:1500])
+        # the per-dialect facts first: a red head that is approved is named as
+        # that, not as "the state failed"
         for dialect in ("github", "bitbucket"):
             one = (reading.get("dialects") or {}).get(dialect) or {}
             self.assertFalse((one.get("red") or {}).get("sees", {}).get(
                 "approved", False),
                 "the red head was approved on %s" % (dialect,))
+        self.assertTrue(state.get("ok"), json.dumps(reading, default=str)[:1500])
+        for dialect in ("github", "bitbucket"):
+            one = (reading.get("dialects") or {}).get(dialect) or {}
             self.assertTrue((one.get("repaired") or {}).get("sees", {}).get(
                 "approved", False),
                 "the repaired head was not approved on %s" % (dialect,))
