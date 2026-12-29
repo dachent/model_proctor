@@ -775,16 +775,22 @@ class RemoteWriter:
                         f"the key {key} carries another write (kind "
                         f"{held.kind!r}, target {held.target!r}); nothing is "
                         f"sent")
+                if held.state == "CONFIRMED":
+                    # r29: a settled intent answers from its row whatever the
+                    # ticket reads now; the version check is for an OPEN one
+                    return held, "confirmed", result
                 if (expected_version is not None
-                        and held.expected_version != stand_version):
+                        and held.expected_version != stand_version
+                        and stand_version != held.intended_value):
+                    # r29: a state that is neither the one it stood on nor the
+                    # one it meant is a re-base -- somebody else moved the
+                    # ticket, and the act is not sent into their column
                     raise RemoteWriteRefused(
                         "begin", ifc.DUPLICATE_EVENT,
                         f"the key {key} stands on version "
                         f"{held.expected_version!r}, and this call hands in "
                         f"{stand_version!r}: a write is not re-based by "
                         f"reading again, and nothing is sent")
-                if held.state == "CONFIRMED":
-                    return held, "confirmed", result
                 if held.state == "INTENDED" and result is None:
                     if self._listing(adapter, held, poll=True):
                         # the key is on the ticket and the row was never claimed:
@@ -1725,7 +1731,8 @@ class RemoteWriter:
                     f"the state of {target!r} before the write could not be "
                     f"read, so its settle could not tell a landing from another "
                     f"transition: nothing is begun and nothing is sent")
-        stand_version = (expected_version if kind == "field_write" else None)
+        stand_version = (expected_version if kind == "field_write"
+                         else (before if kind == "status_write" else None))
         if isinstance(ttl_seconds, bool) or not isinstance(
                 ttl_seconds, (int, float)) or not math.isfinite(
                     float(ttl_seconds)) or ttl_seconds <= 0:
