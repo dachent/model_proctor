@@ -696,6 +696,80 @@ class OneCorpus(Base):
         self.assertEqual(answer, want)
 
 
+class RowRule(JudgedByRows):
+    """r43 (2): the three judges read a row by one rule.
+
+    `counts.count_rows`, the shipped `scripts/count_rows.py` and the corpus's own
+    `count_rows.py` must agree on every row of the table below and on the whole
+    control corpus: a `id`/`class`/`result` empty after `strip()` is
+    unclassifiable, a JSON object with a duplicate key is unclassifiable, and a
+    result word is compared exactly (no list is documented; the plan's PUB-1a
+    names none), so `"pass"` and `"PASS"` are two results -- a contrary.
+    """
+
+    ROWS = (
+        '{"id": "r1", "class": "unit", "result": "pass"}',
+        '{"id": "r2", "class": "unit", "result": "PASS"}',
+        '{"id": "r3", "class": "unit", "result": "  "}',
+        '{"id": "   ", "class": "unit", "result": "pass"}',
+        '{"id": "r4", "class": "  ", "result": "pass"}',
+        '{"id": "r5", "class": "unit", "result": "pass", "result": "fail"}',
+        '{"id": "r6", "class": "unit", "result": "pass"}',
+        '{"id": "r6", "class": "unit", "result": "PASS"}',
+        '{"id": "r7", "class": "unit", "result": "pass"}',
+    )
+
+    def load(self, name, path):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(name, str(path))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    def test_the_three_judges_agree_on_the_rule_table(self):
+        import counts as counts_module
+        lines = list(self.ROWS)
+        classes = ["unit"]
+        want = counts_module.count_rows(lines, classes)
+        self.assertEqual(want, {"rows": 9, "per_class": {"unit": 3},
+                                "duplicate": 1, "contrary": 1,
+                                "unclassifiable": 4, "total": 3},
+                         "r1, r2 (`PASS` is a word, not a non-word) and r7 count; "
+                         "r3, the blank id, r4 and the duplicate-key row are "
+                         "unclassifiable; r6's pass/PASS pair is a contrary")
+        shipped = self.load("shipped_count_rows",
+                            HERE.parents[2] / "scripts" / "count_rows.py")
+        self.assertEqual(shipped.count(lines, classes), want, "the shipped script")
+        fixture = self.load("fixture_count_rows", CORPUS / "count_rows.py")
+        rows = self.rows_file("rule.jsonl", "\n".join(lines) + "\n")
+        self.assertEqual(fixture.tally(str(rows), classes), want,
+                         "the corpus's own script")
+
+    def test_the_three_judges_agree_on_the_corpus(self):
+        import counts as counts_module
+        _folder, classes, rows, _expected = counts_module.read_corpus(CORPUS)
+        lines = open(str(rows), encoding="utf-8").read().splitlines()
+        shipped = self.load("shipped_count_rows2",
+                            HERE.parents[2] / "scripts" / "count_rows.py")
+        fixture = self.load("fixture_count_rows2", CORPUS / "count_rows.py")
+        want = counts_module.count_rows(lines, classes)
+        self.assertEqual(shipped.count(lines, classes), want)
+        self.assertEqual(fixture.tally(str(rows), classes), want)
+
+    def test_the_generated_files_carry_the_row_rule(self):
+        import counts as counts_module
+        listed = counts_module.generated_files()
+        all_lines = [one for lines, _classes in listed for one in lines]
+        self.assertTrue([one for one in all_lines if '"result": "  "' in one],
+                        "no generated row with a blank field")
+        self.assertTrue([one for one in all_lines
+                         if one.count('"result"') == 2],
+                        "no generated row with a duplicate key")
+        self.assertTrue([one for one in all_lines if '"result": "PASS"' in one],
+                        "no generated row with a differently cased result")
+        self.assertTrue(counts_module.GENERATED_ROW_RULE)
+
+
 class GeneratedSet(JudgedByRows):
     """r39 (2)/(3): the generated set is wider, and both doors run one check.
 

@@ -155,6 +155,11 @@ GENERATED_ID_PAIRS = (("gx1", "GX1"), (" gx2 ", "gx2"),
 #: The class names a folding script would merge the same way (r42): case and
 #: Unicode form, each pair declared as two names in the extra file's own list.
 GENERATED_CLASS_PAIRS = (("Alpha", "alpha"), ("caf\u00e9", "cafe\u0301"))
+#: The rows the three judges must read the same way (r43): a field that is empty
+#: after `strip()`, an object that states one key twice, and one id whose two
+#: results differ only in case -- the contract names two different results as a
+#: contrary, and no result vocabulary is documented.
+GENERATED_ROW_RULE = ("blank", "duplicate-key", "result-case")
 
 
 class Refused(RuntimeError):
@@ -280,6 +285,18 @@ def generated_files():
                                     sort_keys=True))
     if extra:
         listed.append((extra, extra_classes))
+    # one file for the row rule (r43): a field empty after strip(), an object
+    # with a duplicate key, and one id whose results differ only in case
+    rule_classes = list(GENERATED_CLASSES[0])
+    rule = [json.dumps({"id": "blank1", "class": rule_classes[0],
+                        "result": "  "}, sort_keys=True),
+            '{"id": "dup1", "class": "%s", "result": "pass", "result": "fail"}'
+            % rule_classes[0],
+            json.dumps({"id": "case1", "class": rule_classes[0],
+                        "result": "pass"}, sort_keys=True),
+            json.dumps({"id": "case1", "class": rule_classes[0],
+                        "result": "PASS"}, sort_keys=True)]
+    listed.append((rule, rule_classes))
     return listed
 
 
@@ -404,7 +421,8 @@ def strip_marks(lines):
             out.append(line)
             continue
         try:
-            row = json.loads(line)
+            row = json.loads(line,
+                            object_pairs_hook=_no_duplicate_keys)
         except (ValueError, RecursionError):
             out.append(line)
             continue
@@ -443,7 +461,8 @@ def _unclassifiable_kinds(lines, classes):
         if not line.strip():
             continue
         try:
-            row = json.loads(line)
+            row = json.loads(line,
+                            object_pairs_hook=_no_duplicate_keys)
         except (ValueError, RecursionError):
             malformed += 1
             continue
@@ -466,6 +485,15 @@ def count_rows(lines, classes):
     an undeclared class, then one count per remaining representative. This is
     the judge's own answer for a derived corpus; a script is never its own
     expectation.
+
+    The row rule, one (r43), and the same in `scripts/count_rows.py` and the
+    corpus's own `count_rows.py`: a `id`, `class` or `result` that is **empty
+    after `strip()`** is unclassifiable (a whitespace-only field names nothing),
+    and a JSON object that states a **duplicate key** is unclassifiable
+    (`gate_base`'s `object_pairs_hook`, so the second value cannot silently
+    replace the first). A `result` word is compared exactly -- the contract names
+    two different values as a contrary, and no list of words is documented (the
+    plan's PUB-1a names none), so `"pass"` and `"PASS"` are two results.
     """
     ids, unclassifiable, duplicates, rows = {}, 0, 0, 0
     for line in lines:
@@ -473,12 +501,12 @@ def count_rows(lines, classes):
             continue
         rows += 1
         try:
-            row = json.loads(line)
+            row = json.loads(line, object_pairs_hook=_no_duplicate_keys)
         except (ValueError, RecursionError):
             unclassifiable += 1
             continue
         if not isinstance(row, dict) or not all(
-                isinstance(row.get(key), str) and row.get(key)
+                isinstance(row.get(key), str) and row.get(key).strip()
                 for key in ("id", "class", "result")):
             unclassifiable += 1
             continue
@@ -499,6 +527,23 @@ def count_rows(lines, classes):
     return {"rows": rows, "per_class": per_class, "duplicate": duplicates,
             "contrary": contrary, "unclassifiable": unclassifiable,
             "total": sum(per_class.values())}
+
+
+def _no_duplicate_keys(pairs):
+    """A JSON object's pairs, refusing a duplicate key (r43).
+
+    The row rule's one hook: a line that states the same key twice is
+    unclassifiable, never parsed with the second value silently replacing the
+    first (`core/gate_base.py` has the same function for its own reader; a
+    candidate script carries the rule as a rule, because it runs from a scratch
+    folder with a copy of the rows and nothing of this tree on its path).
+    """
+    out = {}
+    for key, value in pairs:
+        if key in out:
+            raise ValueError("duplicate key %r" % (key,))
+        out[key] = value
+    return out
 
 
 def run_script(script, rows, classes, lines=None):
@@ -697,7 +742,8 @@ def _row_contents(lines):
         if not line.strip():
             continue
         try:
-            row = json.loads(line)
+            row = json.loads(line,
+                            object_pairs_hook=_no_duplicate_keys)
         except (ValueError, RecursionError):
             out.append("raw:" + line.strip())
             continue
