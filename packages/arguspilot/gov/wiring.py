@@ -481,7 +481,41 @@ def settings_verdict(governor, at=None):
     wired = project_of(governor)
     if wired is None:
         return None
+    shared = shared_login(governor)
+    if shared is not None:
+        # r31 (audit-jc9 3): one login for the owner and the harness is refused
+        # at the start, before any dispatch -- the reading is not taken at all
+        return shared
     return wired.settings(at, integration_refs(governor))
+
+
+def shared_login(governor):
+    """The refusal for an owner account that is the harness's own, or None.
+
+    With one login two people are one account: no condition can name the owner
+    alone, a person's move cannot be told from ours (`moved_by_us`), and every
+    attribution the governor makes would be a guess (LED-4#0). The platform's own
+    answer is the harness's account; the project block's `tracker.owner` is the
+    owner's. Equality, both known, is a refusal -- never a silent acceptance.
+    """
+    import owner_channel
+    tracker_owner, _code, _kind, _host = owner_channel.accounts(governor)
+    if not tracker_owner:
+        return None
+    ask = getattr(governor.tracker, "principal_account", None)
+    if not callable(ask):
+        return None
+    try:
+        ours = str(ask() or "").strip()
+    except Exception:                          # noqa: BLE001 - unknown, no refusal
+        return None
+    if not ours or ours != tracker_owner:
+        return None
+    return {"state": "refused", "code": ifc.ADAPTER_REFUSED,
+            "detail": "the owner's account %r is this harness's own: a person's "
+                      "act cannot be told from ours (LED-4#0); configure "
+                      "tracker.owner with the owner's own accountId and give the "
+                      "harness a login of its own" % (ours,)}
 
 
 def settings_gate(governor, settings):
@@ -831,16 +865,40 @@ def settle_writes(governor, at=None):
     import re as _re
     for one in settled:
         moved = _re.search(r"issue (\S+) is now (\S+?)[:,]", one.get("reason") or "")
-        if moved is None:
+        if moved is not None:
+            import dispatch as _dispatch
+            _dispatch.page_condition(
+                governor, None, "ticket_moved",
+                [("from", moved.group(1)), ("to", moved.group(2))],
+                "The ticket %s is now %s: it moved, and nothing is written under "
+                "the old key. The intents written on it stay in doubt until the "
+                "ledger names the new key." % (moved.group(1), moved.group(2)),
+                at)
             continue
-        import dispatch as _dispatch
-        _dispatch.page_condition(
-            governor, None, "ticket_moved",
-            [("from", moved.group(1)), ("to", moved.group(2))],
-            "The ticket %s is now %s: it moved, and nothing is written under "
-            "the old key. The intents written on it stay in doubt until the "
-            "ledger names the new key." % (moved.group(1), moved.group(2)),
-            at)
+        # r31: a settled end that is not ours -- another account moved the ticket
+        # to the state our lost write meant's -- is the owner's to hear once; the
+        # condition's subject is the pair (ticket, state), so a second tick says
+        # nothing more.
+        if "nothing of ours was written" in (one.get("reason") or ""):
+            import dispatch as _dispatch
+            _dispatch.page_condition(
+                governor, None, "moved_by_another",
+                [("ticket", one.get("key") or "")],
+                "Another account moved the ticket to the state this harness's "
+                "lost write meant, and nothing of ours was written: the act was "
+                "not made, and it is not sent again.", at)
+            continue
+        # r30: the platform's per-issue limit is final -- nothing is retried, and
+        # the owner hears it once (the condition's subject is the ticket)
+        if "413:" in (one.get("reason") or "") \
+                and "per-issue limit" in (one.get("reason") or ""):
+            import dispatch as _dispatch
+            _dispatch.page_condition(
+                governor, None, "comment_limit", [("ticket", one.get("key") or "")],
+                "The platform will take no more on this ticket: its per-issue "
+                "limit is reached, so the comment this act needs cannot be "
+                "written. Nothing is retried; the owner clears comments on the "
+                "ticket and the act is made again.", at)
     if unanswered:
         # an intent whose kind writes elsewhere and no such adapter is
         # configured: named, never quietly left open

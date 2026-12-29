@@ -207,6 +207,16 @@ class JiraHttpDouble:
         self.transition_failures = int(world.get("transition_failures") or 0)
         self.transition_drop = int(world.get("transition_drop") or 0)
         self.secret_in_error = bool(world.get("secret_in_error", False))
+        # the documented answers the double never produced before (r40)
+        self.comment_unparsable_201 = bool(world.get("comment_unparsable_201"))
+        self.moved = {str(one).upper(): str(two).upper()
+                      for one, two in (world.get("moved") or {}).items()}
+        self.archived_projects = {str(one).upper()
+                                  for one in world.get("archived_projects") or ()}
+        self.payload_limit = int(world.get("payload_limit") or 0)
+        self.transition_config_error = bool(world.get("transition_config_error"))
+        self.rate_limited_tickets = {str(one).upper(): int(two) for one, two in
+                                     (world.get("rate_limited_tickets") or {}).items()}
         for key, ticket in (world.get("tickets") or {}).items():
             if key in self.hidden:
                 continue
@@ -225,11 +235,14 @@ class JiraHttpDouble:
                 },
             }
             self._comment_rows[key] = [
-                {"id": str(1000 + index),
-                 "author": {"accountId": one.get("by") or self.account},
-                 "created": one.get("created") or "2026-12-20T10:00:00",
-                 "body": one.get("body_adf") if one.get("body_adf") is not None
-                 else adf(one.get("body") or "")}
+                dict({"id": str(1000 + index),
+                      "author": {"accountId": one.get("by") or self.account},
+                      "created": one.get("created") or "2026-12-20T10:00:00",
+                      "body": one.get("body_adf")
+                      if one.get("body_adf") is not None
+                      else adf(one.get("body") or "")},
+                     **({"visibility": dict(one["visibility"])}
+                        if one.get("visibility") else {}))
                 for index, one in enumerate(ticket.get("comments") or ())]
             for index, row in enumerate(self._comment_rows[key]):
                 row["_seq"] = 0        # seeded history, visible to a search
@@ -273,6 +286,25 @@ class JiraHttpDouble:
                              if one.get("id")}
         return self
 
+    TICKET_IN_PATH = re.compile(r"([A-Za-z][A-Za-z0-9_]*-\d+)")
+
+    def _ticket_rate_limited(self, path):
+        """429 with `Retry-After` for one ticket's own window (per-issue limits)."""
+        if not self.rate_limited_tickets:
+            return None
+        found = self.TICKET_IN_PATH.search(path or "")
+        if not found:
+            return None
+        key = found.group(1).upper()
+        left = self.rate_limited_tickets.get(key)
+        if not left:
+            return None
+        if left > 0:
+            self.rate_limited_tickets[key] = left - 1
+        return _reply(429, {"errorMessages": [
+            "Too many requests for this issue; try again later."]},
+            (("Retry-After", "1"),))
+
     def advance(self):
         """Let a search see what has been written: the platform catches up."""
         self.search_floor = self._comment_id
@@ -301,6 +333,9 @@ class JiraHttpDouble:
         automation = self._automation_path(parts.path)
         if automation is not None:
             return self._automation(method, parts, automation)
+        limited = self._ticket_rate_limited(parts.path)
+        if limited is not None:
+            return limited
         if self.bad_gateway:
             return _reply(502, None,
                           (("Content-Type", "text/html"),))
@@ -361,6 +396,7 @@ class JiraHttpDouble:
             key = rest[1]
             tail = rest[2] if len(rest) > 2 else None
             if tail is None and method == "GET":
+                key = self.moved.get(key.upper(), key)
                 return self._issue_doc(key)
             if tail is None and method == "PUT":
                 return self._put_fields(key, sent)
@@ -492,6 +528,14 @@ class JiraHttpDouble:
             answer["nextPageToken"] = str(start + len(chunk))
         return _reply(200, answer)
 
+    def edit_comment(self, key, comment_id, body):
+        """The platform's own edit: the stored body is replaced."""
+        for row in self._comment_rows.get(key, []):
+            if str(row.get("id")) == str(comment_id):
+                row["body"] = body if isinstance(body, dict) else adf(body)
+                return True
+        return False
+
     def _comment_page(self, key, query):
         if key not in self.issues:
             return self._missing(key)
@@ -503,9 +547,23 @@ class JiraHttpDouble:
                             "comments": [_public(one)
                                          for one in rows[start:start + size]]})
 
+    def _archived(self, key):
+        """A ticket of an archived project: 400 with `errorMessages`."""
+        if str(key).split("-")[0].upper() in self.archived_projects:
+            return _reply(400, {"errorMessages": [
+                "The project %s is archived, so it cannot be changed."
+                % str(key).split("-")[0]]})
+        return None
+
     def _post_comment(self, key, sent):
         if key not in self.issues:
             return self._missing(key)
+        archived = self._archived(key)
+        if archived is not None:
+            return archived
+        if self.payload_limit and len(json.dumps(sent).encode("utf-8")) >                 self.payload_limit:
+            return _reply(413, {"errorMessages": [
+                "The request is larger than the limit for this issue."]})
         document = sent.get("body")
         if not isinstance(document, dict) or document.get("type") != ADF_DOC:
             return _reply(400, {"errorMessages": [
@@ -516,6 +574,10 @@ class JiraHttpDouble:
                "created": "2026-12-20T10:00:00", "body": document,
                "_seq": self._comment_id}
         self._comment_rows.setdefault(key, []).append(row)
+        if self.comment_unparsable_201:
+            # 201 is documented with the created comment; a proxy that strips the
+            # body is outside the file, but the comment still stands
+            return Reply(201, b"", (("Content-Type", "application/json"),))
         return _reply(201, copy.deepcopy(row))
 
     def _transition_list(self, key, query):
@@ -535,6 +597,9 @@ class JiraHttpDouble:
         issue = self.issues.get(key)
         if issue is None:
             return self._missing(key)
+        if self.transition_config_error:
+            return _reply(422, {"errorMessages": [
+                "The transition is not valid for this configuration."]})
         if self.transition_failures > 0:
             # the platform never performed the transition
             self.transition_failures -= 1
@@ -610,6 +675,12 @@ class JiraHttpDouble:
         issue = self.issues.get(key)
         if issue is None:
             return self._missing(key)
+        archived = self._archived(key)
+        if archived is not None:
+            return archived
+        if self.transition_config_error:
+            return _reply(422, {"errorMessages": [
+                "The field configuration is not valid for this project."]})
         if self.conflict:
             # the documented 409: the edit met another edit of the same issue
             self.conflict = False

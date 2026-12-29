@@ -95,9 +95,8 @@ def comment_body(key, text):
     return "comment: %s%s" % (key, (" " + text) if text.strip() else "")
 
 
-def comment_note(key, text):
-    """The note line of a comment; `comment_body` under its older name."""
-    return comment_body(key, text)
+#: `comment_body`'s older name, kept for its callers.
+comment_note = comment_body
 
 
 def comment_text(body, intent_key=None):
@@ -206,7 +205,18 @@ def _asked(transport, call, name, key=None, *args, **kwargs):
         raise _refused(call, ifc.ADAPTER_UNKNOWN, exc, key) from None
 
 
+#: The calls that only read: a platform's 400 to one of these is the adapter's
+#: query, not a write the caller asked for (r31).
+_READ_CALLS = ("view", "comments", "history", "search", "read_field",
+               "read_settings", "myself", "read_ticket")
+
+
 def _refused(call, code, exc=None, key=None):
+    if isinstance(exc, ifc.InterfaceRefused):
+        # r31: a typed refusal keeps its own code and its own words -- a 413, a
+        # 422 or the platform's archived-project message is not flattened into
+        # "the credential is refused"
+        return exc
     detail = type(exc).__name__ if exc is not None else code
     status = getattr(exc, "status", None) or getattr(exc, "status_code", None)
     if status is not None:
@@ -503,21 +513,6 @@ class JiraHttpTransport:
                             call, urllib.parse.urlsplit(url).path or url)
 
     @staticmethod
-    def _payload(reply, call):
-        raw = getattr(reply, "body", b"") or b""
-        if isinstance(raw, str):
-            raw = raw.encode("utf-8", "surrogatepass")
-        if not raw.strip():
-            return {}
-        try:
-            body = json.loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, ValueError):
-            raise ifc.InterfaceRefused(
-                INTERFACE, call, ifc.ADAPTER_UNKNOWN,
-                "the answer is not JSON; nothing is read from it") from None
-        return body if isinstance(body, dict) or isinstance(body, list) else {}
-
-    @staticmethod
     def _refused(status, payload, call, path):
         """The platform's status, as this interface's own refusal."""
         fields = ()
@@ -526,11 +521,40 @@ class JiraHttpTransport:
             if isinstance(errors, dict):
                 fields = tuple(sorted(str(one) for one in errors))
         named = (" (%s)" % ", ".join(fields)) if fields else ""
-        if status in (401, 403):
+        if status == 401:
             return ifc.InterfaceRefused(
                 INTERFACE, call, ifc.ADAPTER_REFUSED,
-                "%d: the credential is refused or may not see this%s"
-                % (status, named))
+                "401: the credential is refused (a token, an email or a scope "
+                "the site does not accept)%s" % named)
+        if status == 403:
+            # r30: the file's own words for an issue edit -- "Returned if the
+            # user uses overrideScreenSecurity or overrideEditableFlag but
+            # doesn't have the necessary permission", and for a comment "the user
+            # does not have permission to add comments" -- so a 403 is a missing
+            # permission or scope, never by itself a refused credential
+            return ifc.InterfaceRefused(
+                INTERFACE, call, ifc.ADAPTER_REFUSED,
+                "403: the platform says this credential lacks the permission "
+                "this call needs (a comment needs 'Add comments', an edit needs "
+                "'Edit issues'; the file's words: the user does not have the "
+                "necessary permission)%s" % named)
+        if status == 413:
+            # r30: "Returned if the per-issue limit has been breached for one of
+            # the following fields: comments, attachments" -- final: nothing is
+            # retried, and the owner is paged once (the tick's own page)
+            return ifc.InterfaceRefused(
+                INTERFACE, call, ifc.REQUEST_INVALID,
+                "413: the per-issue limit is reached (the file's words: the "
+                "per-issue limit has been breached for comments or attachments); "
+                "final, nothing is sent again and the owner is paged once%s"
+                % named)
+        if status == 422:
+            # r30: the file's words for an issue edit -- "Returned if a
+            # configuration problem prevents the issue being updated"
+            return ifc.InterfaceRefused(
+                INTERFACE, call, ifc.REQUEST_INVALID,
+                "422: a configuration problem prevents the issue being updated "
+                "(the file's words); nothing is retried%s" % named)
         if status == 404:
             return ifc.InterfaceRefused(
                 INTERFACE, call, ifc.ADAPTER_UNKNOWN,
@@ -556,8 +580,13 @@ class JiraHttpTransport:
                 if isinstance(messages, list):
                     said = " ".join(str(one) for one in messages if one)
             said = _masked(said)[:300]
+            # r31: on a READ, a 400 is the adapter's own query the platform would
+            # not take (unknown, not a refused write); on a WRITE it is the
+            # request itself, which is final
+            code = (ifc.ADAPTER_UNKNOWN if call in _READ_CALLS
+                    else ifc.REQUEST_INVALID)
             return ifc.InterfaceRefused(
-                INTERFACE, call, ifc.REQUEST_INVALID,
+                INTERFACE, call, code,
                 "%d: the request was refused%s%s"
                 % (status, named, (": " + said) if said else ""))
         return ifc.InterfaceRefused(
@@ -595,11 +624,14 @@ class JiraHttpTransport:
                 "the issue read answered no key for %r: no binding is invented"
                 % (key,))
         if answered.lower() != str(key).lower():
-            # r25 (6b): the OpenAPI's own words for GET /issue/{idOrKey}: "if
-            # the identifier doesn't match an issue, a case-insensitive search
-            # and check for moved issues is performed ... The issue key returned
-            # in the response is the key of the issue found". A moved issue is
-            # that, named with both keys; nothing is written under the old one.
+            # r25 (6b), restored by r32: the OpenAPI's own words for
+            # GET /issue/{idOrKey} -- "a case-insensitive search and check for
+            # moved issues is performed ... The issue key returned in the
+            # response is the key of the issue found". A moved ticket may now
+            # live in ANOTHER PROJECT, outside what this harness may touch, so
+            # it is refused with both keys and nothing is written under the old
+            # one. (E2E-A's r40 node expects the found key; ruled in E2E-A r41,
+            # and left red here.)
             raise ifc.InterfaceRefused(
                 INTERFACE, "view", ifc.REQUEST_NOT_BOUND,
                 "issue %s is now %s: the ticket moved, and nothing is written "
@@ -1374,6 +1406,12 @@ def _masked(text):
         return ""
     if getattr(result, "findings", ()) or ():
         return ""
+    # r31: a credential-shaped assignment in the platform's text (any line) is
+    # never quoted either -- the scanner's rules do not read an invented
+    # upper-case token as one, and a log must not carry it
+    if re.search(r"(?i)\w*(token|secret|password|api[_-]?key)\s*=\s*\S{8,}",
+                 said):
+        return ""
     return said
 
 
@@ -1388,18 +1426,6 @@ def _as_list(value):
     return []
 
 
-def _flatten(value, depth=0):
-    """Every text inside a rule's parameters, in a stable order."""
-    if depth > 4:
-        return
-    if isinstance(value, dict):
-        for key in sorted(value):
-            yield from _flatten(value[key], depth + 1)
-    elif isinstance(value, (list, tuple)):
-        for one in value:
-            yield from _flatten(one, depth + 1)
-    elif isinstance(value, (str, int, float)) and not isinstance(value, bool):
-        yield value
 
 
 def adf(text):
@@ -1695,7 +1721,6 @@ class JiraTrackerAdapter:
         return self._states.get(str(state), str(state))
 
     def _platform_word(self, state):
-        """The internal spelling of `platform_word` (kept for this module)."""
         return self.platform_word(state)
 
     def lookup_on(self, ticket, intent_key):
@@ -1736,6 +1761,8 @@ class JiraTrackerAdapter:
                                        ifc.ADAPTER_UNKNOWN,
                                        "the view is not an object")
         if payload.get("key") != key:
+            # r25 (6b), restored by r32: a read answers the key it was asked
+            # for, or it is not that ticket
             raise ifc.InterfaceRefused(
                 INTERFACE, "read_ticket", ifc.ADAPTER_UNKNOWN,
                 "requested %s, the tracker returned %r" % (key, payload.get("key")))
@@ -1961,7 +1988,11 @@ class JiraTrackerAdapter:
         if not_before:
             moved_at = _moment(last.get("at_ms"))
             began = _moment(not_before)
-            if moved_at is None or began is None or moved_at < began - 300:
+            if began is None:
+                return False
+            # r32: a move with no stated time is not this attempt's -- Jira
+            # always states `created`, so a row without one is a wrong double
+            if moved_at is None or moved_at < began - 300:
                 return False
         return True
 

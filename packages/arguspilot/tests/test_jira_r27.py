@@ -327,3 +327,81 @@ class AnotherColumn(Base):
             "Waiting for Support", "the person's column was moved out of")
         self.assertEqual(len(double._history_rows[self.TICKET]), rows_before,
                          "a transition was made by the repeat")
+
+class AnothersMove(Base):
+    """r31 (audit-jc9 1, 2): a person's move is not read as our landing.
+
+    A killed attempt to move PROJ-7 to Done; before it settles a person moves the
+    ticket to Done and our object is not on it. Before the window the settle is
+    doubt, in true words; after it the intent ends as settled and NOT ours --
+    nothing of ours was written, no note, no second transition.
+    """
+
+    MOMENT = 1766224800.0          # 2026-12-20T10:00:00Z, the double's own clock
+
+    def project(self):
+        import gov_kit
+        import grant_register
+        import ledger as ledger_module
+        import lease_store
+        import outbound_gate
+        roots = gov_kit.Roots()
+        self.addCleanup(roots.close)
+        conn = roots.migrated_store()
+        world = jira_double.condition_world()
+        world["tickets"]["PROJ-7"] = {"status": "In Progress"}
+        double = jira_double.JiraHttpDouble(world, site="acme.atlassian.net")
+        adapter = jira_adapter.JiraTrackerAdapter(
+            transport=double, site="https://acme.atlassian.net",
+            account="harness-bot@example.invalid", credential=lambda: "token",
+            project="PROJ", owner="agent", owner_account="agent",
+            done_statuses=["Done"])
+        policy = {"scan": "secret-engine/v1", "fail_closed": False}
+        gate = outbound_gate.OutboundGate(conn=conn, lane="s3j/r31",
+                                          policy=policy)
+        ledger = ledger_module.Ledger(conn=conn)
+        register = grant_register.AuthorityRegister(ledger)
+        self.now = [self.MOMENT]
+        writer = remote_writes.RemoteWriter(
+            roots.db, lane="s3j/r31", policy=policy, repo="example/name",
+            settle_seconds=30, sleep=lambda seconds: None,
+            clock=lambda: self.now[0],
+            lease_store=lease_store.LeaseStore(roots.db))
+        self.addCleanup(writer.close)
+        return double, gate.gated_tracker(adapter), writer
+
+    def test_anothers_move_is_not_our_landing(self):
+        double, gated, writer = self.project()
+        double.transition_failures = 1          # the attempt wrote nothing
+
+        def call(watched, intent_key):
+            return watched.transition("PROJ-7", "DONE", "jira:comment:1000",
+                                      intent_key)
+
+        key = "bvh:r31:another"
+        first = writer.send(gated, call, kind="status_write", target="PROJ-7",
+                           body="DONE", key=key, ttl_seconds=60)
+        self.assertNotEqual(first.intent.state, "CONFIRMED", first.why)
+        # a person moves the ticket to the state our write meant
+        double.issues["PROJ-7"]["fields"]["status"] = {"name": "Done"}
+        double._history_rows.setdefault("PROJ-7", []).append(
+            {"field": "status", "from": "In Progress", "to": "Done",
+             "by": "a-person", "at": self.now[0]})
+        before = writer.reconcile(gated)
+        self.assertEqual([one.intent.state for one in before], ["OUTCOME_UNKNOWN"],
+                         [(one.intent.state, one.why) for one in before])
+        self.assertNotIn("the write landed", before[0].why, before[0].why)
+        self.assertIn("another account moved the ticket", before[0].why)
+        # after the window the intent ends, settled and not ours
+        self.now[0] += 300
+        after = writer.reconcile(gated)
+        self.assertEqual([one.intent.state for one in after], ["CONFIRMED"],
+                         [(one.intent.state, one.why) for one in after])
+        self.assertEqual(after[0].result.outcome, "REFUSED", after[0].why)
+        self.assertIn("nothing of ours was written", after[0].why)
+        self.assertEqual(
+            [one for one in double._comment_rows.get("PROJ-7") or []
+             if key in jira_double.text_of(one["body"])], [],
+            "a note was posted for a move that was not ours")
+        self.assertEqual(double.issues["PROJ-7"]["fields"]["status"]["name"],
+                         "Done")

@@ -193,8 +193,11 @@ class Reads(Base):
                      ifc.ADAPTER_UNKNOWN)
 
     def test_a_moved_ticket_is_named_with_both_keys_and_nothing_is_written(self):
-        # r25 (6b): the OpenAPI's own words for GET /issue/{idOrKey} -- a key
-        # that moved answers 200 under its NEW key. That is a refusal, named.
+        # r25 (6b), restored by r32: the OpenAPI's own words for GET
+        # /issue/{idOrKey} -- a key that moved answers 200 under its NEW key. A
+        # moved ticket may now live in another project, outside what the harness
+        # may touch: a refusal, named with both keys, and nothing written under
+        # the old one.
         transport = self.transport([(path_has("/issue/TEST-1"),
                                      Reply(200, {"key": "OTHER-9",
                                                  "fields": {"summary": "moved"}}))])
@@ -919,3 +922,61 @@ class Adapter(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NamedRefusals(Base):
+    """r30: 413, 422 and 403 in the platform's own terms (the OpenAPI's words).
+
+    `POST /issue/{key}/comment` 413: "the per-issue limit has been breached for
+    one of the following fields: comments, attachments" -- final. `PUT
+    /issue/{key}` 422: "a configuration problem prevents the issue being
+    updated". `PUT` 403: "the user ... doesn't have the necessary permission" --
+    a permission, never by itself a refused credential.
+    """
+
+    def test_the_per_issue_limit_is_named_and_final(self):
+        transport = self.transport([(path_has("/issue/TEST-1/comment", ("POST",)),
+                                     Reply(413, {"errorMessages": [
+                                         "per-issue limit reached"]}))])
+        exc = self.refused(transport,
+                           lambda: transport.comment("TEST-1", "a note"),
+                           ifc.REQUEST_INVALID)
+        self.assertIn("413", str(exc))
+        self.assertIn("per-issue limit", str(exc))
+        self.assertIn("final", str(exc))
+        self.assertNotIn("per-issue limit reached", str(exc),
+                         "the platform's own text is not quoted")
+
+    def test_a_configuration_problem_is_named(self):
+        transport = self.transport([
+            self.fields(),
+            (path_has("/issue/TEST-1/editmeta"), Reply(200, {"fields": {
+                "summary": {"schema": {"type": "string"}}}})),
+            (path_has("/issue/TEST-1", ("PUT",)),
+             Reply(422, {"errorMessages": ["a configuration problem"]}))])
+        exc = self.refused(transport,
+                           lambda: transport.set_field("TEST-1", "summary", "x"),
+                           ifc.REQUEST_INVALID)
+        self.assertIn("422", str(exc))
+        self.assertIn("configuration problem", str(exc))
+
+    def test_a_403_on_an_edit_names_the_permission(self):
+        transport = self.transport([
+            self.fields(),
+            (path_has("/issue/TEST-1/editmeta"), Reply(200, {"fields": {
+                "summary": {"schema": {"type": "string"}}}})),
+            (path_has("/issue/TEST-1", ("PUT",)), Reply(403, {"errorMessages": [
+                "You do not have permission to edit issues."]}))])
+        exc = self.refused(transport,
+                           lambda: transport.set_field("TEST-1", "summary", "x"),
+                           ifc.ADAPTER_REFUSED)
+        self.assertIn("403", str(exc))
+        self.assertIn("permission", str(exc))
+        self.assertNotIn("credential is refused", str(exc))
+
+    def test_a_401_is_still_the_credential(self):
+        transport = self.transport([(path_has("/issue/TEST-1"),
+                                     Reply(401, b"<html>no</html>"))])
+        exc = self.refused(transport, lambda: transport.view("TEST-1"),
+                           ifc.ADAPTER_REFUSED)
+        self.assertIn("credential is refused", str(exc))
