@@ -178,7 +178,7 @@ class Installed(unittest.TestCase):
             encoding="utf-8")
         return path
 
-    def install(self, argv):
+    def install(self, argv, tracker_argv=None):
         """The shipped installer, as an owner runs it, into the temp root.
 
         The runtime copy is a stub (`--runtime`): copying this workstation's
@@ -195,7 +195,7 @@ class Installed(unittest.TestCase):
              "--repo-root", str(_REPO), "--no-first-tick",
              "--runtime", str(runtime),
              "--project", str(self.project),
-             "--credentials", str(self.credentials(argv)),
+             "--credentials", str(self.credentials(argv, tracker_argv)),
              "--transports", str(self.transports()),
              "--tracker", str(self.tracker()),
              "--settings", str(self.settings())],
@@ -276,6 +276,100 @@ class Installed(unittest.TestCase):
         else:
             self.fail("a project config the installer did not accept was built")
 
+
+class InstalledTick(Installed):
+    """r35: the installer's own config runs a whole tick, in this process.
+
+    (The honest node above stays in `Installed`; this one inherits only its
+    world and helpers, so each runs once.)
+
+    The honest node above stops at the adapter's first request (offline). This
+    one takes the installed `config.json` and the installed release's code
+    unchanged, builds the governor from them **in this process**, and gives the
+    adapter's own seam the Jira stand-in as its transport (the seam is the
+    adapter's; the installer writes no transport and this does not edit the
+    config). Then one tick writes exactly one `release_changed` page, one
+    comment on the stand-in with one marker, and a second tick writes none.
+    """
+
+    PAGE_TICKET = "PROJ-9"
+
+    def test_the_installed_config_ticks_a_whole_tick(self):
+        self.start_host()
+        # the owner's project file names the Jira project the stand-in holds and
+        # its own done word -- the fixture's default has neither (r35)
+        self.project = fx.project_file(self.tmp, tracker={
+            "kind": "jira", "url": "https://tracker.example.test/jira",
+            "project": "PROJ",
+            "statuses": {"workable": ["CODING", "In Progress"],
+                         "done": ["Done"], "held": ["Waiting"]}},
+            selection={"keys": [self.PAGE_TICKET]})
+        token = "an-invented-token"
+        done = self.install(
+            [sys.executable, "-c", "print('an-invented-bearer')"],
+            tracker_argv=[sys.executable, "-c", "print('%s')" % token])
+        self.assertEqual(done.returncode, 0,
+                         done.stdout[-800:] + done.stderr[-800:])
+        body, _path = self.config()
+        block = dict(body["adapters"])
+        # the installer's own keys, unchanged
+        self.assertEqual(block["family"], "kimi-code")
+        self.assertEqual(block["tracker_site"],
+                         "https://bvh-install-selftest.atlassian.net")
+        self.assertEqual(block["tracker_account"], "selftest@example.invalid")
+        self.assertEqual(block["tracker_credential_profile"], "jira")
+        self.assertNotIn("tracker_transport", block)
+        self.assertTrue(body["project_sha256"])
+        # the stand-in: the page ticket and a board it can answer
+        import jira_double
+        import tick
+        world = jira_double.condition_world()
+        world["tickets"][self.PAGE_TICKET] = {"status": "CODING"}
+        double = jira_double.JiraHttpDouble(
+            world, site="bvh-install-selftest.atlassian.net")
+        governor = tick.Governor(body)
+        try:
+            # the seam the adapter itself takes: the stand-in's callable, with
+            # every name (site, account, credential profile, project) from the
+            # installer's config
+            raw = governor._raw_tracker
+            raw._transport._http = double
+            self.assertEqual(type(raw).__name__, "JiraTrackerAdapter")
+            # r35: the installer's project file names the Jira project, and the
+            # adapter must carry it -- today `gov/adapters.py:526` drops it (see
+            # the report): the tick below is red until that line reads the
+            # validated config's mapping
+            self.assertEqual(raw._transport.project, "PROJ",
+                             "the project's own tracker.project did not reach "
+                             "the adapter")
+            first = governor.run_tick()
+        finally:
+            governor.close()
+        self.assertEqual(first.adapters["tracker"], "JiraTrackerAdapter")
+        paged = [one for one in first.pages
+                 if one.get("code") == "release_changed"]
+        self.assertEqual(len(paged), 1, first.pages)
+        mine = [one for one in double._comment_rows.get(self.PAGE_TICKET) or []]
+        self.assertEqual(len(mine), 1,
+                         (paged, first.pages, double.calls[-6:],
+                          {key: len(rows) for key, rows in
+                           double._comment_rows.items()}))
+        text = jira_double.text_of(mine[0]["body"])
+        self.assertEqual(text.count("comment: %s" % self.PAGE_TICKET), 1,
+                         "one marker, not two: %r" % (text,))
+        self.assertIn("bvh:page:", text)
+        # a second tick: the condition's own subject is unchanged, so no page
+        governor = tick.Governor(body)
+        try:
+            governor._raw_tracker._transport._http = double
+            second = governor.run_tick()
+        finally:
+            governor.close()
+        self.assertEqual([one for one in second.pages
+                          if one.get("code") == "release_changed"], [],
+                         second.pages)
+        self.assertEqual(len(double._comment_rows.get(self.PAGE_TICKET) or []), 1,
+                         "the second tick posted a page")
 
 class TrackerTransportRefused(unittest.TestCase):
     """r34: the shipped installer refuses a tracker transport, by name.
