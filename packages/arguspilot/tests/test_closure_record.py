@@ -431,6 +431,30 @@ class Current(Base):
         self.assertIn("no verdict and no waiver", why)
 
 
+    def test_a_record_with_a_waiver_and_no_verdict_is_current(self):
+        """AB-1#1/#10's waiver half (audit-jc8): a waiver lets the Done through.
+
+        A record issued with no verdict but an owner's per-item waiver is current
+        -- the `elif not tuple(record.waiver_ids or ())` branch's *other* side.
+        The cut (`elif True:`) refuses it and this node reds.
+        """
+        world = self.world()
+        issued = world.issue()
+        import closure_store
+        waived = closure_store.Record(
+            ticket_key=TICKET, revision=issued.record.revision,
+            action="issued",
+            acceptance_text_hash=issued.record.acceptance_text_hash,
+            landed_commit=issued.record.landed_commit, verdict_id=None,
+            waiver_ids=("jira:comment:2002",), items=(),
+            record_hash="0" * 64, issued_at="2026-12-01T00:00:00Z",
+            issued_by="governor", source_id=issued.record.source_id, reason="",
+            serial=0)
+        ok, why = closure_record.is_current(waived, BODY, None, RULE,
+                                            conn=world.conn)
+        self.assertTrue(ok, why)
+
+
 class Mutants(Base):
     """One named test per mutant of review 1 that lands in this module (C8)."""
 
