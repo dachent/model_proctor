@@ -36,7 +36,15 @@
     "kind": "added"
   },
   {
+    "test": "packages/arguspilot/tests/test_gov_adapters_kimi.py::Build.test_another_word_in_the_read_back_is_not_confirmed_by_name",
+    "kind": "added"
+  },
+  {
     "test": "packages/arguspilot/tests/test_gov_adapters_kimi.py::Build.test_the_project_block_s_owner_and_states_reach_the_adapter",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_gov_adapters_kimi.py::Build.test_the_project_s_word_is_sent_and_its_read_back_confirms",
     "kind": "added"
   },
   {
