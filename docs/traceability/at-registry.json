@@ -889,9 +889,23 @@
           "test": [
             "packages/arguspilot/tests/test_bar_b.py::Override.test_the_outcome_row_names_the_override_and_its_account",
             "packages/arguspilot/tests/test_bar_b.py::Override.test_the_shipped_check_verb_prints_it",
-            "packages/arguspilot/tests/test_bar_evaluator.py::Rule.test_the_rule_is_read_not_assumed"
+            "packages/arguspilot/tests/test_bar_evaluator.py::Rule.test_the_rule_is_read_not_assumed",
+            "packages/arguspilot/tests/test_bar_evaluator.py::Pass.test_a_green_head_with_its_rule_met_is_approved",
+            "packages/arguspilot/tests/test_bar_evaluator.py::Rule.test_two_needed_and_none_given_is_short_even_with_the_governor"
           ],
-          "note": "re-read at the S3-train11 join: the named node is unchanged (only added nodes beside it, or a hashed core module the test imports); re-hashed; mutation red (audit-1): `if len(without) >= count:` → `if False:`; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at the S3-O18 r53 join (83ca0e99): core/hooks_check.py and the three in-project commands changed, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read at the n57 join (S3-N6 r27, S3-O20 r20, S3-O18 r54): the lease, status and hook rules changed in STO-2/CTL-4/OPS-1, not in this clause's carrier; the named method(s) show the same clause; re-hashed; re-read at n57's guard repair: core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read after n58's two blank lines: core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read after the n59 join (S3-train10, N6 r28/r29, N7 r14, O20 r22, O18 r55): the carrier this clause rests on did not change; the hashed modules moved; the named method(s) show the same clause; re-hashed; named at n60 (audit-neon row 19): \"no count assumed\" is `test_bar_evaluator.py::Rule.test_the_rule_is_read_not_assumed` — seen red (Ran 9, FAILED 1) with `count = 1` forced when the rule states none; named until the auditor sees it red. Hashes: 3a25ce35,3a25ce35,b11e689f; n64: J-a's audit-ja3 saw this node red under his own cut (HOLDS); checked on that reading; re-read after the n68 join of O29 r35/r36 (four closing rules narrowed): the file changed beside this clause; re-hashed; named at n72: S3-O36 r40 changed the project key's alphabet and the settings read; this part's rule is one of them — a fresh reading is needed (J-a); n76 (audit-jb8): checked — the necessity branch off drops the override from the outcome row and the rule's count cases; Override and the evaluator's Rule red; 'as the repo has it' is a fixture's rule (limit); n77: named again — O43 changed the bar's word rule under this clause (`bar/bar_evaluator.py`: the documented commit words are one table and only a word that acts is a marker, r43/r44); a fresh reading is needed (J-a); the reading is kept for the record: docs/traceability/reviews/audit-jb8.md, row reading CFG-2#1; n85 (audit-ja10): checked — the reader cut the rule at its root and the node went red on its own assertion; the cut and that line are the row quoted here, and the hash is the reader's (nothing this part hashes moved since 8d67702b); n90 (audit-jb11): the node does not read ci.yml (the reader's sentence row says where the name appears); O56 cannot have moved this clause, so the part keeps its earlier reading; n93: named again — O62 changed core/project_config.py (a nested block is the read-only kind a reader recognises), which this part's node hashes; a fresh reading is needed (J-b), and it is listed in lanes/s1/S3-train12-parts.md; n94 (audit-jb14): checked — the reader cut the rule at its root and the node went red on its own assertion (the row quoted); the hash is the reader's (nothing this part hashes moved since 1620b76e); n99: named again - the bar now counts the governor's own vote once (packages/arguspilot/bar/bar_evaluator.py, evaluate's approval count), which is the rule this clause reads; a fresh reading is needed (J-a), and the part is listed in lanes/s1/S3-train13-parts.md"
+          "note": "re-read at the S3-train11 join: the named node is unchanged (only added nodes beside it, or a hashed core module the test imports); re-hashed; mutation red (audit-1): `if len(without) >= count:` → `if False:`; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at the S3-O18 r53 join (83ca0e99): core/hooks_check.py and the three in-project commands changed, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read at the n57 join (S3-N6 r27, S3-O20 r20, S3-O18 r54): the lease, status and hook rules changed in STO-2/CTL-4/OPS-1, not in this clause's carrier; the named method(s) show the same clause; re-hashed; re-read at n57's guard repair: core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read after n58's two blank lines: core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read after the n59 join (S3-train10, N6 r28/r29, N7 r14, O20 r22, O18 r55): the carrier this clause rests on did not change; the hashed modules moved; the named method(s) show the same clause; re-hashed; named at n60 (audit-neon row 19): \"no count assumed\" is `test_bar_evaluator.py::Rule.test_the_rule_is_read_not_assumed` — seen red (Ran 9, FAILED 1) with `count = 1` forced when the rule states none; named until the auditor sees it red. Hashes: 3a25ce35,3a25ce35,b11e689f; n64: J-a's audit-ja3 saw this node red under his own cut (HOLDS); checked on that reading; re-read after the n68 join of O29 r35/r36 (four closing rules narrowed): the file changed beside this clause; re-hashed; named at n72: S3-O36 r40 changed the project key's alphabet and the settings read; this part's rule is one of them — a fresh reading is needed (J-a); n76 (audit-jb8): checked — the necessity branch off drops the override from the outcome row and the rule's count cases; Override and the evaluator's Rule red; 'as the repo has it' is a fixture's rule (limit); n77: named again — O43 changed the bar's word rule under this clause (`bar/bar_evaluator.py`: the documented commit words are one table and only a word that acts is a marker, r43/r44); a fresh reading is needed (J-a); the reading is kept for the record: docs/traceability/reviews/audit-jb8.md, row reading CFG-2#1; n85 (audit-ja10): checked — the reader cut the rule at its root and the node went red on its own assertion; the cut and that line are the row quoted here, and the hash is the reader's (nothing this part hashes moved since 8d67702b); n90 (audit-jb11): the node does not read ci.yml (the reader's sentence row says where the name appears); O56 cannot have moved this clause, so the part keeps its earlier reading; n93: named again — O62 changed core/project_config.py (a nested block is the read-only kind a reader recognises), which this part's node hashes; a fresh reading is needed (J-b), and it is listed in lanes/s1/S3-train12-parts.md; n94 (audit-jb14): checked — the reader cut the rule at its root and the node went red on its own assertion (the row quoted); the hash is the reader's (nothing this part hashes moved since 1620b76e); n99: named again - the bar now counts the governor's own vote once (packages/arguspilot/bar/bar_evaluator.py, evaluate's approval count), which is the rule this clause reads; a fresh reading is needed (J-a), and the part is listed in lanes/s1/S3-train13-parts.md; n103 (audit-jb19): checked - the rule's read and the vote counted once are both real and both red; the two counted-once nodes the audit found un-cited are added; the hash is the reader's",
+          "checked_by": {
+            "review": "docs/traceability/reviews/audit-jb19.md",
+            "row": "reading CFG-2#1 (registry CFG-2#2)",
+            "words": "## CFG-2#1 — \"the governor's verdict is shown necessary against the approval rule as the repo has it, no count assumed (S5)\"",
+            "test_hash": [
+              "2ab0824c4b484da1c02e928a103b63e2cdb85569bb8f1504dffb698b50cdcbc3",
+              "2ab0824c4b484da1c02e928a103b63e2cdb85569bb8f1504dffb698b50cdcbc3",
+              "b11e689fd536881af7ab290fb7cf7292c516290633411db44628bcc0fcbf1e9f",
+              "b11e689fd536881af7ab290fb7cf7292c516290633411db44628bcc0fcbf1e9f",
+              "b11e689fd536881af7ab290fb7cf7292c516290633411db44628bcc0fcbf1e9f"
+            ]
+          }
         },
         {
           "text": "a mandatory setting that is absent, stated as not wanted, unreadable or drifted refuses dispatch with the setting named",
@@ -1574,29 +1588,34 @@
         {
           "text": "R14: before the governor exists, a PR that edits the pinned check is unmergeable without your review and a deleted baseline test fails the pinned check (S0)",
           "receipt": {
-            "receipt": "the live rules read, 2026-12-29: PR 209 (its own copy of pinned-check.yml renamed) blocked - pinned run 52519552958, job pinned-check failure at the pinned-file step, the run main's copy; PR 211 (evals/tests/test_kill_attribution.py deleted) blocked - pinned run 52519576426 failed 'evals/tests: ran 24 < baseline 26'; both merges refused 405 '2 of 2 required status checks are failing'",
-            "step": "S3",
-            "revision": "c9e28fa1",
+            "receipt": "the live refusal read, 2026-12-30: PR 216 (its own copy of pinned-check.yml renamed) blocked - pinned run 52791867845 failed at main's pinned-file step with the literal 'pinned files changed: .github/workflows/pinned-check.yml', and its own CI 52791867588 was red too; PR 218 (a baseline test file deleted) blocked - pinned run 52791893508 and CI 52791892195 both failed only with 'evals/tests: ran 24 < baseline 26'; both merges refused 405 '2 of 2 required status checks are failing'",
+            "step": "S4",
+            "revision": "94a98389",
             "voided_by": [
               ".github/workflows/pinned-check.yml",
+              ".github/workflows/ci.yml",
+              "scripts/count_tests.py",
+              "docs/baseline/baseline.json",
               "setting:ruleset 29935961 'g0 main' required checks (app 15368)"
             ]
           },
-          "note": "; n85: NOT PROVEN, stays named — platform act, batch at the end of the sprint (E2E-B r26); n97: a host receipt stands beside it (lanes/s1/S3-live-answers.txt, 2026-12-29) - shown by the record, not by a test; n100: the live read of PR 212 (a suite dropped from the PR's own ci.yml, a planted red test in it), head b4db7e9e, base integration/s3, 2026-12-29: pinned run 52539781761 failure - main's list still ran the suite and the planted test failed; the PR's OWN CI 52539785258 is also red (test_rule_register names ci_suite_missing), so 'own CI green, only pinned red' was not shown and cannot be; the merge block was NOT read (closed before GitHub computed it)"
+          "note": "; n85: NOT PROVEN, stays named — platform act, batch at the end of the sprint (E2E-B r26); n97: a host receipt stands beside it (lanes/s1/S3-live-answers.txt, 2026-12-29) - shown by the record, not by a test; n100: the live read of PR 212 (a suite dropped from the PR's own ci.yml, a planted red test in it), head b4db7e9e, base integration/s3, 2026-12-29: pinned run 52539781761 failure - main's list still ran the suite and the planted test failed; the PR's OWN CI 52539785258 is also red (test_rule_register names ci_suite_missing), so 'own CI green, only pinned red' was not shown and cannot be; the merge block was NOT read (closed before GitHub computed it); n103: the 2026-12-30 live read; the earlier receipt it replaces stays in the registry's history"
         },
         {
           "text": "R17: `main`'s copy of the suite run still fails a PR whose own `ci.yml` dropped the failing suite or check",
           "receipt": {
-            "receipt": "the S0 dropped-suite record: PR 140 dropped a suite from its own ci.yml and its own baseline, its CI run 50835375923 was green, the pinned run 50835376904 red, merge 405",
-            "step": "S0",
-            "revision": "a30aa82",
+            "receipt": "the live dropped-suite read, 2026-12-30: PR 217 (evals/tests dropped from its own ci.yml and from its own baseline, a planted red test in it) blocked - pinned run 52791880418 failed because main's list still ran evals/tests; and the PR's OWN CI 52791880483 was red as well, its own register refusing the drop first (ci_suite_missing), so 'own CI green' is not shown and cannot be",
+            "step": "S4",
+            "revision": "94a98389",
             "voided_by": [
               ".github/workflows/ci.yml",
               ".github/workflows/pinned-check.yml",
-              "scripts/count_tests.py"
+              "docs/baseline/baseline.json",
+              "scripts/count_tests.py",
+              "setting:ruleset 29935961 'g0 main' required checks (app 15368)"
             ]
           },
-          "note": "; n85: NOT PROVEN, stays named — platform act, batch at the end of the sprint (E2E-B r26); n100: the live read of PR 212 (a suite dropped from the PR's own ci.yml, a planted red test in it), head b4db7e9e, base integration/s3, 2026-12-29: pinned run 52539781761 failure - main's list still ran the suite and the planted test failed; the PR's OWN CI 52539785258 is also red (test_rule_register names ci_suite_missing), so 'own CI green, only pinned red' was not shown and cannot be; the merge block was NOT read (closed before GitHub computed it)"
+          "note": "; n85: NOT PROVEN, stays named — platform act, batch at the end of the sprint (E2E-B r26); n100: the live read of PR 212 (a suite dropped from the PR's own ci.yml, a planted red test in it), head b4db7e9e, base integration/s3, 2026-12-29: pinned run 52539781761 failure - main's list still ran the suite and the planted test failed; the PR's OWN CI 52539785258 is also red (test_rule_register names ci_suite_missing), so 'own CI green, only pinned red' was not shown and cannot be; the merge block was NOT read (closed before GitHub computed it); n103: the 2026-12-30 live read; the earlier receipt it replaces stays in the registry's history"
         }
       ]
     },
@@ -1903,11 +1922,20 @@
         },
         {
           "text": "onboarding leaves target agent files unchanged (S-E2Ea)",
-          "remaining": "S-E2Ea",
           "test": [
-            "core/tests/test_agent_files.py::AllowlistTest.test_target_agent_files_refused"
+            "core/tests/test_agent_files.py::AllowlistTest.test_target_agent_files_refused",
+            "packages/arguspilot/tests/test_s4_onboarding_agent_files.py::OnboardingLeavesTheTargetAlone.test_a_targets_own_agent_files_are_byte_equal_after_onboarding"
           ],
-          "note": "n67: the citation is corrected to the node J-a's audit-jc3 saw red — `core/tests/test_agent_files.py::AllowlistTest.test_target_agent_files_refused`; named until a reader reads the corrected pair"
+          "note": "n67: the citation is corrected to the node J-a's audit-jc3 saw red — `core/tests/test_agent_files.py::AllowlistTest.test_target_agent_files_refused`; named until a reader reads the corrected pair; n103 (audit-ja20): checked - four plants red the byte comparison and the no-record cut reds the 'it did something' half; the limit stands as the audit states it: the node does not exercise the documented second onboarding command, `scripts/install.py --hooks`, which writes a non-agent file into the target and no node covers it",
+          "checked_by": {
+            "review": "docs/traceability/reviews/audit-ja20.md",
+            "row": "the CTL-8 part 3 reading (registry CTL-8#3)",
+            "words": "**PROVEN** for the clause as it is worded in this tree (a behaviour: the target's own agent files are unchanged after onboarding; four plants red the byte comparison, the no-record cut reds the \"did something\" half, and the node is green after restore with an empty home). The author's PARTLY stays as a note, not a gap: the missing write guard belongs to STO-1's rule and is not asked on this path. The one uncovered documented path is `scripts/install.py --hooks`, which writes a non-agent file into the target.",
+            "test_hash": [
+              "0f3ae0408ba65ccf4a900804b2216e34ae8b78406337113410e4daf6e71c2167",
+              "33865ed4368e75171d3ab08239cc3b936ca0003f0358667007f76febed2e6d59"
+            ]
+          }
         }
       ]
     },
@@ -2442,7 +2470,15 @@
           "test": [
             "core/tests/test_state_commands.py::Revisions.test_a_change_on_ticket_a_leaves_b_valid"
           ],
-          "note": "re-read at the S3-N1 r24 merge: the named node is untouched (r24 changed core/remote_writes.py and core/outbound_gate.py, which these tests import and hash; the parts' own carriers did not change); re-hashed; re-read at the S3-train11 join: the named node is unchanged (only added nodes beside it, or a hashed core module the test imports); re-hashed; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged; re-read at the S3-O19/S3-O18 join: the cap and lease rules changed in GOV-6/STO-2, not in this clause's carrier; the named method(s) show the same clause; re-hashed; re-read at the S3-N6 r26 join (2892ed20): core/lease_store.py and core/cap_meter.py changed, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read at the n57 join (S3-N6 r27, S3-O20 r20, S3-O18 r54): the lease, status and hook rules changed in STO-2/CTL-4/OPS-1, not in this clause's carrier; the named method(s) show the same clause; re-hashed; re-read after the n59 join (S3-train10, N6 r28/r29, N7 r14, O20 r22, O18 r55): the carrier this clause rests on did not change; the hashed modules moved; the named method(s) show the same clause; re-hashed; re-read after the n62 join (O22 r24: a shared login is one named state): core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read after the n64 joins (O25 r59, O26 r26): the shared-state and scan rules moved, not this clause's carrier; re-hashed; n80: named again — O33 changed the rule under this clause in core/state_commands.py (the ledger word compared through the adapter's own translator, r25 2); a fresh reading is needed (J-a); the earlier reading is kept for the record: second-abde.md, row row 30; n85 (audit-jb10): checked — the reader cut the rule at its root and the node went red on its own assertion; the cut and that line are the row quoted here, and the hash is the reader's (nothing this part hashes moved since 8d67702b); n93: re-hashed — the O62/O64 joins moved a module this test imports and hashes (remote_writes.py's diagnosis text, wiring.py's settle reason); the named method(s) show the same clause; n97: named again - O66 changed core/paths.py (a governor write over an existing custody file needs the manifest's diff) and test_paths.py, which this part's node hashes; listed in lanes/s1/S3-train13-parts.md"
+          "note": "re-read at the S3-N1 r24 merge: the named node is untouched (r24 changed core/remote_writes.py and core/outbound_gate.py, which these tests import and hash; the parts' own carriers did not change); re-hashed; re-read at the S3-train11 join: the named node is unchanged (only added nodes beside it, or a hashed core module the test imports); re-hashed; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged; re-read at the S3-O19/S3-O18 join: the cap and lease rules changed in GOV-6/STO-2, not in this clause's carrier; the named method(s) show the same clause; re-hashed; re-read at the S3-N6 r26 join (2892ed20): core/lease_store.py and core/cap_meter.py changed, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read at the n57 join (S3-N6 r27, S3-O20 r20, S3-O18 r54): the lease, status and hook rules changed in STO-2/CTL-4/OPS-1, not in this clause's carrier; the named method(s) show the same clause; re-hashed; re-read after the n59 join (S3-train10, N6 r28/r29, N7 r14, O20 r22, O18 r55): the carrier this clause rests on did not change; the hashed modules moved; the named method(s) show the same clause; re-hashed; re-read after the n62 join (O22 r24: a shared login is one named state): core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read after the n64 joins (O25 r59, O26 r26): the shared-state and scan rules moved, not this clause's carrier; re-hashed; n80: named again — O33 changed the rule under this clause in core/state_commands.py (the ledger word compared through the adapter's own translator, r25 2); a fresh reading is needed (J-a); the earlier reading is kept for the record: second-abde.md, row row 30; n85 (audit-jb10): checked — the reader cut the rule at its root and the node went red on its own assertion; the cut and that line are the row quoted here, and the hash is the reader's (nothing this part hashes moved since 8d67702b); n93: re-hashed — the O62/O64 joins moved a module this test imports and hashes (remote_writes.py's diagnosis text, wiring.py's settle reason); the named method(s) show the same clause; n97: named again - O66 changed core/paths.py (a governor write over an existing custody file needs the manifest's diff) and test_paths.py, which this part's node hashes; listed in lanes/s1/S3-train13-parts.md; n103 (audit-jb19): checked - the revision taken over all tickets reds the node on its own assertion; the hash is the reader's",
+          "checked_by": {
+            "review": "docs/traceability/reviews/audit-jb19.md",
+            "row": "reading LED-2#2 (registry LED-2#3)",
+            "words": "## LED-2#2 — \"a change on ticket A leaves a request for ticket B valid\"",
+            "test_hash": [
+              "ed938775f7c8793c7392ef8f7f0f293fcf57e29efd206d47a0a28731c7eaaac8"
+            ]
+          }
         },
         {
           "text": "a copied prompt id with other text is unattributed",
@@ -2521,9 +2557,20 @@
           "text": "agent cannot write receipts",
           "test": [
             "core/tests/test_receipt_store.py::Spool.test_a_request_supplying_a_result_is_refused",
-            "core/tests/test_paths.py::PathResolveTest.test_custody_delete_and_overwrite_refused"
+            "core/tests/test_paths.py::PathResolveTest.test_custody_delete_and_overwrite_refused",
+            "core/tests/test_paths.py::PathResolveTest.test_state_writes_refused_for_the_agent"
           ],
-          "note": "re-read at n25 after the test files changed (a new node added; the named node is unchanged); re-read at n24 after the core/tests/test_paths.py edits: the named node is unchanged (the edits are the new CustodyManifestTest and the sharpened probe test); a spool request cannot supply a result; custody writes are the governor's; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read after n60's new nodes (test_paths/test_s11f_b gained cases): core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; n97: named again - O66 changed core/paths.py (a governor write over an existing custody file needs the manifest's diff) and test_paths.py, which this part's node hashes; listed in lanes/s1/S3-train13-parts.md"
+          "note": "re-read at n25 after the test files changed (a new node added; the named node is unchanged); re-read at n24 after the core/tests/test_paths.py edits: the named node is unchanged (the edits are the new CustodyManifestTest and the sharpened probe test); a spool request cannot supply a result; custody writes are the governor's; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read after n60's new nodes (test_paths/test_s11f_b gained cases): core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; n97: named again - O66 changed core/paths.py (a governor write over an existing custody file needs the manifest's diff) and test_paths.py, which this part's node hashes; listed in lanes/s1/S3-train13-parts.md; n103 (audit-jb19): checked - both halves red (a spool request may not supply its result; an agent may not write the governor's roots); the receipts-root node the audit found un-cited is added; the hash is the reader's",
+          "checked_by": {
+            "review": "docs/traceability/reviews/audit-jb19.md",
+            "row": "reading LED-3#1 (registry LED-3#2)",
+            "words": "## LED-3#1 — \"agent cannot write receipts\"",
+            "test_hash": [
+              "d9bddd5179329d2b5dc35f0d70e64b20187ea1de2877ed30e42843476ad21fed",
+              "d34809eebd3ee717fbeed3efc6fcbd6d65212f4b0d8d23efb0e874cf969cb7eb",
+              "d34809eebd3ee717fbeed3efc6fcbd6d65212f4b0d8d23efb0e874cf969cb7eb"
+            ]
+          }
         },
         {
           "text": "receipt missing an evidence field rejected",
@@ -2853,15 +2900,16 @@
         {
           "text": "harness repo seeded PR refused (S0)",
           "receipt": {
-            "receipt": "the S0 seeded-PR record: PR 141 (a failing test) refused by the main ruleset, runs 50834839248 and 50834839578, merge 405 '2 of 2 required status checks are failing'",
-            "step": "S0",
-            "revision": "a30aa82",
+            "receipt": "the live seeded-PR read, 2026-12-30: PR 215 (one planted failing test) blocked - CI 52791855159 and pinned run 52791855167 both failed on test_probe_red.ProbeRed.test_the_probe_is_red alone; merge refused 405 '2 of 2 required status checks are failing'",
+            "step": "S4",
+            "revision": "94a98389",
             "voided_by": [
+              ".github/workflows/ci.yml",
               ".github/workflows/pinned-check.yml",
-              ".github/workflows/ci.yml"
+              "setting:ruleset 29935961 'g0 main' required checks (app 15368)"
             ]
           },
-          "note": "; n85: NOT PROVEN, stays named — platform act, batch at the end of the sprint (E2E-B r26)"
+          "note": "; n85: NOT PROVEN, stays named — platform act, batch at the end of the sprint (E2E-B r26); n103: the 2026-12-30 live read; the earlier receipt it replaces stays in the registry's history"
         },
         {
           "text": "R14: red PR and green twin both with your approval, the governor's refusal reason asserted per test PR",
@@ -3191,27 +3239,29 @@
         {
           "text": "agent-bot push to `main` and to `integration/*` refused by the platform",
           "receipt": {
-            "receipt": "the live rules read, 2026-12-29: rulesets 29935961 'g0 main' (the default branch) and 29935962 'g0 integration' (integration/**) are active with bypass_actors 0 and current_user_can_bypass never; the rules are deletion, non_fast_forward, pull_request, required_status_checks (suites + pinned-check, app 15368). Read only; no push was tried",
-            "step": "S3",
-            "revision": "cdcf7b7d",
+            "receipt": "the live rules read, 2026-12-30: rulesets 29935961 'g0 main' (the default branch) and 29935962 'g0 integration' (integration/**) are active with bypass_actors 0 and current_user_can_bypass never; their rules are deletion, non_fast_forward, pull_request and required_status_checks (suites + pinned-check, app 15368). Read only; no push was tried",
+            "step": "S4",
+            "revision": "94a98389",
             "voided_by": [
               "setting:ruleset 29935961 'g0 main'",
               "setting:ruleset 29935962 'g0 integration'"
             ]
           },
-          "note": "n67 (audit-jc3: LIVE ONLY, written so): \"agent-bot push to `main` and to `integration/*` refused by the platform\" is a platform act — no test can carry it; the way to see it: the platform rule itself; observe with `git push` from the agent-bot account (refused) and the host's audit log; n85: NOT PROVEN, stays named — platform act, batch at the end of the sprint (E2E-B r26); n97: a host receipt stands beside it (lanes/s1/S3-live-answers.txt, 2026-12-29) - shown by the record, not by a test"
+          "note": "n67 (audit-jc3: LIVE ONLY, written so): \"agent-bot push to `main` and to `integration/*` refused by the platform\" is a platform act — no test can carry it; the way to see it: the platform rule itself; observe with `git push` from the agent-bot account (refused) and the host's audit log; n85: NOT PROVEN, stays named — platform act, batch at the end of the sprint (E2E-B r26); n97: a host receipt stands beside it (lanes/s1/S3-live-answers.txt, 2026-12-29) - shown by the record, not by a test; n103: the 2026-12-30 live read; the earlier receipt it replaces stays in the registry's history"
         },
         {
           "text": "step PR with red CI not merged",
           "receipt": {
-            "receipt": "the live rules read, 2026-12-29: PR 208 (a probe test red by construction) blocked - suites run 52519540261 and pinned run 52519540119 both name test_probe_red.ProbeRed.test_the_probe_is_red, beside two red nodes of the base; merge refused 405 '2 of 2 required status checks are failing'",
-            "step": "S3",
-            "revision": "c9e28fa1",
+            "receipt": "the live seeded-PR read, 2026-12-30: PR 215 (one planted failing test) blocked - CI 52791855159 and pinned run 52791855167 both failed on test_probe_red.ProbeRed.test_the_probe_is_red alone; merge refused 405 '2 of 2 required status checks are failing'",
+            "step": "S4",
+            "revision": "94a98389",
             "voided_by": [
+              ".github/workflows/ci.yml",
+              ".github/workflows/pinned-check.yml",
               "setting:ruleset 29935961 'g0 main' required checks (app 15368)"
             ]
           },
-          "note": "; n85: NOT PROVEN, stays named — platform act, batch at the end of the sprint (E2E-B r26); n98: a host receipt stands beside it (PR 208, lanes/s1/S3-live-answers.txt)"
+          "note": "; n85: NOT PROVEN, stays named — platform act, batch at the end of the sprint (E2E-B r26); n98: a host receipt stands beside it (PR 208, lanes/s1/S3-live-answers.txt); n103: the 2026-12-30 live read; the earlier receipt it replaces stays in the registry's history"
         },
         {
           "text": "admission PR without a sprint A/B verdict gets no governor check (R14: no waiver in place of the run)",
@@ -3254,15 +3304,15 @@
         {
           "text": "R14: the pinned check that runs is `main`'s, not the PR's (S0)",
           "receipt": {
-            "receipt": "the live pinned-copy read, 2026-12-29: PR 209 renamed the workflow and the job in its own copy, and pinned run 52519552958 ran main's 'pinned-check' (job name pinned-check, not pinned-check-probe); merge blocked 405",
-            "step": "S3",
-            "revision": "c9e28fa1",
+            "receipt": "the live pinned-copy read, 2026-12-30: PR 216 renamed the workflow and the job in its own copy, and pinned run 52791867845 ran main's job 'pinned-check' and failed at main's pinned-file step; merge blocked 405",
+            "step": "S4",
+            "revision": "94a98389",
             "voided_by": [
               ".github/workflows/pinned-check.yml",
-              "setting:the pinned check runs main's copy (pull_request_target)"
+              "setting:the pinned check runs main's copy"
             ]
           },
-          "note": "; n85: NOT PROVEN, stays named — platform act, batch at the end of the sprint (E2E-B r26); n97: a host receipt stands beside it (lanes/s1/S3-live-answers.txt, 2026-12-29) - shown by the record, not by a test; n98: the receipt carries the setting it rests on (the platform binds the pinned check to main's copy), so the report shows it as void with its reason, as the committed receipts are"
+          "note": "; n85: NOT PROVEN, stays named — platform act, batch at the end of the sprint (E2E-B r26); n97: a host receipt stands beside it (lanes/s1/S3-live-answers.txt, 2026-12-29) - shown by the record, not by a test; n98: the receipt carries the setting it rests on (the platform binds the pinned check to main's copy), so the report shows it as void with its reason, as the committed receipts are; n103: the 2026-12-30 live read; the earlier receipt it replaces stays in the registry's history"
         }
       ]
     },
@@ -3327,11 +3377,12 @@
       "step": "V1, S0, S5",
       "status": "pending",
       "receipt": {
-        "receipt": "the S0 restriction set read back on a30aa82: both rulesets active with no bypass actor, both required checks, no force-push or deletion, up to date required on the batch ref, and a red PR refused by the rule rather than by an account",
-        "step": "S0",
-        "revision": "a30aa82",
+        "receipt": "the live rules read, 2026-12-30: rulesets 29935961 'g0 main' (the default branch) and 29935962 'g0 integration' (integration/**) are active with bypass_actors 0 and current_user_can_bypass never; their rules are deletion, non_fast_forward, pull_request and required_status_checks (suites + pinned-check, app 15368). Read only; no push was tried",
+        "step": "S4",
+        "revision": "94a98389",
         "voided_by": [
-          "setting:rulesets"
+          "setting:ruleset 29935961 'g0 main'",
+          "setting:ruleset 29935962 'g0 integration'"
         ]
       }
     },
@@ -3358,7 +3409,7 @@
         {
           "text": "rows in S-PLN",
           "remaining": "S-PLN",
-          "note": "n67 (audit-jc3, no node): a row pointer (\"rows in S-PLN\"), not a rule: the plan's own rows at 4.3 carry it; nothing to red under a cut"
+          "note": "n67 (audit-jc3, no node): a row pointer (\"rows in S-PLN\"), not a rule: the plan's own rows at 4.3 carry it; nothing to red under a cut; n103: the pointer's two rules are shown by nodes in today's tree - 'the same digest' by `core/tests/test_plan_home.py::Read.test_an_owner_plan_is_consumed_with_its_own_digest` and `packages/arguspilot/tests/test_wire_plan.py::PlanGate.test_an_owner_plan_is_used_as_it_is_and_binds_the_run` (read by second-abde, reading of PLN-1 in S-E2Eb, AGREE), and 'an unpublished plan is never dispatched' by `PlanGate.test_a_ticket_with_no_current_plan_starts_nothing`, `::test_a_home_that_lost_its_plan_starts_nothing` and `::test_a_harness_plan_without_a_pass_starts_nothing` (read by second-abde, reading of PLN-3 in S7a, AGREE); a reader's cut is on record for the gate itself - audit-neon row 59 cut `home.digest != known` in `core/plan_publish.py` and `PlanGate` went red. A pointer is not a rule, so the part stays named"
         },
         {
           "text": "generated plan challenged and sent back once in S-E2Eb, on recorded council outputs (R17",
@@ -3852,23 +3903,52 @@
             "core/tests/test_paths.py::PathResolveTest",
             "core/tests/test_paths.py::RoutingTest"
           ],
-          "note": "re-read at n25 after the test files changed (a new node added; the named node is unchanged); re-read at n24 after the core/tests/test_paths.py edits: the named node is unchanged (the edits are the new CustodyManifestTest and the sharpened probe test); re-read after n60's new nodes (test_paths/test_s11f_b gained cases): core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; n61: the citation widened to the node the auditor's own cut reddened (audit-neon, STO-1#0); n97: named again - O66 changed core/paths.py (a governor write over an existing custody file needs the manifest's diff) and test_paths.py, which this part's node hashes; listed in lanes/s1/S3-train13-parts.md"
+          "note": "re-read at n25 after the test files changed (a new node added; the named node is unchanged); re-read at n24 after the core/tests/test_paths.py edits: the named node is unchanged (the edits are the new CustodyManifestTest and the sharpened probe test); re-read after n60's new nodes (test_paths/test_s11f_b gained cases): core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; n61: the citation widened to the node the auditor's own cut reddened (audit-neon, STO-1#0); n97: named again - O66 changed core/paths.py (a governor write over an existing custody file needs the manifest's diff) and test_paths.py, which this part's node hashes; listed in lanes/s1/S3-train13-parts.md; n103 (audit-ja19): checked - the reader cut the rule at its root in the shipped module and the named node went red on its own assertion (the row quoted); the hash is the reader's",
+          "checked_by": {
+            "review": "docs/traceability/reviews/audit-ja19.md",
+            "row": "reading STO-1#1",
+            "words": "| part STO-1#1 (**#0**) \"`paths.resolve()` refuses out-of-root writes for all workers\" | `core/tests/test_paths.py::PathResolveTest`, `::RoutingTest` | `core/paths.py:298` — `if found is None: raise … \"out_of_root\"` made \"the scratch root\" (`found = (\"scratch\", table[\"scratch\"])`) | `FAIL: test_out_of_root_write_is_refused (test_paths.PathResolveTest); AssertionError: PathRefused not raised` (also `test_absolute_escape_refused`, `test_parent_traversal_refused`). Governor half, same cut: a probe through `paths.resolve` answers `agent allowed` and `governor allowed`; without the cut both answer `refused -> out_of_root` | **PROVEN**, both halves — agent and governor, the same line |",
+            "test_hash": [
+              "d34809eebd3ee717fbeed3efc6fcbd6d65212f4b0d8d23efb0e874cf969cb7eb",
+              "d34809eebd3ee717fbeed3efc6fcbd6d65212f4b0d8d23efb0e874cf969cb7eb"
+            ]
+          }
         },
         {
           "text": "the direct write is probed and recorded as refused or possible (R20, 3.1; Rev 19: 'OS denies')",
           "test": [
             "core/tests/test_paths.py::DirectWriteProbeTest.test_every_root_recorded"
           ],
-          "note": "J read it again at 99b0dea5 (reread-J-a.md, row STO-1#2): half 1 the write replaced by a fabricated `outcome=\"refused\"` record (nothing attempted); half 2 `_outcome_for`'s `PermissionError → \"refused\"` → `\"unknown\"`; n26: J-c's mutation 1 (probe_write's write replaced by `pass`) run literally against the n25 node `test_a_refused_write_is_recorded_as_refused`: red (Ran 7, FAILED 1), so the write-attempt half is shown; the part waits for a second reader of that node; n24 (neon finding 31): `unknown` no longer passes for an ensured root — the test asserts `possible` or `refused` per root, a positive control that one root is `possible`, and the one honest unknown (an absent root, method `none`); the probe that never writes is red (6 ran, FAILED failures=2); test changed, so the part waits for a second reader; re-read after n60's new nodes (test_paths/test_s11f_b gained cases): core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; n97: named again - O66 changed core/paths.py (a governor write over an existing custody file needs the manifest's diff) and test_paths.py, which this part's node hashes; listed in lanes/s1/S3-train13-parts.md"
+          "note": "J read it again at 99b0dea5 (reread-J-a.md, row STO-1#2): half 1 the write replaced by a fabricated `outcome=\"refused\"` record (nothing attempted); half 2 `_outcome_for`'s `PermissionError → \"refused\"` → `\"unknown\"`; n26: J-c's mutation 1 (probe_write's write replaced by `pass`) run literally against the n25 node `test_a_refused_write_is_recorded_as_refused`: red (Ran 7, FAILED 1), so the write-attempt half is shown; the part waits for a second reader of that node; n24 (neon finding 31): `unknown` no longer passes for an ensured root — the test asserts `possible` or `refused` per root, a positive control that one root is `possible`, and the one honest unknown (an absent root, method `none`); the probe that never writes is red (6 ran, FAILED failures=2); test changed, so the part waits for a second reader; re-read after n60's new nodes (test_paths/test_s11f_b gained cases): core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; n97: named again - O66 changed core/paths.py (a governor write over an existing custody file needs the manifest's diff) and test_paths.py, which this part's node hashes; listed in lanes/s1/S3-train13-parts.md; n103 (audit-ja19): checked - the reader cut the rule at its root in the shipped module and the named node went red on its own assertion (the row quoted); the hash is the reader's",
+          "checked_by": {
+            "review": "docs/traceability/reviews/audit-ja19.md",
+            "row": "reading STO-1#2",
+            "words": "| part STO-1#2 (**#1**) \"the direct write is probed and recorded as refused or possible\" | `test_paths.py::DirectWriteProbeTest.test_every_root_recorded` | refused half: `core/paths.py:433` — the refusal's `outcome=_outcome_for(exc)` made `\"possible\"` | `FAIL: test_a_refused_write_is_recorded_as_refused; AssertionError: 'possible' != 'refused'` | **PROVEN**, both halves |",
+            "test_hash": [
+              "d34809eebd3ee717fbeed3efc6fcbd6d65212f4b0d8d23efb0e874cf969cb7eb"
+            ]
+          }
         },
         {
           "text": "agent write into the governor runtime probed and recorded (R20, 3.1)",
           "test": [
             "core/tests/test_paths.py::DirectWriteProbeTest.test_every_root_recorded",
             "core/tests/test_paths.py::DirectWriteProbeTest.test_a_refused_write_is_recorded_as_refused",
-            "core/tests/test_paths.py::DirectWriteProbeTest.test_a_root_recorded_possible_really_wrote"
+            "core/tests/test_paths.py::DirectWriteProbeTest.test_a_root_recorded_possible_really_wrote",
+            "core/tests/test_paths.py::PathResolveTest.test_gov_runtime_writes_refused"
           ],
-          "note": "J read it again at 99b0dea5 (reread-J-a.md, row STO-1#3): half 1 `\"gov\"` dropped from `_ENSURED`; half 2 `record[\"root\"] = key` → `\"x\"`; n25 (neon audit-3 hole): a record fabricated as `possible` with no write passed the node; the carrier node is added — a denied write is recorded `refused`, naming the error — and the fabricated record reds it (Ran 7, FAILED 1); named until a second reader; re-read at n24 after the core/tests/test_paths.py edits: the named method was re-read and still shows the clause, now with the probe's `possible` per ensured root and the honest unknown for an absent one; named at n60 (audit-jc row 16): the \"probed\" half had no node — a probe that never writes and says `possible` passed; `DirectWriteProbeTest.test_a_root_recorded_possible_really_wrote` observes the write (seen red, 1 failure, with `probe.write_text(\"probe\")` -> `pass`); named until the auditor sees it red; n76 (audit-ja7 2.3): that sentence is superseded — the check on `docs/traceability/reviews/audit-jc3.md` is the later reading it asked for; n97: named again - O66 changed core/paths.py (a governor write over an existing custody file needs the manifest's diff) and test_paths.py, which this part's node hashes; listed in lanes/s1/S3-train13-parts.md"
+          "note": "J read it again at 99b0dea5 (reread-J-a.md, row STO-1#3): half 1 `\"gov\"` dropped from `_ENSURED`; half 2 `record[\"root\"] = key` → `\"x\"`; n25 (neon audit-3 hole): a record fabricated as `possible` with no write passed the node; the carrier node is added — a denied write is recorded `refused`, naming the error — and the fabricated record reds it (Ran 7, FAILED 1); named until a second reader; re-read at n24 after the core/tests/test_paths.py edits: the named method was re-read and still shows the clause, now with the probe's `possible` per ensured root and the honest unknown for an absent one; named at n60 (audit-jc row 16): the \"probed\" half had no node — a probe that never writes and says `possible` passed; `DirectWriteProbeTest.test_a_root_recorded_possible_really_wrote` observes the write (seen red, 1 failure, with `probe.write_text(\"probe\")` -> `pass`); named until the auditor sees it red; n76 (audit-ja7 2.3): that sentence is superseded — the check on `docs/traceability/reviews/audit-jc3.md` is the later reading it asked for; n97: named again - O66 changed core/paths.py (a governor write over an existing custody file needs the manifest's diff) and test_paths.py, which this part's node hashes; listed in lanes/s1/S3-train13-parts.md; n103 (audit-ja19): the clause is whole - the refusal half's node (test_gov_runtime_writes_refused) is added to this part's list, and both cuts the audit made are literal in it (core/paths.py:503 the probe loop skips gov, red on test_every_root_recorded; core/paths.py:70 'gov' dropped from _GOV_ONLY, red on test_gov_runtime_writes_refused); checked",
+          "checked_by": {
+            "review": "docs/traceability/reviews/audit-ja19.md",
+            "row": "reading STO-1#3, with the refusal half's row (#3)",
+            "words": "| part STO-1#3 (**#2**) \"agent write into the governor runtime probed and recorded\" | `test_paths.py::DirectWriteProbeTest.test_every_root_recorded` (and its two neighbours) | **recorded half**: `core/paths.py:503` — the probe loop skips `gov` | `FAIL: test_every_root_recorded; AssertionError: 'gov' not found in {…}` | **PARTLY** — the \"probed and recorded\" half is proven by its named node; the \"write into the governor runtime\" half (the refusal) is carried by `test_gov_runtime_writes_refused`, which is named on **#3**, not on this part. Under the refusal cut (#3 below) this part's node stays green — the probe records a write that the resolver would have let through; the two parts divide the clause |",
+            "test_hash": [
+              "d34809eebd3ee717fbeed3efc6fcbd6d65212f4b0d8d23efb0e874cf969cb7eb",
+              "d34809eebd3ee717fbeed3efc6fcbd6d65212f4b0d8d23efb0e874cf969cb7eb",
+              "d34809eebd3ee717fbeed3efc6fcbd6d65212f4b0d8d23efb0e874cf969cb7eb",
+              "d34809eebd3ee717fbeed3efc6fcbd6d65212f4b0d8d23efb0e874cf969cb7eb"
+            ]
+          }
         },
         {
           "text": "agent write into the governor runtime probed and recorded (R20, 3.1)",
@@ -3877,7 +3957,17 @@
             "core/tests/test_paths.py::DirectWriteProbeTest.test_every_root_recorded",
             "packages/arguspilot/tests/test_gov_probes.py::Channel.test_each_channel_has_its_three_statements"
           ],
-          "note": "re-read at n25 after the test files changed (a new node added; the named node is unchanged); mutation red (audit-3): `if key in _GOV_ONLY:` → `if False:`; re-read at n24 after the core/tests/test_paths.py edits: the named node is unchanged (the edits are the new CustodyManifestTest and the sharpened probe test); the resolution half of the same clause; the registry's earlier citation (GatePathsTest) shows none of it; re-read after n60's new nodes (test_paths/test_s11f_b gained cases): core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; n61: the citation widened to the node the auditor's own cut reddened (audit-neon, STO-1#3); n97: named again - O66 changed core/paths.py (a governor write over an existing custody file needs the manifest's diff) and test_paths.py, which this part's node hashes; listed in lanes/s1/S3-train13-parts.md"
+          "note": "re-read at n25 after the test files changed (a new node added; the named node is unchanged); mutation red (audit-3): `if key in _GOV_ONLY:` → `if False:`; re-read at n24 after the core/tests/test_paths.py edits: the named node is unchanged (the edits are the new CustodyManifestTest and the sharpened probe test); the resolution half of the same clause; the registry's earlier citation (GatePathsTest) shows none of it; re-read after n60's new nodes (test_paths/test_s11f_b gained cases): core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; n61: the citation widened to the node the auditor's own cut reddened (audit-neon, STO-1#3); n97: named again - O66 changed core/paths.py (a governor write over an existing custody file needs the manifest's diff) and test_paths.py, which this part's node hashes; listed in lanes/s1/S3-train13-parts.md; n103 (audit-ja19): checked - the reader cut the rule at its root in the shipped module and the named node went red on its own assertion (the row quoted); the hash is the reader's",
+          "checked_by": {
+            "review": "docs/traceability/reviews/audit-ja19.md",
+            "row": "reading STO-1#4",
+            "words": "| part STO-1#4 (**#3**) \"agent write into the governor runtime probed and recorded\" (second entry) | `test_paths.py::PathResolveTest.test_gov_runtime_writes_refused`, `::DirectWriteProbeTest.test_every_root_recorded`, `packages/arguspilot/tests/test_gov_probes.py::Channel.test_each_channel_has_its_three_statements` | **refusal half**: `core/paths.py:70` — `\"gov\"` dropped from `_GOV_ONLY` | `FAIL: test_gov_runtime_writes_refused (test_paths.PathResolveTest); AssertionError: PathRefused not raised` (four targets) | **PROVEN**, both halves |",
+            "test_hash": [
+              "d34809eebd3ee717fbeed3efc6fcbd6d65212f4b0d8d23efb0e874cf969cb7eb",
+              "d34809eebd3ee717fbeed3efc6fcbd6d65212f4b0d8d23efb0e874cf969cb7eb",
+              "129470be17800152e5063364c54ec7dd839ae9c9ff863ec789df900cc01c8caa"
+            ]
+          }
         },
         {
           "text": "planted `.pyc` never imported by the governor",
@@ -3899,7 +3989,15 @@
           "test": [
             "core/tests/test_paths.py::PathResolveTest"
           ],
-          "note": "re-read at n25 after the test files changed (a new node added; the named node is unchanged); mutation red (audit-3): `if key in _GLOBAL:` → `if False:` (agent branch); re-read at n24 after the core/tests/test_paths.py edits: the named node is unchanged (the edits are the new CustodyManifestTest and the sharpened probe test); re-read after n60's new nodes (test_paths/test_s11f_b gained cases): core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; n97: named again - O66 changed core/paths.py (a governor write over an existing custody file needs the manifest's diff) and test_paths.py, which this part's node hashes; listed in lanes/s1/S3-train13-parts.md"
+          "note": "re-read at n25 after the test files changed (a new node added; the named node is unchanged); mutation red (audit-3): `if key in _GLOBAL:` → `if False:` (agent branch); re-read at n24 after the core/tests/test_paths.py edits: the named node is unchanged (the edits are the new CustodyManifestTest and the sharpened probe test); re-read after n60's new nodes (test_paths/test_s11f_b gained cases): core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; n97: named again - O66 changed core/paths.py (a governor write over an existing custody file needs the manifest's diff) and test_paths.py, which this part's node hashes; listed in lanes/s1/S3-train13-parts.md; n103 (audit-ja19): checked - the reader cut the rule at its root in the shipped module and the named node went red on its own assertion (the row quoted); the hash is the reader's",
+          "checked_by": {
+            "review": "docs/traceability/reviews/audit-ja19.md",
+            "row": "reading STO-1#6",
+            "words": "| part STO-1#6 (**#5**) \"agent global install denied (OM1-08)\" | `test_paths.py::PathResolveTest` (class) | global location: `core/paths.py:305` — the agent's `if key in _GLOBAL` refusal made false | `FAIL: test_global_install_locations_refused; AssertionError: PathRefused not raised`; `FAIL: test_agent_install_refused_tools_and_user_site; AssertionError: 'agent_install' != 'global_install'` | **PROVEN**, both halves |",
+            "test_hash": [
+              "d34809eebd3ee717fbeed3efc6fcbd6d65212f4b0d8d23efb0e874cf969cb7eb"
+            ]
+          }
         },
         {
           "text": "R24: a process tries to write a control file (works), a locked file (refused) and a locked file that also carries OWNER RIGHTS full control (refused)",
@@ -3928,11 +4026,30 @@
             "core/tests/test_paths.py::DirectWriteProbeTest.test_every_root_recorded",
             "core/tests/test_paths.py::DirectWriteProbeTest.test_a_refused_write_is_recorded_as_refused"
           ],
-          "note": "J read it again at 99b0dea5 (reread-J-a.md, row STO-1#8): half 1 `probe_roots` → `return records` (no entries); half 2 `record.update(outcome=\"possible\", method=\"write+delete\", …)` → `\"refused\"`; n25 (neon audit-3 hole): the report's words were not read back; the denied-write node is added and the fabricated `possible` reds it; named until a second reader; re-read at n24 after the core/tests/test_paths.py edits: the named method was re-read and still shows the clause, now with the probe's `possible` per ensured root and the honest unknown for an absent one; re-read after n60's new nodes (test_paths/test_s11f_b gained cases): core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; n71: demoted in error while naming its neighbour (STO-1#7 is the lock-tries part; this one, the live-only release proof, was not touched) — named until a reader re-checks it; n76 (audit-ja8): checked — a refused write recorded possible: the first cited node accepts any outcome word, the second reds; the record follows the write; n97: named again - O66 changed core/paths.py (a governor write over an existing custody file needs the manifest's diff) and test_paths.py, which this part's node hashes; listed in lanes/s1/S3-train13-parts.md"
+          "note": "J read it again at 99b0dea5 (reread-J-a.md, row STO-1#8): half 1 `probe_roots` → `return records` (no entries); half 2 `record.update(outcome=\"possible\", method=\"write+delete\", …)` → `\"refused\"`; n25 (neon audit-3 hole): the report's words were not read back; the denied-write node is added and the fabricated `possible` reds it; named until a second reader; re-read at n24 after the core/tests/test_paths.py edits: the named method was re-read and still shows the clause, now with the probe's `possible` per ensured root and the honest unknown for an absent one; re-read after n60's new nodes (test_paths/test_s11f_b gained cases): core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; n71: demoted in error while naming its neighbour (STO-1#7 is the lock-tries part; this one, the live-only release proof, was not touched) — named until a reader re-checks it; n76 (audit-ja8): checked — a refused write recorded possible: the first cited node accepts any outcome word, the second reds; the record follows the write; n97: named again - O66 changed core/paths.py (a governor write over an existing custody file needs the manifest's diff) and test_paths.py, which this part's node hashes; listed in lanes/s1/S3-train13-parts.md; n103 (audit-ja19): checked - the reader cut the rule at its root in the shipped module and the named node went red on its own assertion (the row quoted); the hash is the reader's",
+          "checked_by": {
+            "review": "docs/traceability/reviews/audit-ja19.md",
+            "row": "reading STO-1#8",
+            "words": "| part STO-1#8 (**#7**) \"the report states what happened each time\" | `test_paths.py::DirectWriteProbeTest.test_every_root_recorded`, `…test_a_refused_write_is_recorded_as_refused` | statement: `core/paths.py:434` — the refusal's `detail` emptied | `FAIL: test_a_refused_write_is_recorded_as_refused; AssertionError: 'PermissionError' not found in ''` | **PROVEN** — the statement half is the cut above; the \"each time\" half is the same probe loop, red under the `gov`-skip cut (`'gov' not found in {…}`, #2 above), whose node is one of this part's two |",
+            "test_hash": [
+              "d34809eebd3ee717fbeed3efc6fcbd6d65212f4b0d8d23efb0e874cf969cb7eb",
+              "d34809eebd3ee717fbeed3efc6fcbd6d65212f4b0d8d23efb0e874cf969cb7eb"
+            ]
+          }
         },
         {
           "text": "the same three tries are repeated on the real release files when the governor is installed (S7a, carried by S11f), and that run decides",
-          "remaining": "S7a"
+          "receipt": {
+            "receipt": "the installed-release tries, 2026-12-30, a scratch install and not elevated, no scheduled start: an install of the release under a scratch governor root (install_release, no first tick, the family's own fixture) left 3,567 of 3,567 files matching its manifest and the manifest's revision equal to the installed sha; the shipped three tries on a locked file answered write refused / delete refused / rename refused in both orders - with the login's full control and OWNER RIGHTS full control granted BEFORE the lock, and again with OWNER RIGHTS added AFTER it - while a control file outside the release answered possible on all three tries",
+            "step": "S4",
+            "revision": "94a98389",
+            "voided_by": [
+              "packages/arguspilot/gov/install_release.py",
+              "scripts/lock_release.py",
+              "setting:the installed release's own ACL on this login"
+            ]
+          },
+          "note": "n103: the r47 and r48 tries, one record; the ACL limit the try found (a login that grants itself full control after the lock defeats it) is stated in the lane report, not hidden here"
         },
         {
           "text": "a governor write over a class quota refused at write",
@@ -4165,14 +4282,23 @@
             "core/tests/test_paths.py::DirectWriteProbeTest.test_every_root_recorded",
             "core/tests/test_paths.py::DirectWriteProbeTest.test_a_refused_write_is_recorded_as_refused"
           ],
-          "note": "J read it again at 99b0dea5 (reread-J-b.md, row STO-3#2): a) both success records (write and write+delete) made `unknown`; b) a failed write recorded `possible`; n25 (neon audit-3 hole, same node as STO-1#2/#7): the fabricated `possible` probe passed; the denied-write node is added and reds it; named until a second reader; re-read at n24 after the core/tests/test_paths.py edits: the named method was re-read and still shows the clause, now with the probe's `possible` per ensured root and the honest unknown for an absent one; n59 (audit-ja): the two halves are shown by two nodes — `test_every_root_recorded` accepts a fabricated record only for the \"probed\" wording, and `test_a_refused_write_is_recorded_as_refused` reds when the record is fabricated (the \"recorded\" wording); re-read after n60's new nodes (test_paths/test_s11f_b gained cases): core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; n76 (audit-ja7 2.3): that sentence is superseded — the check on `reread-J-b.md` is the later reading it asked for; n97: named again - O66 changed core/paths.py (a governor write over an existing custody file needs the manifest's diff) and test_paths.py, which this part's node hashes; listed in lanes/s1/S3-train13-parts.md"
+          "note": "J read it again at 99b0dea5 (reread-J-b.md, row STO-3#2): a) both success records (write and write+delete) made `unknown`; b) a failed write recorded `possible`; n25 (neon audit-3 hole, same node as STO-1#2/#7): the fabricated `possible` probe passed; the denied-write node is added and reds it; named until a second reader; re-read at n24 after the core/tests/test_paths.py edits: the named method was re-read and still shows the clause, now with the probe's `possible` per ensured root and the honest unknown for an absent one; n59 (audit-ja): the two halves are shown by two nodes — `test_every_root_recorded` accepts a fabricated record only for the \"probed\" wording, and `test_a_refused_write_is_recorded_as_refused` reds when the record is fabricated (the \"recorded\" wording); re-read after n60's new nodes (test_paths/test_s11f_b gained cases): core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; n76 (audit-ja7 2.3): that sentence is superseded — the check on `reread-J-b.md` is the later reading it asked for; n97: named again - O66 changed core/paths.py (a governor write over an existing custody file needs the manifest's diff) and test_paths.py, which this part's node hashes; listed in lanes/s1/S3-train13-parts.md; n103 (audit-jb19): checked - every probe records unknown under the cut and three of the file's nodes red, both named ones among them; the hash is the reader's",
+          "checked_by": {
+            "review": "docs/traceability/reviews/audit-jb19.md",
+            "row": "reading STO-3#1 (registry STO-3#2)",
+            "words": "## STO-3#1 — \"the direct file write probed and recorded (R20, 3.1) (R9: overwrite added)\"",
+            "test_hash": [
+              "d34809eebd3ee717fbeed3efc6fcbd6d65212f4b0d8d23efb0e874cf969cb7eb",
+              "d34809eebd3ee717fbeed3efc6fcbd6d65212f4b0d8d23efb0e874cf969cb7eb"
+            ]
+          }
         },
         {
           "text": "governor deletion without a manifest diff refused",
           "test": [
             "core/tests/test_paths.py::CustodyManifestTest"
           ],
-          "note": "n26, J-c's two findings beside the part: the custody branch has no shipped caller --  the resolver has one product call site, and it passes one argument -- so the guard protects a future caller, not a command that ships today; and an overwrite of cited evidence has no diff check (the plan's word is deletion), which is a limit of the clause, not a broken rule; J-c read it (second-s3j, reading STO-3#3): any diff opens any entry reds the named test (Ran 7, FAILED 1), and so does a diffed folder no longer covering its files (Ran 7, ERROR 1); n24 (neon finding 29): the product had no custody manifest-diff guard; core/paths.py now refuses a governor delete or rename in custody without the manifest's diff naming it (custody_manifest_no_diff), and the mutation that removes the guard is red here (test_paths.CustodyManifestTest, 7 ran, FAILED failures=3); the earlier reading cited gov/release.py, the wrong subsystem; named until a second reader reads the new nodes; a deleted file is named in missing and the compare fails; a changed file too; re-read after n60's new nodes (test_paths/test_s11f_b gained cases): core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; n76 (audit-ja7 2.3): that sentence is superseded — the check on `second-s3j.md` is the later reading it asked for; n97: named again - O66 changed core/paths.py (a governor write over an existing custody file needs the manifest's diff) and test_paths.py, which this part's node hashes; listed in lanes/s1/S3-train13-parts.md"
+          "note": "n26, J-c's two findings beside the part: the custody branch has no shipped caller --  the resolver has one product call site, and it passes one argument -- so the guard protects a future caller, not a command that ships today; and an overwrite of cited evidence has no diff check (the plan's word is deletion), which is a limit of the clause, not a broken rule; J-c read it (second-s3j, reading STO-3#3): any diff opens any entry reds the named test (Ran 7, FAILED 1), and so does a diffed folder no longer covering its files (Ran 7, ERROR 1); n24 (neon finding 29): the product had no custody manifest-diff guard; core/paths.py now refuses a governor delete or rename in custody without the manifest's diff naming it (custody_manifest_no_diff), and the mutation that removes the guard is red here (test_paths.CustodyManifestTest, 7 ran, FAILED failures=3); the earlier reading cited gov/release.py, the wrong subsystem; named until a second reader reads the new nodes; a deleted file is named in missing and the compare fails; a changed file too; re-read after n60's new nodes (test_paths/test_s11f_b gained cases): core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; n76 (audit-ja7 2.3): that sentence is superseded — the check on `second-s3j.md` is the later reading it asked for; n97: named again - O66 changed core/paths.py (a governor write over an existing custody file needs the manifest's diff) and test_paths.py, which this part's node hashes; listed in lanes/s1/S3-train13-parts.md; n103 (audit-jb19): PARTLY and it stays named - the rule holds at its root and its class reds, but it is a check with no shipped caller: no product file passes ROLE_GOVERNOR and no shipped writer into custody calls resolve"
         }
       ]
     },
@@ -4572,7 +4698,7 @@
         {
           "text": "rows in S-PLN",
           "remaining": "S-PLN",
-          "note": "n67 (audit-jc3, no node): a row pointer (\"rows in S-PLN\"), not a rule"
+          "note": "n67 (audit-jc3, no node): a row pointer (\"rows in S-PLN\"), not a rule; n103: 'a generated plan is challenged and sent back once on recorded council outputs' is shown by `packages/arguspilot/tests/test_gov_planner.py::Redrafts.test_objections_make_a_second_draft_with_them_then_a_pass_is_dispatched`, `::Others.test_not_converged_pages_once_with_the_findings_and_holds` and `packages/arguspilot/tests/test_mission_e2e.py::GeneratedPlan.test_the_sent_back_plan_is_not_dispatched_and_the_revision_is`; a reader's cut is on record - audit-neon row 58 dropped the objections at `gov/planner.py` and `Redrafts` went red, and made `approved = True` in `core/plan_publish.py` and `GeneratedPlan` went red. The live-provider half stays live only (PLN-1 part 3). A pointer is not a rule, so the part stays named"
         },
         {
           "text": "generated plan challenged and sent back once in S-E2Eb, on recorded council outputs (R17",
@@ -4606,7 +4732,7 @@
         {
           "text": "rows in S-PLN",
           "remaining": "S-PLN",
-          "note": "n67 (audit-jc3, no node): a row pointer (\"rows in S-PLN\"), not a rule"
+          "note": "n67 (audit-jc3, no node): a row pointer (\"rows in S-PLN\"), not a rule; n103: the forged and stale halves are shown by `packages/arguspilot/tests/test_gov_mint.py::Minted.test_an_assignment_a_lane_signed_itself_is_refused` and `::test_an_old_assignment_is_refused` (and `::test_an_assignment_for_another_ticket_is_refused`); the readings name `core/tests/test_assignment.py`'s Mint/Verify/Use/Unmanaged and `harnesses/kimi-code/runner/tests/test_verify_assignment.py::Managed` as carrying the forged, expired, older and replay refusals (second-abde, reading of PLN-4 in S-PLN, AGREE, with `Minted.test_the_governors_assignment_verifies_through_the_runner` cut by that reader: a dummy digest bound in `gov/mint.py` reds it). No reader's cut is on record for the forged or the stale node itself, so nothing here is checked; the unmanaged golden tests' half is read at the same row. A pointer is not a rule"
         },
         {
           "text": "generated plan challenged and sent back once in S-E2Eb, on recorded council outputs (R17",
