@@ -1,0 +1,18 @@
+[
+  {
+    "test": "core/tests/test_traceability_reviews.py",
+    "kind": "changed"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_s4_onboarding_agent_files.py",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_traceability_reviews.py::CommittedChecks.test_a_recorded_check_is_one_the_report_accepts",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_s4_onboarding_agent_files.py::OnboardingLeavesTheTargetAlone.test_a_targets_own_agent_files_are_byte_equal_after_onboarding",
+    "kind": "added"
+  }
+]
