@@ -209,6 +209,36 @@ class ReadOnlySeam(Base):
             self.assertEqual(guard.forwarded, 0, url)
         self.assertEqual(double.log, [])
 
+    def test_a_doubly_encoded_traversal_inside_the_repository_is_refused(self):
+        """Only the second-decoding rule refuses this: the prefix is the repo's own.
+
+        One decode leaves `%2e%2e` as a segment — not `..` — and the path starts
+        with the repository's own prefix and a boundary, so neither the segment
+        rule nor the prefix rule can catch it; what does is that no `%` survives
+        the decode, because the platform decodes again.
+        """
+        url = ("https://api.bitbucket.org/2.0/repositories/%s/%s/%s/x"
+               % (REPO, "%252e%252e", "%252e%252e"))
+        double = Double()
+        guard = self.guard(double)
+        with self.assertRaises(conformance.Refused, msg=url) as seen:
+            guard("GET", url, ())
+        self.assertEqual(seen.exception.code, "outside_repository")
+        self.assertEqual(guard.forwarded, 0)
+        self.assertEqual(double.log, [])
+
+    def test_an_encoded_backslash_inside_the_repository_is_refused(self):
+        """Only the backslash rule refuses this: one decode gives `..\\..\\x`."""
+        url = ("https://api.bitbucket.org/2.0/repositories/%s/..%%5c..%%5cx"
+               % REPO)
+        double = Double()
+        guard = self.guard(double)
+        with self.assertRaises(conformance.Refused, msg=url) as seen:
+            guard("GET", url, ())
+        self.assertEqual(seen.exception.code, "outside_repository")
+        self.assertEqual(guard.forwarded, 0)
+        self.assertEqual(double.log, [])
+
     def test_a_paged_next_inside_the_repository_passes(self):
         double = Double()
         guard = self.guard(double)
@@ -261,6 +291,34 @@ class Failures(Base):
         self.assertEqual(by_name["runs_for_commit"]["code"], "adapter_unknown")
         self.assertEqual(by_name["read_run"]["state"], "not_called")
         self.assertFalse(conformance.green(lines))
+
+
+class Redirects(Base):
+    def test_a_redirect_from_inside_the_repository_is_not_followed(self):
+        """A 3xx is answered as it stands: one call for the read, its line refused.
+
+        The `Location` names another repository, inside the same API host, so a
+        follower would not even be stopped by the address rule — it must not be
+        followed at all: the seam sees the one call this read makes and nothing
+        to the `Location`, and the read is `refused`, not green.
+        """
+        location = ("https://api.bitbucket.org/2.0/repositories/%s/pullrequests/1"
+                    % OTHER)
+        # the body is a *valid* listing: what must refuse it is the status
+        double = Double(overrides={
+            "/pipelines": (302, b'{"values": []}', (("Location", location),))})
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = conformance.main(self.argv(), seam=double)
+        self.assertNotEqual(rc, conformance.EXIT_OK)
+        pipelines = [one for one in double.log if "/pipelines" in one[1]]
+        self.assertEqual(len(pipelines), 1, pipelines)
+        self.assertNotIn(OTHER, " ".join(one[1] for one in double.log),
+                         "a redirect was followed")
+        lines = [json.loads(one) for one in out.getvalue().splitlines() if one]
+        by_name = {one["method"]: one for one in lines}
+        self.assertEqual(by_name["runs_for_commit"]["state"], "refused")
+        self.assertEqual(by_name["runs_for_commit"]["code"], "adapter_unknown")
 
 
 class ZeroMethods(Base):
