@@ -93,7 +93,9 @@ import hashlib
 import json
 import math
 import os
+import re
 import sqlite3
+import time
 import urllib.parse
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -130,7 +132,11 @@ MAX_TIME_MS = 4102444800000
 REFUSALS = ("log_missing", "log_empty", "log_unreadable", "log_truncated",
             "log_locked", "log_refused", "log_changed_during_copy",
             "log_rewritten", "custody_copy_exists", "custody_unwritable",
-            "custody_folder_changed", "copy_changed")
+            "custody_folder_changed", "copy_changed",
+            # STO-4: the staged copy of a close (its folder, the bytes read
+            # back, and the refusal to place anything that was not screened)
+            "staging_unusable", "staging_unreadable", "staging_changed",
+            "scan_required", "staging_held")
 
 
 class CountRefused(RuntimeError):
@@ -648,6 +654,360 @@ def _destination(folder, source, digest):
     return Path(folder) / ("%s.%s" % (source.name, digest))
 
 
+#: STO-4's staging folder, **inside** the custody root. A sibling of the root lies
+#: on the parent's volume, not custody's (a junction or a mount makes `os.replace`
+#: cross a volume), and with the custody root at a drive root the sibling became
+#: drive-relative (`C:.staging`) while the sweep globbed the drive itself. Inside
+#: the root, the folder is on custody's own volume whatever the root is; custody's
+#: readers never list the root -- they scan the folders a note or a row names --
+#: and backup and export read the store's folders and the rows, never this one.
+#: A root this folder cannot be made in is refused by name (`staging_unusable`).
+STAGING_DIR = ".staging"
+#: A staged file younger than this may belong to a close still in flight; one
+#: older is a dead close's (a killed or hung governor) and the sweep removes it.
+STAGING_AGE_S = 600.0
+#: The staging files this process is writing right now: its sweep never takes them.
+_IN_FLIGHT = set()
+
+
+def staging_folder(custody_dir):
+    """This project's own staging folder, inside its custody root, or a refusal.
+
+    The root is the project's; the sweep and the staging look only here, never at
+    a sibling, never at the root's parent. A root that cannot hold the folder --
+    a file where the root should be, a refused write -- is refused by name.
+    """
+    folder = Path(custody_dir) / STAGING_DIR
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise CountRefused("staging_unusable", "copy_to_custody",
+                           f"{folder}: {type(exc).__name__}") from None
+    if not folder.is_dir():
+        raise CountRefused("staging_unusable", "copy_to_custody",
+                           f"{folder}: not a folder")
+    return folder
+
+
+def _staging_path(custody_dir, session):
+    """One name per **close**: the session's path name plus a part no other close
+    shares (r19: the name is case-folded, so two case twins cannot collide)."""
+    return staging_folder(custody_dir) / ("%s.%d-%s.log" % (
+        path_name(session), os.getpid(), uuid.uuid4().hex[:12]))
+
+
+#: A session id is **one path component** of the custody tree: the folder under
+#: the root, the staging file's name, and the marker's file name all come from
+#: it. Letters, digits, `-`, `_` and `.` only; never `.`/`..`, never leading or
+#: trailing `.` (the staging folder is `.staging`), no reserved Windows device
+#: name, and no longer than this.
+SESSION_ID_MAX = 128
+_SESSION_CHARS = re.compile(r"^[A-Za-z0-9._-]+$")
+_RESERVED_NAMES = frozenset(
+    ["CON", "PRN", "AUX", "NUL"]
+    + ["COM%d" % number for number in range(1, 10)]
+    + ["LPT%d" % number for number in range(1, 10)])
+
+
+def session_component(sid, call="copy_to_custody"):
+    """The session id as **one path component**, or a refusal by name.
+
+    `../escape` walks out of the custody root (where the agent can write, which
+    is the one thing custody prevents), `.staging` writes a "copy" into the
+    folder no custody reader scans, and `CON` cannot be a folder on this
+    platform. One rule, every caller: `copy_to_custody`, `close_session`, the
+    marker the tick reads, and `Governor.end_session`.
+    """
+    text = _text(sid, call, "session id")
+    why = None
+    if len(text) > SESSION_ID_MAX:
+        why = "is longer than %d characters" % SESSION_ID_MAX
+    elif text in (".", ".."):
+        why = "is a parent, not a folder of its own"
+    elif text.startswith("."):
+        why = ("starts with '.', which is the staging folder's own name or a "
+               "hidden name")
+    elif text.endswith("."):
+        why = "ends with '.'"
+    elif not _SESSION_CHARS.match(text):
+        why = "is not letters, digits, '-', '_' and '.' only"
+    elif text.split(".", 1)[0].upper() in _RESERVED_NAMES:
+        why = "is a reserved device name on this platform"
+    if why:
+        raise CountRefused(
+            ifc.REQUEST_INVALID, call,
+            "the session id %r %s: a session is one path component of the "
+            "custody tree" % (text[:80], why))
+    return text
+
+
+def path_name(sid, call="copy_to_custody"):
+    """The id as the **name of a path** (STO-4 r19): case has no twins.
+
+    The custody folder and the marker file are looked up on a case-insensitive
+    volume, where `ABC` and `abc` are one folder and one file: two sessions would
+    share the evidence, and the second marker would overwrite the first
+    (`second-s4e.md` finding 1). A lower-case id is its own name; an id with a
+    capital is the lower-case id plus a short digest of the **original**, so the
+    two names differ on every volume and a name is one path component again.
+    """
+    text = session_component(sid, call)
+    if text == text.lower():
+        return text
+    digest = hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
+    return "%s-%s" % (text.lower(), digest[:12])
+
+
+def exact_child(folder, name):
+    """`folder/name` only when the name on disk is letter for letter `name`.
+
+    A case-insensitive volume answers `is_dir()`/`is_file()` for a twin's name:
+    `(root / "ABC").is_dir()` is True when only `abc` exists, so an old name
+    asked for that way hands one session another's folder or marker (the lead's
+    r20 finding). The old name counts only when `os.scandir` lists it exactly.
+    """
+    try:
+        with os.scandir(sweeper.extended_path(folder)) as walk:
+            for entry in walk:
+                if entry.name == name:
+                    return Path(folder) / name
+    except OSError:
+        return None
+    return None
+
+
+def _session_folder(custody_dir, session):
+    """The folder this session's copy goes in: its path name, or the literal one
+    a close made before r19 (a capital id's existing folder is found, not lost)."""
+    root = Path(custody_dir)
+    named = root / path_name(session)
+    literal = root / session
+    if os.path.normcase(str(named)) == os.path.normcase(str(literal)):
+        return named
+    old = exact_child(root, session)
+    if not named.exists() and old is not None and old.is_dir():
+        return literal
+    return named
+
+
+def _lock_path(staging):
+    return Path(str(staging) + ".lock")
+
+
+def _hold(staging):
+    """The lock file a close holds open, so no sweep can take its staged file.
+
+    A module set of paths is one process's; another process's live close is
+    found by the lock it holds, not by a clock. On Windows the lock is a byte
+    range on the open file and every other process's attempt to take it fails;
+    elsewhere it is `flock`.
+    """
+    lock = _lock_path(staging)
+    try:
+        handle = open(sweeper.extended_path(lock), "a+b")
+    except OSError as exc:
+        raise CountRefused("staging_unusable", "copy_to_custody",
+                           f"{lock}: {type(exc).__name__}") from None
+    try:
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as exc:
+        handle.close()
+        raise CountRefused("staging_held", "copy_to_custody",
+                           f"{lock}: another close holds it "
+                           f"({type(exc).__name__})") from None
+    return handle
+
+
+def _release(handle, lock=None):
+    """Let go of a lock handle, drop the lock file; a gone one is fine."""
+    if handle is None:
+        return None
+    try:
+        if os.name == "nt":
+            import msvcrt
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    except OSError:
+        pass
+    try:
+        handle.close()
+    except OSError:
+        pass
+    if lock is not None:
+        try:
+            os.unlink(sweeper.extended_path(lock))
+        except OSError:
+            pass
+
+
+def _can_take(staging, *, now, max_age_s):
+    """Can a sweep take this staged file? Only when no close holds its lock."""
+    if os.path.abspath(str(staging)) in _IN_FLIGHT:
+        return False
+    try:
+        age = float(now) - os.stat(sweeper.extended_path(staging)).st_mtime
+    except OSError:
+        return False
+    if age < float(max_age_s):
+        return False
+    try:
+        handle = _hold(staging)
+    except CountRefused:
+        return False
+    _release(handle, _lock_path(staging))
+    return True
+
+
+def sweep_staging(custody_dir, *, now=None, max_age_s=STAGING_AGE_S):
+    """Remove a dead close's staged file; never one a close is writing now.
+
+    The governor's start and every tick call this for its own project's folder
+    only: a close killed between staging and its outcome leaves a file that no
+    `_discard` reaches, and nothing else would ever remove it. A close still
+    running is found by **its lock**, not by a clock: a file this process writes
+    is skipped by name, one another process holds is skipped because its lock
+    cannot be taken, and the age stays as the second condition -- a file whose
+    close died is taken only after `STAGING_AGE_S`. Returns the paths it removed.
+    """
+    folder = Path(custody_dir) / STAGING_DIR
+    if not folder.is_dir():
+        return []
+    moment = time.time() if now is None else float(now)
+    removed = []
+    for one in sorted(folder.glob("*.log")):
+        if not _can_take(one, now=moment, max_age_s=max_age_s):
+            continue
+        try:
+            os.unlink(sweeper.extended_path(one))
+        except OSError:
+            continue
+        removed.append(os.path.abspath(str(one)))
+    # a lock file whose log is gone is a dead close's too: taken only when it is
+    # old and nobody holds it, so a close that has not written its log yet is safe
+    for one in sorted(folder.glob("*.lock")):
+        log = Path(str(one)[:-len(".lock")])
+        if log.exists():
+            continue
+        try:
+            age = moment - os.stat(sweeper.extended_path(one)).st_mtime
+        except OSError:
+            continue
+        if age < float(max_age_s):
+            continue
+        try:
+            handle = _hold(log)
+        except CountRefused:
+            continue
+        _release(handle, one)
+    return removed
+
+
+def _place(staging, destination):
+    """Put the scanned staging file into custody without ever replacing one.
+
+    r39 (STO-3#0, audit-jb16 a): `os.replace` clobbered a file that appeared at
+    the name between the copy's own checks and the move -- and the name is the
+    digest of exactly these bytes, so a file already there is either the same
+    copy or damaged evidence that must never be overwritten. A hard link fails
+    when the target exists (on every platform, Windows included) where a rename
+    or a replace would take it, so the place is the one step that decides:
+
+      * nothing there: link it in, and the caller's own discard removes the
+        staged path (the bytes are one file, two names, for a moment);
+      * the same bytes: the same copy -- reused, nothing moved;
+      * other bytes: refused by name (`custody_copy_exists`), the file that is
+        there stays byte for byte.
+
+    A kill between the link and the discard leaves the staged path for the
+    sweep, exactly as every other refused or half-finished close does.
+    """
+    staged_digest = _digest_of(staging)
+    try:
+        os.makedirs(sweeper.extended_path(destination.parent), exist_ok=True)
+    except OSError as exc:
+        raise CountRefused("custody_unwritable", "copy_to_custody",
+                           f"{destination}: {type(exc).__name__}") from None
+    try:
+        os.link(sweeper.extended_path(staging), sweeper.extended_path(destination))
+    except FileExistsError:
+        return _reused_or_refused(destination, staged_digest)
+    except OSError as exc:
+        raise CountRefused("custody_unwritable", "copy_to_custody",
+                           f"{destination}: {type(exc).__name__}") from None
+    return "placed"
+
+
+def _reused_or_refused(destination, staged_digest):
+    """A file already at the digest's name: the same copy, or refused by name."""
+    try:
+        with open(sweeper.extended_path(destination), "rb") as stream:
+            existing = stream.read()
+    except OSError as exc:
+        raise CountRefused("custody_unwritable", "copy_to_custody",
+                           f"{destination}: {type(exc).__name__}") from None
+    if hashlib.sha256(existing).hexdigest() != staged_digest:
+        raise CountRefused(
+            "custody_copy_exists", "copy_to_custody",
+            f"{destination} holds other bytes; custody is append-only")
+    return "reused"
+
+
+def _digest_of(path):
+    """The bytes of a staged file, as the place will see them."""
+    try:
+        with open(sweeper.extended_path(path), "rb") as stream:
+            return hashlib.sha256(stream.read()).hexdigest()
+    except OSError as exc:
+        raise CountRefused("staging_unreadable", "copy_to_custody",
+                           f"{path}: {type(exc).__name__}") from None
+
+
+def _discard(staging):
+    """Remove a staging file; one already gone is the answer (a kill, a reuse)."""
+    try:
+        os.unlink(sweeper.extended_path(staging))
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise CountRefused("custody_unwritable", "copy_to_custody",
+                           f"{staging}: {type(exc).__name__}") from None
+
+
+def _discard_quiet(staging):
+    """The same, in a `finally`: a failure here never masks the close's own."""
+    try:
+        os.unlink(sweeper.extended_path(staging))
+    except OSError:
+        return None
+
+
+def _withheld(source, digest, size, info, *, why, incident=None, detail="",
+              rules=()):
+    """The copy record of bytes custody does not hold (STO-4).
+
+    It names the host's own log and the bytes' digest -- never the hit's text --
+    and the close still happens: the comparison and the counts are the close's,
+    the copy is withheld.
+    """
+    if info is not None:
+        # the bytes counted are the host's own log's, read from the staging
+        # copy; the record names the artifact, not a file that is gone
+        info = dict(info, path=str(source))
+    return {"id": None, "path": str(source), "sha256": digest, "bytes": size,
+            "reused": False, "count": info,
+            "withheld": {"state": "withheld", "incident": incident,
+                         "why": why, "detail": str(detail)[:400],
+                         "rules": list(rules or ())}}
+
+
 def _write_copy(destination, raw, source):
     """A temporary name in the same folder, then the digest name; never a clobber."""
     target = sweeper.extended_path(destination)
@@ -799,12 +1159,18 @@ def _last_control_event(control_conn, session, control):
 
 
 def _closed_copy(control_conn, session):
-    """THE CLOSED COPY: the copy of the last close, by event seq, or None."""
+    """THE CLOSED COPY: the copy of the last close, by event seq, or None.
+
+    A close whose copy was **withheld** (STO-4: a hit, or a scan that could not
+    be made) keeps no copy, so its event is not a closed copy: it records the
+    host's own log path for the record, and returning it would make `_newest_copy`
+    and `_custody_folders` treat the agent's own folder as custody.
+    """
     event = _last_control_event(control_conn, session, "closed_copy")
     if event is None:
         return None
     payload = event["payload"]
-    if not payload.get("sha256"):
+    if payload.get("state") == "withheld" or not payload.get("sha256"):
         return None
     return {"id": payload.get("id") or "closed:%s" % payload["sha256"],
             "path": payload.get("path"), "sha256": payload["sha256"],
@@ -1095,14 +1461,24 @@ def _record_custody_folder(control_conn, session, folder, stamp):
 
 
 def copy_to_custody(control_conn, sid, log_path, custody_dir, *, at=None,
-                    reader=None):
+                    reader=None, screen=None):
     """Copy the log into custody under its digest; record the copy.
 
     The newest previous copy of this session must be a prefix of the new bytes:
     an agent-written log grows, and a log that changed inside is `log_rewritten`
     with both copies kept.
+
+    STO-4: `screen` is required. The bytes are written to a **staging file inside
+    this project's own staging folder** (`<custody>/.staging`, on custody's own
+    volume, read by no custody reader), `screen` reads exactly those bytes, the
+    bytes are hashed again **right before the place**, and only then are they
+    moved into custody under their digest. A hit, a scan that could not be made,
+    or a staged file that is no longer those bytes leaves nothing in custody and
+    the caller is told the copy is withheld: the incident id, the digest and the
+    host's own log path, never the hit's text. A place that fails removes the
+    staging file and names the failure, so the next tick tries the close again.
     """
-    session = _text(sid, "copy_to_custody", "session id")
+    session = session_component(sid, "copy_to_custody")
     source = _checked_path(log_path, "copy_to_custody")
     try:
         known = control_conn.execute("SELECT 1 FROM sessions WHERE sid=?",
@@ -1140,54 +1516,100 @@ def copy_to_custody(control_conn, sid, log_path, custody_dir, *, at=None,
             f"{after.st_size} after")
     if not raw:
         raise CountRefused("log_empty", "copy_to_custody", str(source))
+    if screen is None:
+        # STO-4: nothing enters custody unscanned. A caller that names no
+        # screener has no refusal to trip over otherwise (audit finding 7).
+        raise CountRefused(
+            "scan_required", "copy_to_custody",
+            "no screener was named: nothing is placed in custody unscanned")
     digest = hashlib.sha256(raw).hexdigest()
 
-    destination = None
-    folder = _prepare_folder(Path(custody_dir) / session)
-    destination = _destination(folder, source, digest)
-    stamp = _stamp(at)
+    # STO-4: one staging file per close, in this project's own folder; the lock
+    # file beside it is held open, so no sweep elsewhere can take it; the screen
+    # reads these bytes, the bytes are hashed again, then they are placed.
+    staging = _staging_path(custody_dir, session)
+    handle = os.path.abspath(str(staging))
+    _IN_FLIGHT.add(handle)
+    holder = None
     try:
-        control_conn.execute("BEGIN IMMEDIATE")
+        _write_copy(staging, raw, source)
+        holder = _hold(staging)
+        info = None
+        role_counts = None
         try:
-            in_force = _custody_folder_in_force(control_conn, session)
-            if in_force is None:
-                _record_custody_folder(control_conn, session, folder, stamp)
-            elif not _same_folder(in_force, folder):
-                if _folder_holds_nothing(in_force) and not _folder_named_by_a_row(
-                        control_conn, session, in_force):
-                    _record_custody_folder(control_conn, session, folder, stamp)
-                else:
-                    raise CountRefused(
-                        "custody_folder_changed", "copy_to_custody",
-                        f"the custody folder of session {session} is "
-                        f"{_real_path(in_force)}; a close writes only there")
-            control_conn.execute("COMMIT")
-        except BaseException:
-            try:
-                control_conn.execute("ROLLBACK")
-            except sqlite3.Error:
-                pass
-            raise
-    except sqlite3.Error as exc:
-        raise _store_refusal("copy_to_custody", exc) from None
+            info = read_log(staging, final=True)
+            role_counts = json.dumps({"records": info["records"],
+                                      "user_records": info["user_records"],
+                                      "distinct_ids": info["count"]},
+                                     sort_keys=True)
+        except CountRefused as exc:
+            role_counts = json.dumps({"refused": exc.code}, sort_keys=True)
+        outcome = screen(str(staging)) or {}
+        if not isinstance(outcome, dict) or outcome.get("state") != "clean":
+            return _withheld(
+                source, digest, len(raw), info,
+                why=outcome.get("code") or (
+                    "hit" if outcome.get("state") == "incident" else "scan_refused"),
+                incident=outcome.get("incident"),
+                detail=outcome.get("detail") or "", rules=outcome.get("rules"))
+        try:
+            placed = _digest_of(staging)
+        except CountRefused as exc:
+            return _withheld(source, digest, len(raw), info, why=exc.code,
+                             detail=exc.detail or "")
+        if placed != digest:
+            return _withheld(
+                source, digest, len(raw), info, why="staging_changed",
+                detail="the staged file is not the bytes that were read and "
+                       "screened; nothing was placed")
 
-    reused = False
-    if os.path.exists(sweeper.extended_path(destination)):
+        destination = None
+        folder = _prepare_folder(_session_folder(custody_dir, session))
+        destination = _destination(folder, source, digest)
+        stamp = _stamp(at)
         try:
-            with open(sweeper.extended_path(destination), "rb") as stream:
-                existing = stream.read()
-        except OSError as exc:
-            raise CountRefused("custody_unwritable", "copy_to_custody",
-                               f"{destination}: {type(exc).__name__}") from None
-        if hashlib.sha256(existing).hexdigest() != digest:
-            raise CountRefused(
-                "custody_copy_exists", "copy_to_custody",
-                f"{destination} holds other bytes; custody is append-only")
-        reused = True
-    else:
-        _write_copy(destination, raw, source)
+            control_conn.execute("BEGIN IMMEDIATE")
+            try:
+                in_force = _custody_folder_in_force(control_conn, session)
+                if in_force is None:
+                    _record_custody_folder(control_conn, session, folder, stamp)
+                elif not _same_folder(in_force, folder):
+                    if _folder_holds_nothing(in_force) and not _folder_named_by_a_row(
+                            control_conn, session, in_force):
+                        _record_custody_folder(control_conn, session, folder,
+                                               stamp)
+                    else:
+                        raise CountRefused(
+                            "custody_folder_changed", "copy_to_custody",
+                            f"the custody folder of session {session} is "
+                            f"{_real_path(in_force)}; a close writes only there")
+                control_conn.execute("COMMIT")
+            except BaseException:
+                try:
+                    control_conn.execute("ROLLBACK")
+                except sqlite3.Error:
+                    pass
+                raise
+        except sqlite3.Error as exc:
+            raise _store_refusal("copy_to_custody", exc) from None
+
+        # r39: the place decides atomically -- no exists check before it, so a
+        # file appearing in the window is met by the link, never by a replace
+        reused = _place(staging, destination) == "reused"
+    finally:
+        # STO-4 r18: one way out, so every path that does not place -- a hit, a
+        # scan that could not be made, a staged file that changed, a folder that
+        # cannot be made, a refused place, a raise of any kind -- leaves no
+        # staged bytes behind. A placed file is already gone, so it is a no-op.
+        _release(holder, _lock_path(staging))
+        _IN_FLIGHT.discard(handle)
+        _discard_quiet(staging)
 
     _remove_temp_prefixes(Path(destination).parent, raw)
+    if info is not None:
+        # the count read the staged bytes, which are now this file: the record
+        # names the copy that is kept, never the staging path that no longer is
+        info = dict(info, path=str(destination))
 
     closed = _closed_copy(control_conn, session)
     settlement = _settlement(control_conn, session)
@@ -1219,15 +1641,6 @@ def copy_to_custody(control_conn, sid, log_path, custody_dir, *, at=None,
                 f"the last copy {base.get('id')} is not a prefix of the new "
                 f"bytes; both copies are kept and the rewrite is recorded")
 
-    info = None
-    role_counts = None
-    try:
-        info = read_log(destination, final=True)
-        role_counts = json.dumps({"records": info["records"],
-                                  "user_records": info["user_records"],
-                                  "distinct_ids": info["count"]}, sort_keys=True)
-    except CountRefused as exc:
-        role_counts = json.dumps({"refused": exc.code}, sort_keys=True)
     row_id = "copy:%s:%s" % (session, digest)
     try:
         control_conn.execute("BEGIN IMMEDIATE")
@@ -1262,12 +1675,17 @@ def copy_to_custody(control_conn, sid, log_path, custody_dir, *, at=None,
 
 
 def close_session(control_conn, trace_conn, sid, log_path, custody_dir, *,
-                  at=None, reader=None):
+                  at=None, reader=None, screen=None):
     """The session-end moment: copy, count on the copy, record the comparison.
 
     S7a calls `owner_input.capture(..., final=True)` **before** this: the close
     counts what the store holds against the copy, so a message the final capture
     has not stored yet is a named difference, not a message the close invents.
+
+    STO-4: `screen` is handed the staging path of the bytes just read and answers
+    `{"state": "clean"}` or the incident; a copy that is not clean is withheld —
+    `copy` says so, `closed_copy` is still recorded once (so the close is not
+    repeated), and the comparison is still computed: the lane must not hang.
 
     The `session_counts` row means, for S7a: `owner_messages` is the rows of the
     session attributed to the owner, `governor_prompts` the rows attributed to
@@ -1275,9 +1693,9 @@ def close_session(control_conn, trace_conn, sid, log_path, custody_dir, *,
     the number the oracle is compared with**. `mismatch` is 1 when that by-id
     comparison fails, and 0 only when it holds.
     """
-    session = _text(sid, "close_session", "session id")
+    session = session_component(sid, "close_session")
     copy = copy_to_custody(control_conn, session, log_path, custody_dir,
-                           at=at, reader=reader)
+                           at=at, reader=reader, screen=screen)
     info = copy["count"] if copy["count"] is not None \
         else read_log(copy["path"], final=True)
     try:
@@ -1294,6 +1712,14 @@ def close_session(control_conn, trace_conn, sid, log_path, custody_dir, *,
         raise _store_refusal("close_session", exc) from None
     comparison = compare(info, stored)
     stamp = _stamp(at)
+    held = copy.get("withheld")
+    event_payload = {"control": "closed_copy", "id": copy["id"],
+                     "sha256": copy["sha256"], "bytes": copy["bytes"],
+                     "path": copy["path"]}
+    if held:
+        event_payload.update({"state": "withheld",
+                              "incident": held.get("incident"),
+                              "why": held.get("why")})
     try:
         control_conn.execute("BEGIN IMMEDIATE")
         try:
@@ -1308,10 +1734,7 @@ def close_session(control_conn, trace_conn, sid, log_path, custody_dir, *,
             revision = ledger.Ledger(conn=control_conn).current_revision(
                 control_conn, "session", session)
             _control_event(
-                control_conn, session, "closed_copy",
-                {"control": "closed_copy", "id": copy["id"],
-                 "sha256": copy["sha256"], "bytes": copy["bytes"],
-                 "path": copy["path"]},
+                control_conn, session, "closed_copy", event_payload,
                 None, stamp,
                 event_id="closed_copy:%s:%d" % (session, revision + 1))
             control_conn.execute("COMMIT")
@@ -1323,8 +1746,12 @@ def close_session(control_conn, trace_conn, sid, log_path, custody_dir, *,
             raise
     except sqlite3.Error as exc:
         raise _store_refusal("close_session", exc) from None
-    return {"copy": {key: copy[key] for key in
-                     ("id", "path", "sha256", "bytes", "reused")},
+    returned = {key: copy[key] for key in
+                ("id", "path", "sha256", "bytes", "reused")}
+    if held:
+        returned.update({"state": "withheld", "incident": held.get("incident"),
+                         "why": held.get("why")})
+    return {"copy": returned,
             "count": info, "comparison": comparison,
             "session_counts": {"sid": session, "at": stamp,
                                "owner_messages": attribution.get("owner", 0),
@@ -1466,7 +1893,12 @@ class _OtherStores:
         for sid in sids:
             path = None
             for root in self._roots:
-                candidate = root / sid / "trace.db"
+                # r20: a twin's folder answers `isfile` for this name on a
+                # case-insensitive volume; only the exact folder is this session'
+                folder = exact_child(root, sid)
+                if folder is None:
+                    continue
+                candidate = folder / "trace.db"
                 if os.path.isfile(sweeper.extended_path(candidate)):
                     path = candidate
                     break

@@ -61,6 +61,7 @@ for _path in (os.path.join(_REPO, "core"), _HERE):
     if _path not in sys.path:
         sys.path.insert(0, _path)
 
+import gate_base  # noqa: E402
 import interfaces as ifc  # noqa: E402
 import paths as paths_module  # noqa: E402
 import release as release_module  # noqa: E402
@@ -74,9 +75,20 @@ BIN_DIR = "bin"
 PARTIAL_SUFFIX = ".partial"
 RUNTIME_DIR = "runtime"
 CONFIG_NAME = "config.json"
+#: The three proofs a lock record must carry, each `refused`: a boolean is not one.
+LOCK_ATTEMPTS = ("write", "delete", "rename")
 SCHEMA = release_module.SCHEMA
 CHUNK = 64 * 1024
 ENTRY = os.path.join("packages", "arguspilot", "gov", "tick.py")
+#: The off-machine dead-man: a governor command with its own shipped definition.
+DEADMAN_ENTRY = os.path.join("packages", "arguspilot", "gov", "deadman.py")
+#: STO-1[4]: the folder the interpreter is told to read bytecode from. Nothing
+#: writes it (`-B` stops writing), so every import compiles from its source —
+#: a `__pycache__` entry planted beside a module is never read, even one whose
+#: header matches the source it claims. One constant, in `core/py_start.py`.
+import py_start as _py_start  # noqa: E402
+
+NO_BYTECODE = _py_start.NO_BYTECODE
 #: What a release carries besides the commit: the interpreter copy and the config.
 RUNTIME_NAMES = ("python.exe", "pythonw.exe", "python310.dll", "python3.dll",
                  "vcruntime140.dll", "vcruntime140_1.dll", "Lib", "DLLs")
@@ -162,6 +174,13 @@ def gov_root(value):
             "inside the tree the lock and the task are allowed to name"
             % (canon, allowed))
     return root
+
+
+def _state(value, root):
+    """The one state root: the one named, or `<gov-root>/state` (never a second)."""
+    if value is None:
+        return Path(root) / "state"
+    return Path(_absolute(str(value), "state_root", "the state root"))
 
 
 # -- 1. the export -----------------------------------------------------------
@@ -363,14 +382,30 @@ SETTINGS = ("targets", "page_ticket", "heartbeat_ticket", "roster", "cap",
             "anchor_author", "repo_checkout")
 
 
-def write_config(root, folder, at=None, family="kimi-code", target=None,
+def config_path(root):
+    """The governor's configuration: `<gov-root>/config.json`, beside the releases.
+
+    STO-1 R9/R21 lock the release files (code, interpreter, venv) against write,
+    delete and rename; the configuration is not one of them — the owner edits it
+    after the install, and a file inside the release could be neither edited nor
+    changed without breaking the manifest. So it stands one level up, in the
+    governor's root, and the task's `--config` names it there.
+    """
+    return Path(root) / CONFIG_NAME
+
+
+def write_config(root, folder, at=None, family="kimi-code",
                  project=None, credentials=None, transports=None,
-                 settings=None):
+                 settings=None, state_root=None, tracker=None):
     """The governor's configuration; `folder` is the release it names.
 
-    With `target` the file is written there but still names `folder`: a partial
-    folder becomes the release under another name, and its config must already
-    name the release it will live in (P2).
+    The file is written at `config_path(root)` — the governor's root, beside the
+    release folder and outside its lock — and names the release it was built for.
+
+    `state_root` is where the init record, the store, the spool and the session
+    records live: **one** state root, the one `arguspilot init --state` was run
+    on, so `db` is `<state-root>/control.db` in the install as in the document
+    and in `init`. Absent, it is `<gov-root>/state`.
 
     `project` is the project's own config file (CFG-1): the block names it **and**
     the SHA-256 of the bytes that were accepted, so a later lane-written file is
@@ -398,10 +433,16 @@ def write_config(root, folder, at=None, family="kimi-code", target=None,
             body_project = (str(path), hashlib.sha256(raw).hexdigest())
         block.update(_credential_block(credentials))
         block.update(_transport_block(transports))
+        # r24 (13): the tracker's own names, and the profile they name must be in
+        # the machine's mapping the credentials file stated
+        profiles = (block.get("credential_profiles") or {})
+        block.update(_tracker_block(tracker, profiles))
         adapters = block
-    body = {"db": str(root / "control.db"), "spool": str(root / "spool"),
-            "state": str(root / "state"), "custody": str(root / "custody"),
-            "gov": str(root), "sessions": str(root / "sessions"),
+    body = {"db": str(_state(state_root, root) / "control.db"),
+            "spool": str(_state(state_root, root) / "spool"),
+            "state": str(_state(state_root, root)),
+            "custody": str(root / "custody"),
+            "gov": str(root), "sessions": str(_state(state_root, root) / "sessions"),
             "manifest": str(Path(folder) / MANIFEST_NAME),
             "authorized": str(root / AUTHORIZED_NAME),
             # the host adapter family the tick wires; the release's own config
@@ -409,8 +450,10 @@ def write_config(root, folder, at=None, family="kimi-code", target=None,
     body.update(_settings_block(settings))
     if family != "fake" and project is not None:
         body["project"], body["project_sha256"] = body_project
-    for key in ("spool", "state", "custody", "sessions"):
-        Path(body[key]).mkdir(parents=True, exist_ok=True)
+    for key in ("db", "spool", "state", "custody", "sessions"):
+        Path(body[key]).parent.mkdir(parents=True, exist_ok=True)
+        if key != "db":
+            Path(body[key]).mkdir(parents=True, exist_ok=True)
     import state_schema
     store = state_schema.open_control(body["db"], create=True)
     # A fresh store is "unmigrated" and the gate refuses every outbound write
@@ -438,9 +481,9 @@ def write_config(root, folder, at=None, family="kimi-code", target=None,
                 "absent" % (type(exc).__name__, str(exc)[:300])) from None
     finally:
         store.close()
-    where = Path(target or folder)
-    where.mkdir(parents=True, exist_ok=True)
-    path = where / CONFIG_NAME
+    where = config_path(root)
+    where.parent.mkdir(parents=True, exist_ok=True)
+    path = where
     temporal = path.with_suffix(".json.tmp")
     temporal.write_text(json.dumps(body, indent=2, sort_keys=True) + chr(10),
                         encoding="utf-8")
@@ -512,11 +555,75 @@ def _credential_block(value):
         checked[name] = list(argv)
     if checked:
         out["credential_profiles"] = checked
+    tracker_profile = body.get("tracker_profile")
+    if tracker_profile is not None:
+        if not isinstance(tracker_profile, str) or not tracker_profile.strip():
+            raise InstallRefused("write_config", ifc.ARGUMENT_MISSING,
+                                 "tracker_profile is a name")
+        out["tracker_credential_profile"] = tracker_profile.strip()
+        if checked and out["tracker_credential_profile"] not in checked:
+            raise InstallRefused(
+                "write_config", ifc.ARGUMENT_MISSING,
+                "tracker_credential_profile %r is named and the mapping holds no "
+                "command for it" % (out["tracker_credential_profile"],))
     if out.get("credential_profile") and             out["credential_profile"] not in checked:
         raise InstallRefused(
             "write_config", ifc.ARGUMENT_MISSING,
             "the profile %r is named and the mapping holds no command for it"
             % (out["credential_profile"],))
+    return out
+
+
+#: The tracker's family names (r24 13): names, never a value.
+TRACKER_NAMES = ("tracker_site", "tracker_account",
+                 "tracker_credential_profile", "tracker_cloud_id",
+                 "tracker_owner_account")
+
+
+def _tracker_block(value, profiles=None):
+    """The tracker's own names, from the file the installer is given.
+
+    `tracker_site` is `https://<label>.atlassian.net`; `tracker_account` the API
+    account's e-mail; `tracker_credential_profile` a name the machine's mapping
+    holds a command for; `tracker_cloud_id` optional (the automation API).
+    """
+    if value is None:
+        return {}
+    body = value
+    if isinstance(value, (str, Path)):
+        try:
+            body = json.loads(Path(value).read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError) as exc:
+            raise InstallRefused(
+                "write_config", ifc.ARGUMENT_MISSING,
+                "the tracker names cannot be read (%s)"
+                % type(exc).__name__) from None
+    if not isinstance(body, dict):
+        raise InstallRefused("write_config", ifc.ARGUMENT_MISSING,
+                             "the tracker names are an object")
+    unknown = sorted(set(body) - set(TRACKER_NAMES))
+    if unknown:
+        raise InstallRefused("write_config", ifc.REQUEST_INVALID,
+                             "unknown tracker key(s) %s" % unknown)
+    import re as _re
+    out = {}
+    for name, one in body.items():
+        if not isinstance(one, str) or not one.strip():
+            raise InstallRefused("write_config", ifc.ARGUMENT_MISSING,
+                                 "%s is a non-empty name" % name)
+        out[name] = one.strip()
+    site = out.get("tracker_site")
+    if site and not _re.fullmatch(
+            r"https://[A-Za-z0-9][A-Za-z0-9-]*\.atlassian\.net", site):
+        raise InstallRefused(
+            "write_config", ifc.REQUEST_INVALID,
+            "tracker_site is https://<label>.atlassian.net exactly")
+    profile = out.get("tracker_credential_profile")
+    if profile and profiles is not None and profile not in profiles:
+        raise InstallRefused(
+            "write_config", ifc.ARGUMENT_MISSING,
+            "tracker_credential_profile %r is not in the machine's mapping %s"
+            % (profile, sorted(profiles)))
     return out
 
 
@@ -536,7 +643,16 @@ def _transport_block(value):
     if not isinstance(body, dict):
         raise InstallRefused("write_config", ifc.ARGUMENT_MISSING,
                              "the transport names are an object")
-    allowed = ("tracker_transport", "code_transport", "session_transport")
+    allowed = ("code_transport", "session_transport")
+    if "tracker_transport" in body:
+        # r24 (13): the tracker's transport is the shipped REST v3 one, and a
+        # factory is refused in production (`jira_adapter`'s own guard), so the
+        # installer names that refusal rather than writing a dead key
+        raise InstallRefused(
+            "write_config", ifc.REQUEST_INVALID,
+            "tracker_transport is refused: the tracker speaks Jira Cloud REST "
+            "v3 through the shipped transport; name tracker_site, "
+            "tracker_account and tracker_credential_profile instead")
     unknown = sorted(set(body) - set(allowed))
     if unknown:
         raise InstallRefused("write_config", ifc.REQUEST_INVALID,
@@ -548,28 +664,55 @@ def _transport_block(value):
     return dict(body)
 
 
-def task_definition(folder, principal=None, interval="PT1M", count=999):
+def _task_config(folder):
+    """The config a release's task names: the root's own, else the legacy inside."""
+    folder = Path(folder)
+    beside = config_path(folder.parent.parent)
+    inside = folder / CONFIG_NAME
+    return beside if beside.is_file() or not inside.is_file() else inside
+
+
+def task_definition(folder, principal=None, interval="PT1M", count=999,
+                    config=None):
     """The task that starts the release's own interpreter on its own entry point.
 
     Absolute, quoted, and no interpreter outside the release: the command is
-    `"<release>/runtime/python.exe" -B "<release>/packages/.../tick.py"
-    --config "<release>/config.json"`, with the release as the working folder.
+    `"<release>/runtime/python.exe" -X pycache_prefix="<release>/<NO_BYTECODE>"
+    -B "<release>/packages/.../tick.py" --config "<gov-root>/config.json"`, with
+    the release as the working folder. The config is the owner's file beside the
+    release (STO-1: the release folder is locked, the config is not), and `config`
+    names another one for a fixture that builds the pair itself.
+
+    The pycache prefix is STO-1[4]'s half of the start: `-B` stops the
+    interpreter *writing* bytecode, not reading it, and a `__pycache__` entry
+    planted beside a module is read when its header matches the source (magic,
+    mtime, size) — so an agent able to write a governed root could run code in
+    the process that holds the owner's credential. The prefix names a folder
+    under the release that nothing writes (with `-B` nothing is written there),
+    so every import is compiled from the source the manifest hashed.
     """
     folder = Path(_absolute(str(folder), "task_definition", "the release folder"))
     python = folder / RUNTIME_DIR / "python.exe"
     entry = folder / ENTRY
-    config = folder / CONFIG_NAME
+    config = Path(_absolute(str(config), "task_definition",
+                            "the release's configuration")) \
+        if config is not None else _task_config(folder)
     for path, what in ((python, "the release's interpreter"),
                        (entry, "the release's entry point"),
-                       (config, "the release's configuration")):
+                       (config, "the release's configuration, which the owner "
+                                "edits and no lock holds")):
         if not path.is_file():
             raise InstallRefused("task_definition", ifc.ARGUMENT_MISSING,
-                                 "%s is not in the release: %s" % (what, path))
-    arguments = '-B "%s" --config "%s"' % (entry, config)
+                                 "%s is not there: %s" % (what, path))
+    prefix = folder / NO_BYTECODE
+    import py_start
+    argv = py_start.start(python, entry, ["--config", config, "--once"],
+                          root=folder)
+    arguments = '-X pycache_prefix="%s" -B "%s" --config "%s"' % (
+        prefix, entry, config)
     return {"schema": "bvh.task/1", "registered": False, "action": "python",
             "command": str(python), "arguments": arguments,
-            "argv": [str(python), "-B", str(entry), "--config", str(config),
-                     "--once"],
+            "argv": argv,
             "working_directory": str(folder), "principal": principal,
             "environment": {}, "bytecode_off": True,
             "settings": {"restart_on_failure": {"interval": interval,
@@ -583,7 +726,51 @@ def task_definition(folder, principal=None, interval="PT1M", count=999):
                          {"kind": "repetition", "interval": interval,
                           "forever": True}],
             "detail": ("the tick loops; RestartOnFailure and the repetition "
-                       "trigger restart it after it exits, whichever way it left")}
+                       "trigger restart it after it exits, whichever way it "
+                       "left; no bytecode is written or read (STO-1)")}
+
+
+def deadman_definition(folder, principal=None, interval="PT5M", config=None):
+    """The task that starts the off-machine dead-man from the release.
+
+    The command is the same shape as the tick's (`deadman.py --config …`), built
+    by the same `py_start.start`: it reads the beat and the owner's credential,
+    so a `__pycache__` entry planted beside anything it imports would run in
+    that process (STO-1[4]). Built and compared, never registered here: the
+    off-machine task is the owner's (GOV-1 S7a).
+    """
+    folder = Path(_absolute(str(folder), "deadman_definition",
+                            "the release folder"))
+    python = folder / RUNTIME_DIR / "python.exe"
+    entry = folder / DEADMAN_ENTRY
+    config = Path(_absolute(str(config), "deadman_definition",
+                            "the release's configuration")) \
+        if config is not None else _task_config(folder)
+    for path, what in ((python, "the release's interpreter"),
+                       (entry, "the dead-man's entry point"),
+                       (config, "the release's configuration, which the owner "
+                                "edits and no lock holds")):
+        if not path.is_file():
+            raise InstallRefused("deadman_definition", ifc.ARGUMENT_MISSING,
+                                 "%s is not there: %s" % (what, path))
+    import py_start
+    argv = py_start.start(python, entry, ["--config", config], root=folder)
+    arguments = '-X pycache_prefix="%s" -B "%s" --config "%s"' % (
+        folder / NO_BYTECODE, entry, config)
+    return {"schema": "bvh.task/1", "registered": False, "action": "python",
+            "command": str(python), "arguments": arguments, "argv": argv,
+            "working_directory": str(folder), "principal": principal,
+            "environment": {}, "bytecode_off": True,
+            "settings": {"multiple_instances": "IgnoreNew",
+                         "execution_time_limit": "PT0S",
+                         "start_when_available": True,
+                         "disallow_start_if_on_batteries": False,
+                         "stop_if_going_on_batteries": False},
+            "triggers": [{"kind": "repetition", "interval": interval,
+                          "forever": True}],
+            "detail": ("the off-machine dead-man: every interval it reads the "
+                       "beat ticket and pages once per episode; no bytecode is "
+                       "written or read (STO-1)")}
 
 
 # -- 5. the lock -------------------------------------------------------------
@@ -706,6 +893,12 @@ def lock_release(root, folder, revision, principal=None, at=None):
               "principal": applied.get("principal"),
               "acl_applied": bool(applied.get("acl_applied")),
               "acl_detail": applied.get("detail") or "",
+              # 56: the script's own verdict, both tries (the login's write and
+              # the OWNER RIGHTS file's) — the receipt and the script agree.
+              # 57: an answer with no verdict is NOT set: only a module that
+              # says `set: true` counts.
+              "set": bool(applied.get("set", False)),
+              "set_reason": applied.get("reason") or "",
               "targets": len(applied.get("targets") or {}),
               "previous": applied.get("previous") or {},
               "attempts": {key: proof[key]
@@ -713,7 +906,8 @@ def lock_release(root, folder, revision, principal=None, at=None):
               "detail": {key: proof[key + "_detail"]
                          for key in ("write", "delete", "rename")},
               "at": proof["at"]}
-    record["locked"] = bool(record["acl_applied"]) and proof["locked"]
+    record["locked"] = (bool(record["acl_applied"]) and proof["locked"]
+                        and record["set"])
     if applied.get("error"):
         record["locked"] = False
         record["acl_detail"] = "the lock was not applied: %s" % (applied["error"],)
@@ -733,16 +927,56 @@ def store_lock_state(root, revision, record):
 
 
 def lock_state(root, revision):
-    """The stored lock record, or None; an unreadable one refuses."""
+    """The stored lock record, or None; an unreadable one refuses.
+
+    A file that is JSON but not an object is refused by name (S3-N5 r12): a
+    record that cannot be a record is `schema_refused`, never an AttributeError
+    out of the first `.get`.
+    """
     path = lock_state_path(root, revision)
     if not path.exists():
         return None
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        body = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         raise InstallRefused("lock_state", ifc.SCHEMA_REFUSED,
                              "%s cannot be read (%s)"
                              % (path, type(exc).__name__)) from None
+    if not isinstance(body, dict):
+        raise InstallRefused(
+            "lock_state", ifc.SCHEMA_REFUSED,
+            "%s is not a lock record: a JSON %s, not an object"
+            % (path, type(body).__name__))
+    return body
+
+
+def lock_proof(state, revision=None):
+    """(ok, why): the record proves the three attempts, each refused.
+
+    `locked: true` alone is not a proof (S3-N5 r12): the record must carry a
+    `write`, a `delete` and a `rename`, each `refused`. A record without them was
+    written by an installer that never proved the lock — one made before the
+    record carried the attempts — and the way out is named: run the installer
+    again for that revision; it repeats at the lock step and writes a proving
+    record. Everything that authorizes on the record asks this one function.
+    """
+    if not isinstance(state, dict):
+        raise InstallRefused(
+            "lock_state", ifc.SCHEMA_REFUSED,
+            "%s is not a lock record: %s, not an object"
+            % (revision or "the lock record", type(state).__name__))
+    attempts = state.get("attempts")
+    if not isinstance(attempts, dict) or sorted(attempts) != sorted(LOCK_ATTEMPTS):
+        return False, (
+            "lock: not proven (the record carries no write, delete and rename "
+            "attempts: %r); an install made before the record carried them is "
+            "re-proven by running the installer again for this revision — it "
+            "repeats at the lock step" % (attempts,))
+    unrefused = {name: attempts.get(name) for name in LOCK_ATTEMPTS
+                 if attempts.get(name) != "refused"}
+    if state.get("locked") is not True or unrefused:
+        return False, "lock: not proven (%s)" % (unrefused or attempts,)
+    return True, ""
 
 
 def unlock_release(folder, previous=None, principal=None):
@@ -793,6 +1027,13 @@ def compare_manifest(manifest, folder):
                                      tuple(failed), counts, int(elapsed),
                                      release_module.utc_now(), tuple(extra),
                                      tuple(seen), True)
+def _tries(entries):
+    """How many tries the untried paths of a probe record took (its own words)."""
+    seen = [one.get("tries") for one in (entries.get("untried") or ())
+            if isinstance(one, dict) and one.get("tries")]
+    return max(seen) if seen else 1
+
+
 def readiness(root, revision):
     """A release that may be authorized: complete, matching its manifest, locked."""
     root = gov_root(root)
@@ -822,13 +1063,50 @@ def readiness(root, revision):
         runtime = folder / RUNTIME_DIR / "python.exe"
         if not runtime.is_file():
             why.append("no interpreter under %s/" % (RUNTIME_DIR,))
-        if not (folder / CONFIG_NAME).is_file():
+        if not (config_path(root).is_file() or (folder / CONFIG_NAME).is_file()):
             why.append("no %s" % (CONFIG_NAME,))
     state = lock_state(root, revision)
     if state is None:
         why.append("lock: no record beside the release")
-    elif not state.get("locked"):
-        why.append("lock: not proven (%s)" % (state.get("attempts"),))
+    else:
+        proven, lock_why = lock_proof(state)
+        if not proven:
+            why.append(lock_why)
+    # jc-7 (1): the record is history. The manifest hashes contents, so an ACL
+    # grant on one file leaves every hash matching; only a fresh probe of the
+    # release sees the right that came back. Every start, every file and folder.
+    if folder.is_dir():
+        try:
+            module = _lock_module()
+            probed = module.probe_lock(str(folder))
+            decision = module.decide_lock(dict(probed))
+        except (InstallRefused, release_module.ReleaseRefused) as exc:
+            why.append("lock: the release cannot be probed (%s)"
+                       % (getattr(exc, "detail", None) or exc,))
+        except Exception as exc:                       # noqa: BLE001 - named
+            why.append("lock: the release cannot be probed (%s: %s)"
+                       % (type(exc).__name__, exc))
+        else:
+            entries = decision["entries"]
+            if not decision["set"]:
+                if entries.get("allowed_count"):
+                    why.append("lock: the write right came back after the lock: %s"
+                               % (decision.get("reason") or "not proven"))
+                elif entries.get("untried_count"):
+                    # a file held for a moment is not the owner's word given
+                    # back, and the two need different words (jc-7 r24)
+                    why.append("lock: not proven (%s; tried %d time(s))"
+                               % (decision.get("reason") or "not proven",
+                                  _tries(entries)))
+                else:
+                    why.append("lock: not proven (%s)"
+                               % (decision.get("reason") or "not proven"))
+            state = dict(state or {}, **{"reproved": {
+                "set": decision["set"], "reason": decision.get("reason") or "",
+                "entries": {key: decision["entries"].get(key)
+                            for key in ("probed", "folders", "files", "refused",
+                                        "allowed", "allowed_count", "untried",
+                                        "untried_count")}}})
     if body is not None:
         comparison = compare_manifest(body, folder)
         if not comparison.ok and comparison.extra:
@@ -869,14 +1147,27 @@ def _write_manifest(folder, sha, source, files=None, at=None):
     return release_module.read_manifest(str(manifest))
 def install_release(repo, revision, root, *, principal=None, runtime_source=None,
                     first_tick=True, family="kimi-code", at=None, project=None,
-                    credentials=None, transports=None, settings=None):
+                    credentials=None, transports=None, settings=None,
+                    state_root=None, tracker=None):
     """Export, check, lock, check again, authorize (or point), then one tick.
 
     A repeat is not a failure: a complete and locked release says "installed". A
     folder whose manifest and content are right but whose lock was never proven
     goes on at the lock step (P2); a folder that is neither is refused.
+
+    The arguments the first tick needs are refused **by name, before the export**
+    (a refusal that arrives after 3,400 files were copied costs a lock and a
+    rollback for a question the caller could have answered): the project's config,
+    because the `kimi-code` family's first tick is built from it (CFG-1).
     """
     root = gov_root(root)
+    state_home = _state(state_root, root)
+    if first_tick and family != "fake" and project is None:
+        raise InstallRefused(
+            "install_release", ifc.ARGUMENT_MISSING,
+            "the %s family's first tick is built from the project's config (CFG-1) "
+            "and none is named: pass --project <config-file>; nothing was copied"
+            % (family,))
     sha = resolve_revision(repo, revision)
     releases = root / RELEASES_DIR
     releases.mkdir(parents=True, exist_ok=True)
@@ -886,6 +1177,13 @@ def install_release(repo, revision, root, *, principal=None, runtime_source=None
               "at": _stamp(at)}
     state = readiness(root, sha)
     if state["ready"]:
+        # a repeat converges: the config is the owner's file and is rewritten
+        # from the arguments this run was given, so a second run of the same
+        # command leaves the same file (and a changed --state-root is honoured)
+        record["config"] = write_config(root, final, at=at, family=family,
+                                        project=project, credentials=credentials,
+                                        transports=transports, settings=settings,
+                                        state_root=state_home, tracker=tracker)
         return _finish_ready(record, root, sha, principal, first_tick, at)
     if final.is_dir():
         if all("lock" in why for why in state["why"]):
@@ -923,16 +1221,18 @@ def install_release(repo, revision, root, *, principal=None, runtime_source=None
                comparison["changed"][:5]), record=record)
 
     # everything the release writes itself goes into the partial folder, which is
-    # renamed last (P2); the config already names the release it will live in
+    # renamed last (P2). The config is the one exception: it is the owner's file,
+    # written beside the releases at config_path(root) and outside the manifest,
+    # so it can be edited after the lock without breaking the release (STO-1 R21).
     runtime = copy_runtime(runtime_source or sys.base_prefix, partial)
     record["runtime"] = {key: runtime[key]
                          for key in ("runtime", "files", "source")}
-    write_config(root, final, at=at, family=family, target=partial,
-                 project=project, credentials=credentials,
-                 transports=transports, settings=settings)
+    record["config"] = write_config(root, final, at=at, family=family,
+                                    project=project, credentials=credentials,
+                                    transports=transports, settings=settings,
+                                    state_root=state_home, tracker=tracker)
     hashes = dict(landed)              # the commit's files, hashed as they landed
     hashes.update(runtime["hashes"])
-    hashes[CONFIG_NAME] = _sha256(partial / CONFIG_NAME)
     _write_manifest(partial, sha, "%s@%s" % (Path(repo).name, sha), files=hashes,
                     at=at)
     if final.is_dir():
@@ -980,8 +1280,10 @@ def _lock_and_finish(record, root, sha, principal, first_tick, at=None):
     """The lock, the compare again, the authorization, and the first tick."""
     final = Path(record["folder"])
     record["lock"] = lock_release(root, final, sha, principal, at=at)
-    if not record["lock"]["locked"]:
-        record.update(state="installed_unlocked", exit_code=3)
+    proven, lock_why = lock_proof(record["lock"], sha)
+    if not proven:
+        record.update(state="installed_unlocked", exit_code=3,
+                      lock_why=lock_why)
         return record                  # nothing authorized, nothing started
     manifest = release_module.read_manifest(str(final / MANIFEST_NAME))
     after = compare_manifest(manifest, final)
@@ -1087,7 +1389,10 @@ def _confirmed_previous(root, previous):
     if previous is None:
         return None
     state = lock_state(root, previous)
-    return previous if (state or {}).get("locked") else None
+    if state is None:
+        return None
+    proven, _why = lock_proof(state, previous)
+    return previous if proven else None
 
 
 def run_first_tick(root, revision, definition, at=None):
@@ -1104,7 +1409,7 @@ def run_first_tick(root, revision, definition, at=None):
         return {"completed": False, "why": "the tick could not run (%s)"
                 % (type(exc).__name__,), "at": started}
     body = None
-    for line in reversed((run.stdout or "").splitlines()):
+    for line in reversed(gate_base.lines_of(run.stdout or "")):
         if line.strip().startswith("{"):
             try:
                 body = json.loads(line)
@@ -1280,10 +1585,24 @@ def main(argv=None):
                              "{\"profile\": name, \"profiles\": {name: [argv]}}")
     parser.add_argument("--transports", default=None,
                         help="a JSON file naming this machine's transports "
-                             "(tracker_transport/code_transport, module:attr)")
+                             "(code_transport/session_transport, module:attr); a "
+                             "tracker_transport is refused -- the tracker is the "
+                             "shipped REST v3 one")
+    parser.add_argument("--tracker", default=None,
+                        help="a JSON file with the tracker's names "
+                             "(tracker_site, tracker_account, "
+                             "tracker_credential_profile, tracker_cloud_id)")
     parser.add_argument("--settings", default=None,
                         help="a JSON file of the governor settings an owner "
                              "sets (targets, page_ticket, roster, cap, ...)")
+    parser.add_argument("--state-root", default=None,
+                        help="the state root the init record, the store and the "
+                             "spool live in (the one `arguspilot init --state` "
+                             "was run on; default <gov-root>/state)")
+    parser.add_argument("--family", default="kimi-code",
+                        choices=("kimi-code", "fake"),
+                        help="the adapter family the first tick wires; `fake` is "
+                             "a fixture's governor and needs no transports")
     parser.add_argument("--no-first-tick", action="store_true",
                         help="build and authorize the release, do not run its "
                              "first tick (a fixture's path; the shipped path "
@@ -1297,7 +1616,10 @@ def main(argv=None):
                                  project=args.project,
                                  credentials=args.credentials,
                                  transports=args.transports,
-                                 settings=args.settings)
+                                 settings=args.settings,
+                                 tracker=getattr(args, "tracker", None),
+                                 state_root=args.state_root,
+                                 family=args.family)
     except InstallRefused as exc:
         print(json.dumps({"state": "refused", "code": exc.code,
                           "detail": exc.detail}, sort_keys=True))

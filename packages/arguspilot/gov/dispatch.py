@@ -470,7 +470,8 @@ def red_main(store, conn, code_host, *, repo, base_ref, at=None):
     body = {"state": "green", "repo": repo, "head": head,
             "verdicts": verdicts, "missing": missing, "pending": pending}
     if failed:
-        key = "RED-MAIN-%s" % str(head)[:8].upper()
+        # one hyphen: `ticket_key`'s shape (`REDMAIN-D6F07F4E`), and one place
+        key = "REDMAIN-%s" % str(head)[:8].upper()
         stamp = clock.now(at)
         body.update(state="red", ticket=key, failed=failed)
         if conn.execute("SELECT 1 FROM tickets WHERE key=?", (key,)).fetchone() \
@@ -511,9 +512,13 @@ def roster(timeout=ROSTER_TIMEOUT, catalog=None):
     and no roster means no start.
     """
     path = catalog or CATALOG
+    import py_start
     try:
-        done = subprocess.run([sys.executable, "-X", "utf8", path, "--json"],
-                              capture_output=True, text=True, timeout=timeout)
+        done = subprocess.run(
+            py_start.start(sys.executable, path, ["--json"],
+                           extra_flags=("-X", "utf8"),
+                           root=py_start.tree_root(__file__)),
+            capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         raise DispatchRefused("roster", ifc.ADAPTER_UNKNOWN,
                               "the catalog did not answer within %ss" % timeout
@@ -882,7 +887,7 @@ def _release_idle(governor, good, views):
     keep = set()
     for target in good:
         state, why = reasons.quiet_ticket(governor.tracker, target.tracker_ticket)
-        if why is not None or reasons.is_quiet(state):
+        if why is not None or reasons.is_quiet(state, governor.tracker):
             continue
         view = lane_view.of(views, target.lane)
         if view.state == lane_view.IDLE and view.session_id:
@@ -1089,7 +1094,7 @@ def _one_target(governor, target, views, active_holds, stamp, models=None,
         return {"target": target.key, "state": "no_start", "lane": target.lane,
                 "code": why, "detail": "the ticket cannot be read, so nothing "
                                        "starts (W6)"}
-    if reasons.is_quiet(state):
+    if reasons.is_quiet(state, governor.tracker):
         return {"target": target.key, "state": "no_start", "lane": target.lane,
                 "detail": "the ticket is %s, so nothing starts and nothing "
                           "wakes (W6)" % state}

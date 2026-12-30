@@ -72,6 +72,12 @@ import hashlib
 import json
 import os
 import sys
+
+# 54: a command run inside a project writes nothing into it — set before the
+# first harness module is imported, or the import itself leaves __pycache__.
+if __name__ == "__main__":
+    sys.dont_write_bytecode = True
+
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -125,6 +131,21 @@ REASONS = ("absent", "not_wanted", "unreadable", "drifted", "unknown")
 # MRG-4: a read that fails is tried 3 times within a minute.
 MAX_TRIES = 3
 DEFAULT_WAIT = 20.0
+#: MRG-4 R24's "within a minute" as a wall clock over **one reading** (its tries
+#: and its waits together). The retries alone say nothing about a host that does
+#: not answer: the shipped transport gives every exchange
+#: `gov/http_transport.py`'s `DEFAULT_TIMEOUT_S` (30 s) of its own, so three
+#: tries on a dead host cost 3 x 30 s = 90 s per governed read, and a project
+#: with an integration branch and a release ref reads main, integration, release
+#: and the tracker -- 4 x 90 s = 6 minutes in one tick, against the tick's own
+#: cadence of 30 s (`gov/__init__.py`) and a stale-tick alarm at 900 s. So a
+#: reading ends at this deadline whatever the host does, what was not read is
+#: UNKNOWN, and the code host is not asked for its other refs in that tick.
+#: The deadline bounds the tries **started**: a call already sent is not
+#: interruptible, so a reading against a 30 s transport costs this much **plus
+#: the exchange in flight** -- 60 s + 30 s = 90 s at worst, which is what the
+#: tick measurement in `gov/wiring.py` shows.
+READING_DEADLINE_S = 60.0
 
 # The one reason a typed grant may cover (MRG-4's drift exception).
 GRANTABLE = ("drifted",)
@@ -218,6 +239,9 @@ class Read:
     error: str = ""
     detail: str = ""
     tries: int = 0
+    #: the deadline, not the host, ended the tries (MRG-4 R24): the others of
+    #: that host are not read again in this tick
+    timed_out: bool = False
 
 
 @dataclass(frozen=True)
@@ -396,8 +420,15 @@ def _checked(name, stated):
 
 
 def reads(host, tracker, refs, *, tries=MAX_TRIES, wait=DEFAULT_WAIT,
-          sleep=None):
-    """Read every governed ref and the tracker, MRG-4's retries included."""
+          sleep=None, now=None, deadline=None):
+    """Read every governed ref and the tracker, MRG-4's retries included.
+
+    `deadline` bounds one reading -- its tries and its waits -- in wall clock
+    seconds (`READING_DEADLINE_S`). A reading the deadline ended is UNKNOWN, and
+    the code host's remaining refs are not tried again in this tick: a host that
+    did not answer once is not asked four more times at 30 s an exchange. The
+    tracker is another host and is still read.
+    """
     _whole("reads", "tries", tries)
     if isinstance(wait, bool) or not isinstance(wait, (int, float)) or wait < 0:
         _refuse("reads", ifc.ARGUMENT_MISSING, "wait is a number of seconds")
@@ -405,20 +436,50 @@ def reads(host, tracker, refs, *, tries=MAX_TRIES, wait=DEFAULT_WAIT,
         _refuse("reads", ifc.ARGUMENT_MISSING,
                 "MRG-4's retries fit inside a minute: tries=%d and wait=%r do "
                 "not" % (tries, wait))
+    if deadline is None:
+        deadline = READING_DEADLINE_S
+    if isinstance(deadline, bool) or not isinstance(deadline, (int, float)) \
+            or deadline <= 0:
+        _refuse("reads", ifc.ARGUMENT_MISSING,
+                "deadline is a positive number of seconds")
     sleep = sleep or time.sleep
+    now = now or time.monotonic
     out = []
+    spent = None
     for kind, ref in refs:
-        out.append(_one_read(kind, ref,
-                             lambda: _checked(ref, host.read_settings(ref)),
-                             tries=tries, wait=wait, sleep=sleep))
+        if spent is not None:
+            out.append(Read(kind, ref, error=ifc.ADAPTER_UNKNOWN, timed_out=True,
+                            detail="not tried in this tick: the code host did "
+                                   "not answer %r within %gs (MRG-4 R24)"
+                                   % (spent, deadline)))
+            continue
+        one = _one_read(kind, ref,
+                        lambda: _checked(ref, host.read_settings(ref)),
+                        tries=tries, wait=wait, sleep=sleep, now=now,
+                        deadline=deadline)
+        out.append(one)
+        if one.timed_out:
+            spent = ref
     out.append(_one_read("tracker", TRACKER,
                          lambda: _checked("the tracker", tracker.read_settings()),
-                         tries=tries, wait=wait, sleep=sleep))
+                         tries=tries, wait=wait, sleep=sleep, now=now,
+                         deadline=deadline))
     return tuple(out)
 
 
-def _one_read(kind, ref, call, *, tries, wait, sleep):
-    """One read, tried `tries` times; the first good read wins (MRG-4)."""
+def _one_read(kind, ref, call, *, tries, wait, sleep, now=None, deadline=None):
+    """One read, tried `tries` times; the first good read wins (MRG-4).
+
+    The tries and their waits share one deadline (`READING_DEADLINE_S` unless
+    the caller names one): a host that does not answer cannot hold a tick for
+    3 x its transport's own budget. The deadline bounds the tries **started** --
+    a call already sent is not interruptible, so the reading costs the deadline
+    plus the exchange in flight (30 s with the shipped transport), 90 s at worst.
+    """
+    now = now or time.monotonic
+    if deadline is None:
+        deadline = READING_DEADLINE_S
+    started = now()
     attempt = 0
     while True:
         attempt += 1
@@ -431,8 +492,16 @@ def _one_read(kind, ref, call, *, tries, wait, sleep):
                 type(exc).__name__, exc)
         if attempt >= tries:
             return Read(kind, ref, error=error, detail=detail, tries=attempt)
+        left = float(deadline) - (now() - started)
+        if left <= 0:
+            return Read(
+                kind, ref, error=ifc.ADAPTER_UNKNOWN, tries=attempt,
+                timed_out=True,
+                detail="not read within %gs: the deadline covers all %d tries "
+                       "of one reading (MRG-4 R24); last: %s"
+                       % (deadline, tries, detail or error))
         if wait:
-            sleep(wait)
+            sleep(min(float(wait), left))
 
 
 def _whole(call, name, value):
@@ -613,6 +682,17 @@ def _baseline(value):
     return out
 
 
+def known_settings():
+    """Every setting name this preflight reads or reports.
+
+    One source for the vocabulary a project's `settings.not_wanted` list may
+    name (CFG-2 / S3-O67): the mandatory settings of both kinds and the optional
+    ones; `owner_only:` names are matched by prefix.
+    """
+    return frozenset(stated_names("main") + TRACKER_SETTINGS
+                     + OPTIONAL_SETTINGS)
+
+
 def _declared(not_wanted):
     """The project's stated preferences, as {name: 'not wanted'}."""
     if not_wanted is None:
@@ -623,11 +703,11 @@ def _declared(not_wanted):
         _refuse("judge", ifc.ARGUMENT_MISSING,
                 "not_wanted is a list of setting names the project states as "
                 "not wanted")
+    known = known_settings()
     out = {}
     for name in list(not_wanted):
         _text("judge", "not_wanted", name)
-        if name not in (stated_names("main") + TRACKER_SETTINGS
-                        + OPTIONAL_SETTINGS) and not name.startswith(OWNER_ONLY):
+        if name not in known and not name.startswith(OWNER_ONLY):
             _refuse("judge", ifc.SCHEMA_REFUSED,
                     "%r is not a setting this preflight reads" % (name,))
         out[name] = "not wanted"
@@ -866,7 +946,8 @@ def _event_id(report, at, request_id, last_id=""):
 
 def refuse_or_run(store, host, tracker, config, *, integration=(),
                   not_wanted=(), grants=None, tries=MAX_TRIES,
-                  wait=DEFAULT_WAIT, sleep=None, clock=None):
+                  wait=DEFAULT_WAIT, sleep=None, clock=None, now=None,
+                  deadline=None):
     """Read the settings outside any lock, judge against the stored baseline, and
     record one verdict — or refuse, naming the setting.
 
@@ -882,7 +963,8 @@ def refuse_or_run(store, host, tracker, config, *, integration=(),
     done = declared_done(validated)
     kept, event_id, found = baseline_of(store, project, grants)
     refs = governed_refs(validated, integration=integration)
-    one_reads = reads(host, tracker, refs, tries=tries, wait=wait, sleep=sleep)
+    one_reads = reads(host, tracker, refs, tries=tries, wait=wait, sleep=sleep,
+                      now=now, deadline=deadline)
     if found == "freed-nothing":
         # no readable baseline before the freed entry: the settings in force are
         # listed, and the owner's accept must name that list's digest (E1)
@@ -944,12 +1026,21 @@ def _recorded(report, event_id):
 
 
 def _utc(clock):
+    """The reading's stamp, in the one form the cadence can read back.
+
+    `gov/wiring.py`'s `_settings_due` computes the reading's age with
+    `host_log.parse_time`, which reads an ISO stamp **with its offset** and not a
+    naive one: a stamp of the form `...T13:57:49` came back as None, so every
+    reading looked like "its time cannot be read", was always due, and the
+    once-a-minute retry (MRG-4 R24) never engaged. The offset is what makes the
+    age computable.
+    """
     import datetime
     moment = clock() if callable(clock) else None
     if moment is None:
         moment = datetime.datetime.now(datetime.timezone.utc).timestamp()
     return datetime.datetime.fromtimestamp(
-        float(moment), datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+        float(moment), datetime.timezone.utc).isoformat(timespec="seconds")
 
 
 # -- the recorded read, for the CLI and for a fixture -------------------------

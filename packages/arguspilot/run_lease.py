@@ -46,7 +46,9 @@ Exit codes, so a refusal cannot be mistaken for a child's own failure:
   * 0 — the child exited 0 **and** the lease was released;
   * 4 — refused, nothing started (`started: false` in the JSON);
   * 5 — the run started and did not end cleanly: `child_failed` (with
-    `child_exit`), `lease_not_released`, `lease_ended_elsewhere`;
+    `child_exit`), `lease_not_released`, `lease_ended_elsewhere`, and
+    `run_interrupted` when the launcher's own wait was interrupted and the
+    child was killed;
   * `status`: 0 no page row, 1 a page row.
 
 CLI:
@@ -55,6 +57,13 @@ CLI:
       [--out DIR] [--brief-file PATH] [--session-id ID] [--output FILE]
       (--limit NAME=VALUE)... [--child-log PATH] [--json] -- <argv...>
   python packages/arguspilot/run_lease.py status --db PATH [--now UTC] [--json]
+  python packages/arguspilot/run_lease.py end-overdue --db PATH --lease ID
+      --reason TEXT [--actor NAME] [--json]
+
+A `suite`, `ab` or `ci` lease whose runner is gone leaves its tree blocked for
+ever; `end-overdue` is its one way out, through the store's own writers (the
+recorded processes all dead: `reclaim`; no process row: `release_overdue` with
+the actor and reason), and `status`'s page names the line.
 
 Stdlib only, Python 3.10.
 """
@@ -63,6 +72,12 @@ import json
 import os
 import subprocess
 import sys
+
+# 54: a command run inside a project writes nothing into it — set before the
+# first harness module is imported, or the import itself leaves __pycache__.
+if __name__ == "__main__":
+    sys.dont_write_bytecode = True
+
 from pathlib import Path
 
 _HERE = Path(__file__).resolve().parent
@@ -599,6 +614,11 @@ def _start(argv, *, kind, owner, ttl_seconds, config, db, tree, out, brief_text,
                               report={"lease": report["lease"],
                                       "child": report["child"],
                                       "scope": scope_key})
+        if started and isinstance(exc, KeyboardInterrupt):
+            # The launcher's own wait was interrupted: the run started and did
+            # not end cleanly, the child was killed above, and the code says so
+            # (exit 5) rather than reporting the child's own failure.
+            refusal.code = "run_interrupted"
         if started and not recorded and not isinstance(exc, RunRefused):
             # A child that ran and could not be recorded is its own refusal.
             refusal.code = "child_unrecorded"
@@ -656,6 +676,66 @@ def _start(argv, *, kind, owner, ttl_seconds, config, db, tree, out, brief_text,
     return report
 
 
+#: The leases whose runner can die and leave the tree blocked: a suite, an A/B,
+#: a CI slot. A worktree or session lease is the lane's, released by its own stop.
+END_KINDS = ("suite", "ab", "ci")
+
+
+def end_command(path, lease_id):
+    """The one line that ends this lease (`end-overdue`), for the page itself."""
+    return ("python packages/arguspilot/run_lease.py end-overdue --db %s "
+            "--lease %s --reason '<why>'" % (path, lease_id))
+
+
+def end_overdue(db, lease_id, *, reason, actor="lead"):
+    """End one overdue lease whose owner cannot come back (STO-2, RUN-1).
+
+    One id, once, through the store's own writers and no sweep: a lease whose
+    owner still lives is refused by the store (`lease_child_alive`), a lease
+    before its end is refused (`lease_not_expired`), and a lease of a kind this
+    verb does not end is refused here. A lease with recorded processes is
+    `reclaim`'d -- every one of them must read dead; one with no process row (a
+    kill before the row, a store restored without it) is `release_overdue` with
+    the actor and reason the owner's substitute signs.
+    """
+    if not isinstance(lease_id, str) or not lease_id.strip():
+        raise RunRefused("argument_missing", "no --lease to end")
+    if not isinstance(reason, str) or not reason.strip():
+        raise RunRefused("argument_missing",
+                         "no --reason: ending a lease is signed by whoever does it")
+    path = Path(db).resolve()
+    store = lease_store.LeaseStore(path)
+    try:
+        held = {one.lease_id: one for one in store.held()}
+        lease = held.get(lease_id)
+        if lease is None:
+            raise RunRefused("lease_not_held",
+                             "%s is not a held lease in %s" % (lease_id, path))
+        if lease.kind not in END_KINDS:
+            raise RunRefused(
+                "request_invalid",
+                "%s is a %s lease; only %s end with their runner"
+                % (lease_id, lease.kind, ", ".join(END_KINDS)))
+        recorded = list(lease.processes or ())
+        try:
+            if recorded:
+                ended = store.reclaim(lease_id, live=())
+            else:
+                ended = store.release_overdue(lease_id, actor, reason, ())
+        except ifc.InterfaceRefused as exc:
+            raise RunRefused(exc.code, exc.detail or str(exc)) from None
+        return {"ok": True, "lease": lease_id, "kind": lease.kind,
+                "scope": lease.scope, "owner_id": lease.owner_id,
+                "previous_state": lease.state, "state": ended.state,
+                "release_owner_id": ended.release_owner_id,
+                "release_reason": ended.release_reason,
+                "recorded_processes": len(recorded),
+                "by": "reclaim" if recorded else "release_overdue",
+                "end_command": end_command(path, lease_id)}
+    finally:
+        store.close()
+
+
 def status(db, now=None):
     """Held leases and the page rows the store reports (STO-2's fact, not delivery)."""
     path = Path(db).resolve()
@@ -663,6 +743,9 @@ def status(db, now=None):
     try:
         held = store.held()
         rows = store.overdue(now=now) if now else store.overdue()
+        for row in rows:
+            if row.get("kind") in END_KINDS:
+                row["end_command"] = end_command(path, row["lease_id"])
         return {"ok": not rows,
                 "held": [{"id": one.lease_id, "kind": one.kind,
                           "scope": one.scope, "owner_id": one.owner_id,
@@ -686,7 +769,10 @@ def _report_lines(report):
                  f"{report['released']}; child output in {report['child_log']}")
     for row in report.get("overdue") or []:
         lines.append(f"PAGE {row['page']} {row['lease_id']} "
-                     f"overdue_seconds={row['overdue_seconds']}")
+                     f"overdue_seconds={row['overdue_seconds']}"
+                     + (("; end it: " + end_command(report["control_db"],
+                                                    row["lease_id"]))
+                        if row.get("lease_id") else ""))
     return lines
 
 
@@ -732,6 +818,15 @@ def main(given=None):
     runner.add_argument("--json", action="store_true")
     runner.add_argument("child", nargs=argparse.REMAINDER,
                         help="-- <argv...>")
+    ender = verbs.add_parser("end-overdue",
+                            help="end one overdue suite/A/B/CI lease whose "
+                                 "runner is gone (STO-2)")
+    ender.add_argument("--db", required=True)
+    ender.add_argument("--lease", required=True)
+    ender.add_argument("--reason", required=True,
+                       help="why it is ended; the record carries it")
+    ender.add_argument("--actor", default="lead")
+    ender.add_argument("--json", action="store_true")
     viewer = verbs.add_parser("status", help="held leases and page rows")
     viewer.add_argument("--db", required=True)
     viewer.add_argument("--now", default=None)
@@ -749,12 +844,33 @@ def main(given=None):
         if args.json:
             print(json.dumps(report, indent=2))
         else:
+            if not report["held"]:
+                # neon finding 12c: a valid invocation answered with nothing at
+                # all; the absence of a lease is a fact the verb states
+                print("no lease is held")
             for one in report["held"]:
                 print(f"held {one['id']} {one['kind']} {one['scope']}")
             for row in report["overdue"]:
                 print(f"PAGE {row['page']} {row['lease_id']} "
-                      f"overdue_seconds={row['overdue_seconds']}")
+                      f"overdue_seconds={row['overdue_seconds']}"
+                      + (("; end it: " + row["end_command"])
+                         if row.get("end_command") else ""))
         return EXIT_PAGE if report["overdue"] else EXIT_OK
+
+    if args.verb == "end-overdue":
+        try:
+            answer = end_overdue(args.db, args.lease, reason=args.reason,
+                                 actor=args.actor)
+        except RunRefused as exc:
+            return _print_refusal(exc)
+        except BaseException as exc:        # noqa: BLE001 - always JSON
+            return _print_refusal(_as_refusal(exc, started=False))
+        if args.json:
+            print(json.dumps(answer, indent=2))
+        else:
+            print(f"ended {answer['lease']} ({answer['kind']}) on "
+                  f"{answer['scope']}: {answer['state']} by {answer['by']}")
+        return EXIT_OK
 
     argv = list(args.child)
     if argv and argv[0] == "--":

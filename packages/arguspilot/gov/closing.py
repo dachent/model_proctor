@@ -46,6 +46,10 @@ import owner_rule  # noqa: E402
 
 INTERFACE = "Closing"
 EVENT = "closing"
+#: The incident lane a Done question that no comment can carry is recorded on
+#: (r37): `items_of` lists it, so the owner is told instead of asked a shorter
+#: question.
+PAGE_INCIDENT_LANE = "owner-channel"
 STATES = ("receipts_waiting", "ambiguous", "unreadable", "verdict_waiting",
           "completion_waiting", "record_refused", "record_issued", "asked",
           "withdrawn", "done", "named")
@@ -724,9 +728,61 @@ def _page(governor, ticket, record):
     """The one question's text, from the owner channel's own pure reader."""
     try:
         import owner_channel
-        return owner_channel.done_page(governor, ticket, record)
+        text, why = owner_channel.done_page_or_why(governor, ticket, record)
     except Exception:                          # noqa: BLE001 - no page, no ask
         return ""
+    if why:
+        # r37: a question the tracker cannot carry is not shortened -- the ask
+        # is refused by name and one incident is opened so the owner is told
+        _page_incident(governor, ticket, why)
+        return ""
+    # r38: the question fits again -- this ticket's page incident is closed, so
+    # it does not outlive the page it was opened for
+    _page_clear(governor, ticket)
+    return text
+
+
+def _page_incident(governor, ticket, why):
+    """One incident for a question no tracker comment can hold (r37).
+
+    `open_incident` answers the row already open on this lane and target, so a
+    second tick under the same too-long page writes nothing.
+    """
+    import incidents_store
+    store = governor.store()
+    conn = store.connection()
+    identifier = "done_page:%s:%s" % (ticket, why)
+    try:
+        with store.unit(conn):
+            incidents_store.open_incident(
+                conn, identifier, PAGE_INCIDENT_LANE, str(ticket), [why])
+    except Exception:                          # noqa: BLE001 - the no-page stands
+        return None
+    return identifier
+
+
+def _page_clear(governor, ticket):
+    """Close this ticket's page incident: the question fits now (r38)."""
+    import incidents_store
+    store = governor.store()
+    conn = store.connection()
+    try:
+        rows = [one for one in incidents_store.open_incidents(conn)
+                if str(one.get("lane")) == PAGE_INCIDENT_LANE
+                and str(one.get("target")) == str(ticket)]
+    except Exception:                          # noqa: BLE001 - nothing to close
+        return 0
+    closed = 0
+    for row in rows:
+        try:
+            with store.unit(conn):
+                incidents_store.close_incident(
+                    conn, str(row.get("id")), "the question fits again",
+                    "closing:done_page")
+        except Exception:                      # noqa: BLE001 - stays open, named
+            continue
+        closed += 1
+    return closed
 
 
 def _open_asks(governor, ticket):

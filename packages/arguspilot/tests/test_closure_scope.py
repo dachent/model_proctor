@@ -130,6 +130,35 @@ class Scope(Base):
                      scope_ruling="S6-SCOPE-4", changed=[])
 
 
+class Key(Base):
+    """One ticket-key shape, in one place, read the same by the store and the gate.
+
+    The closure refused a key with a leading zero (`PROJ-01`) while the ledger
+    wrote it, so a ticket the store held could not be judged. Both ask
+    `core/ticket_key.py` now: the number's spelling is kept, and a key outside
+    the shape is refused by each with its own code.
+    """
+
+    def test_a_leading_zero_key_the_ledger_writes_is_judged(self):
+        ledger = ledger_module.Ledger(conn=self.conn)
+        ledger.create_ticket(self.conn, "PROJ-001", "a ticket with a leading zero")
+        self.ruling("S6-SCOPE-9", "SCOPE: packages/arguspilot/**\n")
+        answer = closure_scope.dispatch_verdict(
+            self.register, "PROJ-001", scope_ruling="S6-SCOPE-9",
+            changed=["packages/arguspilot/ask.py"])
+        self.assertEqual(answer["ticket"], "PROJ-001")
+
+    def test_a_key_outside_the_shape_is_refused_by_both(self):
+        ledger = ledger_module.Ledger(conn=self.conn)
+        for wrong in ("PROJ", "proj-1", "PROJ-1-2", "PROJ-", " PROJ-1"):
+            with self.subTest(key=wrong):
+                with self.assertRaises(ifc.InterfaceRefused) as caught:
+                    ledger.create_ticket(self.conn, wrong, "a ticket")
+                self.assertEqual(caught.exception.code, "request_invalid")
+                self.refused(closure_scope.CHANGE_UNKNOWN,
+                             closure_scope._ticket_key, wrong)
+
+
 class Directive(Base):
     """AUT-3: a directive is written back to its ticket before dispatch."""
 
@@ -487,7 +516,10 @@ class Review(unittest.TestCase):
                                  [ifc.HoldPredicate("pr_merged",
                                                     repo="example/repo",
                                                     pr_number=12)])
-        for wrong in ("proj-7", " PROJ-7", "", 5, "PROJ-07"):
+        # PROJ-07 is no longer wrong: one rule (core/ticket_key.py) lets a key
+        # the ledger writes with a leading zero be judged, and it is tested in
+        # `Key` above
+        for wrong in ("proj-7", " PROJ-7", "", 5):
             with self.assertRaises(closure_scope.ScopeRefused) as ctx:
                 closure_scope.dispatch_verdict(self.register, wrong,
                                                scope_ruling=scope,

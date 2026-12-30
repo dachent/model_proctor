@@ -114,6 +114,62 @@ class ValidatedType(_Base):
         with self.assertRaises(TypeError):
             once["tracker"]["statuses"]["workable"] += ("X",)
 
+    def test_a_nested_block_is_a_dict_a_reader_recognises(self):
+        """r36: a block is the same read-only kind as the config, not a proxy.
+
+        Every reader that asks `isinstance(block, dict)` before reading a block
+        (the tracker's names, its statuses, the holds, the checks, the limits)
+        saw a `MappingProxyType` as "not a mapping" and silently read nothing --
+        a project file's `tracker.project`, `tracker.owner` and `tracker.states`
+        never reached the adapter.
+        """
+        once = self.accepted(valid())
+        for key in ("tracker", "code", "selection", "plan_home", "verification",
+                    "settings", "policy", "data_policy"):
+            self.assertIsInstance(once[key], dict, key)
+        self.assertIsInstance(once["tracker"]["statuses"], dict)
+        self.assertIsInstance(once["data_policy"]["publish"], dict)
+
+    def test_every_write_is_refused_at_every_depth(self):
+        once = self.accepted(valid())
+        cases = (
+            ("set", lambda block: block.__setitem__("x", 1)),
+            ("del", lambda block: block.__delitem__("kind")),
+            ("update", lambda block: block.update({"x": 1})),
+            ("setdefault", lambda block: block.setdefault("x", 1)),
+            ("pop", lambda block: block.pop("kind")),
+            ("popitem", lambda block: block.popitem()),
+            ("clear", lambda block: block.clear()),
+            ("ior", lambda block: block.__ior__({"x": 1})),
+        )
+        blocks = (once, once["tracker"], once["tracker"]["statuses"],
+                  once["verification"], once["data_policy"]["publish"])
+        for block in blocks:
+            for name, mutate in cases:
+                with self.assertRaises(TypeError, msg=name):
+                    mutate(block)
+        # the tuple of a list is frozen too
+        with self.assertRaises(TypeError):
+            once["tracker"]["statuses"]["workable"] += ("X",)
+
+    def test_the_read_only_kind_keeps_its_serialisations(self):
+        """r36: the differences from the proxy, written down.
+
+        `json.dumps` now works (the proxy was not JSON serialisable); `copy`,
+        `deepcopy` and `pickle.dumps` refuse with the same one message as before,
+        and `_thaw` still gives plain values.
+        """
+        once = self.accepted(valid())
+        self.assertIn('"tracker"', json.dumps(once))
+        for name, call in (("copy", lambda: copy.copy(once)),
+                           ("deepcopy", lambda: copy.deepcopy(once)),
+                           ("pickle", lambda: __import__("pickle").dumps(once))):
+            with self.assertRaises(TypeError, msg=name):
+                call()
+        thawed = project_config._thaw(once)
+        self.assertIs(type(thawed), dict)
+        self.assertIs(type(thawed["tracker"]), dict)
+
     def test_validate_does_not_change_the_caller_s_object(self):
         config = valid()
         before = copy.deepcopy(config)
@@ -182,7 +238,14 @@ class Links(_Base):
 class KeyShapes(_Base):
     def test_each_kind_s_own_key_shape(self):
         cases = (("fixture", "MY_P-1"), ("jira", "AB_1-1234567890"),
-                 ("bitbucket", "12"), ("github", "9"))
+                 ("bitbucket", "12"), ("github", "9"),
+                 # r40: no length -- Jira's key length is the administrator's,
+                 # so 11, 40 and 200 characters are all keys the platform takes
+                 ("jira", "ABCDEFGHIJK-1"),
+                 ("jira", "P" * 40 + "-1"),
+                 ("jira", "P" * 200 + "-1"),
+                 ("jira", "AB-12345678901"),
+                 ("bitbucket", "1" * 40))
         for kind, key in cases:
             with self.subTest(kind=kind):
                 config = valid()
@@ -195,7 +258,7 @@ class KeyShapes(_Base):
                                  (key,))
 
     def test_a_key_of_another_shape_is_refused_and_named_safely(self):
-        cases = (("fixture", "a-1"), ("jira", "AB-12345678901"),
+        cases = (("fixture", "a-1"), ("jira", "1AB-1"),
                  ("bitbucket", "ABC-1"))
         for kind, key in cases:
             with self.subTest(kind=kind):
@@ -321,7 +384,7 @@ class Secrets(_Base):
     def test_a_credential_url_in_a_plain_field_is_refused(self):
         # a URL with user info anywhere: only the whole-file sweep sees this one
         config = valid()
-        config["code"]["default_branch"] = "https://someone:hunter2@host/x"
+        config["code"]["default_branch"] = ("https://" + "someone:hunter2@host/x")
         error = self.refused(config)
         self.assertNotIn("hunter2", str(error))
         self.assertNotIn("someone", str(error))
@@ -337,7 +400,7 @@ class Secrets(_Base):
 
     def test_user_info_in_a_url_is_refused_and_not_echoed(self):
         config = valid()
-        config["tracker"]["url"] = "https://someone:hunter2@tracker.invalid"
+        config["tracker"]["url"] = ("https://" + "someone:hunter2@tracker.invalid")
         error = self.refused(config)
         self.assertNotIn("hunter2", str(error))
         self.assertNotIn("someone", str(error))

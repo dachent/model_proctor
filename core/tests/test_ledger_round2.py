@@ -283,7 +283,7 @@ class Unit(Base):
     def test_event_ids_include_the_entity_kind(self):
         store = self.make()
         conn = store.connection()
-        ticket = store.create_ticket(conn, "A", "a ticket")
+        ticket = store.create_ticket(conn, "A-1", "a ticket")
         mission = store.create_mission(conn, "A", "a mission")
         self.assertNotEqual(ticket.event_id, mission.event_id)
         self.assertIn("ticket", ticket.event_id)

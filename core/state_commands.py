@@ -908,9 +908,13 @@ class StateCommands:
                 findings = self._writer.drift(self._adapter, what)
             except Exception:
                 continue          # cannot tell: the restore gate still holds
-            # an empty listing is an answer (the tracker spoke); only a listing
-            # that could not be read leaves the act as it was
-            if findings and all(getattr(one, "kind", "") == "listing:not-checked"
+            # an empty listing is an answer (the tracker spoke), and so is a
+            # restored object the tracker says is gone; only what is **no
+            # answer** — a listing that failed, an identity that could not be
+            # read — leaves the act as it was, named, and never holds it for
+            # ever (LED-4#0, r24)
+            if findings and all(getattr(one, "kind", "") in
+                                remote_writes.NOT_AN_ANSWER
                                 for one in findings):
                 continue
             raise CommandsRefused(
@@ -1456,11 +1460,17 @@ class StateCommands:
             kind = getattr(one, "kind", "") or ""
             if kind in remote_writes.LISTING_UNREAD:
                 unread = True
-            out.append({"key": getattr(one, "key", "") or "",
-                        "ticket": str(ticket_key),
-                        "remote_id": getattr(one, "remote_id", "") or "",
-                        "why": kind,
-                        "detail": getattr(one, "why", "") or ""})
+            entry = {"key": getattr(one, "key", "") or "",
+                     "ticket": str(ticket_key),
+                     "remote_id": getattr(one, "remote_id", "") or "",
+                     "why": kind,
+                     "detail": getattr(one, "why", "") or ""}
+            if kind == remote_writes.OWNER_ACCOUNT_SHARED:
+                # a fact about the login, not about this ticket (LED-4#0 r24):
+                # one state per request, however many tickets it names
+                entry["ticket"] = ""
+            if entry not in out:
+                out.append(entry)
         return not unread, out
 
     def _deviations(self, ticket_key):
@@ -1476,9 +1486,20 @@ class StateCommands:
         except Exception as exc:
             return [{"ticket": ticket_key, "ledger": ledger_state,
                      "tracker": f"unreadable: {type(exc).__name__}"}]
-        if ledger_state is not None and view.state != ledger_state:
-            return [{"ticket": ticket_key, "ledger": ledger_state,
-                     "tracker": view.state}]
+        if ledger_state is not None:
+            # r25 (2): the ledger holds the harness state ("DONE"), read_ticket
+            # answers the platform's word ("Done"); the comparison asks the
+            # adapter's one translator, which the gate forwards.
+            reader = getattr(self._tracker, "platform_word", None)
+            word = ledger_state
+            if callable(reader):
+                try:
+                    word = reader(ledger_state)
+                except Exception:          # noqa: BLE001 - the word as it came
+                    word = ledger_state
+            if view.state != word:
+                return [{"ticket": ticket_key, "ledger": ledger_state,
+                         "tracker": view.state}]
         return []
 
     # -- next --------------------------------------------------------------

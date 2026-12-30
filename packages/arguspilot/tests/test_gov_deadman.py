@@ -123,6 +123,16 @@ class Page(Base):
 
 
 class Heartbeat(Base):
+    def test_a_beat_row_carrying_a_separator_is_the_last_beat(self):
+        """r45 (1): a U+2028 inside the last row does not hide it."""
+        line = json.dumps({"v": 1, "epoch": 2000.0, "note": "a\u2028b"},
+                          ensure_ascii=False)
+        self.write(heartbeat_line(1000.0), line)
+        record, status = deadman.read_heartbeat(self.path)
+        self.assertEqual(status, "ok")
+        self.assertEqual(record["epoch"], 2000.0,
+                         "the row after the separator was read as an older beat")
+
     def test_a_half_last_line_is_read_and_a_missing_one_is_unknown(self):
         self.write(heartbeat_line(1000.0), '{"v": 1, "epoch":')
         record, status = deadman.read_heartbeat(self.path)

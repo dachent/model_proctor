@@ -1,0 +1,11 @@
+{
+  "at": "2026-12-28T15:03:00Z",
+  "code": "read_back_mismatch",
+  "control": "ctl-s6-read-back-mismatch",
+  "ran": "python packages/arguspilot/transition_wrapper.py --scene <scene.json> (S11f reviewer run at de4931d4, exit 1)",
+  "refused": true,
+  "reviewer": "outside reader, other model family",
+  "schema": "bvh.controls.reviewed/1",
+  "seed_sha256": "c9561c0570f5e65de7ca881e0b608a48edfe87dd2fbc219e9ec225799b2ddea0",
+  "violation": "Transition requested to 'DONE' where the tracker silently keeps a different state (keep_state='Closed', keep_state='DONE ', keep_state='done'), and separately where the tracker drops the reply after transitioning (fail='transition_after' -> state='IN_DOUBT', exit 1); all mismatch cases return NOT_CONFIRMED with code='read_back_mismatch' and exit 1."
+}

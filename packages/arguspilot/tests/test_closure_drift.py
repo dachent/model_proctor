@@ -215,6 +215,131 @@ class Drift(Base):
         self.assertEqual(clean.rows, ())
         self.assertEqual(clean.fine, ("PROJ-7",))
 
+    def test_a_route_on_a_ledger_done_ticket_is_flagged_when_the_tracker_is_unreadable(self):
+        """r31 (8): the ledger alone closes the ticket -- an unreadable tracker
+        is no reason to leave a requested route unflagged."""
+        world = self.world(ledger={"PROJ-7": "DONE"},
+                           tracker={"PROJ-7": "unreadable"})
+        report = world.check(routes=["PROJ-7"])
+        self.assertIn("closed_route", self.kinds(report))
+        self.assertEqual(report.flags, ("closed_route",))
+        self.assertFalse(report.ok)
+
+    def test_a_route_on_a_ledger_done_ticket_with_a_word_outside_the_lists_is_flagged(self):
+        world = self.world(ledger={"PROJ-7": "DONE"}, tracker={"PROJ-7": "Done"})
+        report = world.check(routes=["PROJ-7"])
+        self.assertIn("closed_route", self.kinds(report))
+        self.assertIn("unclassified", self.kinds(report))
+        self.assertTrue(report.flags)
+
+    def test_an_unreadable_ticket_is_not_ok(self):
+        """r31 (8): named and left alone is not the same as ok."""
+        world = self.world(ledger={"PROJ-7": "CODING"},
+                           tracker={"PROJ-7": "unreadable"})
+        report = world.check()
+        self.assertEqual(self.kinds(report), ["unreadable"])
+        self.assertFalse(report.ok, "an unreadable ticket came out as ok")
+
+    def test_a_route_on_a_word_in_none_of_the_lists_is_flagged(self):
+        """r33 (2): a route on a tracker word in none of the project's lists
+        cannot be judged -- flagged, and the report is not ok."""
+        world = self.world(ledger={"PROJ-7": "CODING"}, tracker={"PROJ-7": "Done"})
+        report = world.check(routes=["PROJ-7"])
+        self.assertIn("route_unjudged", report.flags)
+        self.assertIn("unclassified", self.kinds(report))
+        self.assertFalse(report.ok)
+
+    def test_a_route_key_with_a_trailing_space_is_normalised(self):
+        """r33 (2): the key is stripped, so `"PROJ-7 "` is the ticket `PROJ-7`."""
+        world = self.world(ledger={"PROJ-7": "DONE"}, tracker={"PROJ-7": "DONE"})
+        report = world.check(routes=["PROJ-7 "])
+        self.assertEqual(self.kinds(report), ["closed_route"])
+        self.assertEqual(report.flags, ("closed_route",))
+
+    def test_a_blank_route_key_is_refused(self):
+        world = self.world(ledger={"PROJ-7": "DONE"}, tracker={"PROJ-7": "DONE"})
+        with self.assertRaises(closure_drift.DriftRefused) as caught:
+            world.check(routes=["   "])
+        self.assertIn(caught.exception.code,
+                      (ifc.ARGUMENT_MISSING, closure_drift.TICKETS_INVALID))
+
+    def test_a_route_on_a_held_ticket_is_flagged(self):
+        """r35 (2): a route is runnable only from a workable tracker word."""
+        world = self.world(ledger={"PROJ-7": "CODING"},
+                           tracker={"PROJ-7": "On Hold"})
+        report = world.check(routes=["PROJ-7"])
+        self.assertIn("route_refused", report.flags)
+        self.assertFalse(report.ok)
+        with self.assertRaises(closure_drift.DriftRefused) as caught:
+            closure_drift.route(world.conn, world.tracker, world.words, "PROJ-7")
+        self.assertEqual(caught.exception.code, closure_drift.ROUTE_REFUSED)
+
+    def test_a_route_on_a_missing_ledger_row_is_named_not_flagged(self):
+        """S3-O44: no ledger row is a state no action starts from — and the
+        module's own `no_ledger` row is the same fact, named.
+
+        The route is refused (`ticket_unknown`); the report records it as
+        `route_pending` and does not flag it, so the tick does not page a second
+        time for a ticket the same report already names.
+        """
+        world = self.world(ledger={}, tracker={"PROJ-7": "In Progress"})
+        report = world.check(routes=["PROJ-7"])
+        self.assertEqual(report.flags, (), report.as_dict())
+        self.assertIn(closure_drift.ROUTE_PENDING,
+                      [one["kind"] for one in report.rows], report.as_dict())
+        self.assertTrue(report.ok, report.as_dict())
+
+    def test_a_route_from_a_state_with_no_action_is_flagged(self):
+        """r35 (2): a state with no action is refused, and flagged.
+
+        Every state the ledger's schema holds either has an action, is `DONE`,
+        or is plan-stage; this checks the guard itself for a state a later
+        schema may add, at the function `check` calls.
+        """
+        world = self.world(ledger={"PROJ-7": "CODING"},
+                           tracker={"PROJ-7": "In Progress"})
+        with self.assertRaises(closure_drift.DriftRefused) as caught:
+            closure_drift._route_from("PROJ-7", "In Progress", "SOMEDAY",
+                                      world.words)
+        self.assertEqual(caught.exception.code, closure_drift.ROUTE_REFUSED)
+
+    def test_a_route_from_a_plan_stage_is_named_and_does_not_page(self):
+        """S3-O44: a plan draft's missing action is the plan gate's condition.
+
+        The route is still refused (the CLI's question has no answer), and the
+        row is recorded, but it is **named**, never flagged: the plan gate's own
+        refusal (`plan_publish_refused`, the council gate, the planner's pages)
+        names what the plan is missing and pages it per ticket. Flagging here
+        paged the owner a second time, the same sentence every tick, whenever a
+        lane's target could not start while its plan was still being drafted.
+        """
+        for state in ("PLAN_DRAFT", "PLAN_PUBLISHED"):
+            with self.subTest(ledger=state):
+                world = self.world(ledger={"PROJ-7": state},
+                                   tracker={"PROJ-7": "In Progress"})
+                report = world.check(routes=["PROJ-7"])
+                self.assertEqual(report.flags, (), report.as_dict())
+                self.assertIn(closure_drift.ROUTE_PENDING,
+                              [one["kind"] for one in report.rows],
+                              report.as_dict())
+                self.assertTrue(report.ok, report.as_dict())
+                with self.assertRaises(closure_drift.DriftRefused) as caught:
+                    closure_drift.route(world.conn, world.tracker, world.words,
+                                        "PROJ-7")
+                self.assertEqual(caught.exception.code,
+                                 closure_drift.ROUTE_PENDING)
+
+    def test_a_route_from_a_workable_ticket_still_routes(self):
+        world = self.world(ledger={"PROJ-7": "CODING"},
+                           tracker={"PROJ-7": "In Progress"})
+        report = world.check(routes=["PROJ-7"])
+        self.assertEqual(report.flags, ())
+        self.assertTrue(report.ok)
+        self.assertEqual(
+            closure_drift.route(world.conn, world.tracker, world.words, "PROJ-7"),
+            {"ticket": "PROJ-7", "action": "code", "state": "CODING",
+             "tracker": "In Progress"})
+
     def test_the_done_list_comes_from_the_project_config(self):
         # "Closed" is the project's done word here; the same tracker word is
         # workable under another config, and the flag follows the config
@@ -334,6 +459,23 @@ class Closed(Base):
             closure_drift.route(world.conn, world.tracker, world.words, "PROJ-9")
         self.assertEqual(caught.exception.code, closure_drift.TICKET_UNKNOWN)
 
+    def test_a_route_on_a_ticket_with_no_ledger_row_is_named_not_paged(self):
+        """S3-O44: the `no_ledger` row is the same fact, and it is named.
+
+        The route is refused (`ticket_unknown`: nothing acts from nothing), and
+        the row is recorded as `route_pending`; it is not a flag, because the
+        module's own `no_ledger` row already says the tracker knows a ticket the
+        ledger does not, and a page for it repeated the same sentence each tick a
+        target could not start.
+        """
+        world = self.world(ledger={}, tracker={"PROJ-9": "In Progress"})
+        report = world.check(routes=["PROJ-9"])
+        self.assertEqual(report.flags, (), report.as_dict())
+        self.assertIn("no_ledger", [one["kind"] for one in report.rows])
+        self.assertIn(closure_drift.ROUTE_PENDING,
+                      [one["kind"] for one in report.rows])
+        self.assertTrue(report.ok, report.as_dict())
+
     def test_a_route_on_an_unclassified_word_refuses(self):
         world = self.world(ledger={"PROJ-7": "CODING"},
                            tracker={"PROJ-7": "In Review"})
@@ -402,6 +544,25 @@ class Shipped(unittest.TestCase):
         clean = self.run_scene(twin)
         self.assertEqual(clean.returncode, 0, clean.stderr)
         self.assertTrue(json.loads(clean.stdout)["ok"])
+
+    def test_the_cli_flags_a_route_on_a_closed_ticket_it_cannot_read(self):
+        """r31 (8) at the shipped entry point: ledger DONE, tracker unreadable,
+        one route asked for -- a flag and exit 1, not ok."""
+        scene = {"case": "unreadable-route",
+                 "words": {"workable": WORKABLE_WORDS, "done": DONE_WORDS,
+                           "held": HELD_WORDS},
+                 "ledger": {"PROJ-7": "DONE"},
+                 "tickets": {"PROJ-7": "unreadable"},
+                 "routes": ["PROJ-7"]}
+        drawn = self.run_scene(scene)
+        self.assertEqual(drawn.returncode, 1, drawn.stderr)
+        body = json.loads(drawn.stdout)
+        self.assertEqual(body["code"], "closed_route")
+        self.assertFalse(body["ok"])
+        # the twin: the same unreadable ticket with no route is not ok either
+        quiet = self.run_scene(dict(scene, case="unreadable", routes=[]))
+        self.assertEqual(quiet.returncode, 1, quiet.stderr)
+        self.assertFalse(json.loads(quiet.stdout)["ok"])
 
 
 if __name__ == "__main__":

@@ -50,6 +50,7 @@ for _path in (_CORE, _HERE):
         sys.path.insert(0, str(_path))
 
 import clock  # noqa: E402
+import gate_base  # noqa: E402
 import half_line  # noqa: E402
 import interfaces as ifc  # noqa: E402
 
@@ -165,7 +166,7 @@ def read_heartbeat(path):
         return None, "empty"
     body, _dropped = half_line.split(raw, True)
     bad = 0
-    for line in reversed(body.decode("utf-8", "replace").splitlines()):
+    for line in reversed(gate_base.lines_of(body.decode("utf-8", "replace"))):
         line = line.strip()
         if not line:
             continue
@@ -590,6 +591,13 @@ def main(argv=None):
                        % (type(exc).__name__, str(exc)[:200]))
     if not isinstance(config, dict):
         return refused("config_unreadable", "the configuration is not an object")
+    # STO-1[4]: a release's dead-man is started by its definition, which names
+    # the bytecode prefix; a hand start of a release is refused by name, and a
+    # development tree says so in the report instead of passing silently.
+    import py_start
+    start_state, start_code, start_why = py_start.check(config.get("manifest"))
+    if start_state in ("refused", "unstarted"):
+        return refused(start_code, start_why)
     heartbeat_ticket = str(config.get("heartbeat_ticket") or "").strip()
     page_ticket = str(config.get("page_ticket") or "").strip()
     if not heartbeat_ticket or not page_ticket:
@@ -654,7 +662,8 @@ def main(argv=None):
             heartbeat_ticket, "page_ticket": page_ticket,
             "decision": out.get("decision"), "page": out.get("page"),
             "episode": out.get("episode"), "status": out.get("status"),
-            "state_file": str(state_path)}
+            "state_file": str(state_path),
+            "environment": {"bytecode": start_state, "why": start_why}}
     print(json.dumps(body, indent=1, sort_keys=True))
     return 0
 

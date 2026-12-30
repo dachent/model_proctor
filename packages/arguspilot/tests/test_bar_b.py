@@ -64,7 +64,13 @@ class PipelineHost(real.FakeHost):
         return view
 
 
-def a_green_run(*, head=HEAD, jobs=("suites:success", "pinned:success")):
+#: The repository's own workflows name three jobs (`.github/workflows/ci.yml`
+#: carries `suites` and `smoke`, `pinned-check.yml` carries `pinned`), and this
+#: host answers the **real** files, so a green run here names all three.
+REAL_JOBS = ("suites:success", "smoke:success", "pinned:success")
+
+
+def a_green_run(*, head=HEAD, jobs=REAL_JOBS):
     return ifc.RunView("r1", head, "success", jobs=tuple(jobs),
                        started_at="2026-12-24T10:00:00Z")
 
@@ -84,7 +90,7 @@ def bed():
 
 
 def host_for(changed=(), *, head=HEAD, base="integration/s2", state="open",
-             jobs=("suites:success", "pinned:success"), settings=None):
+             jobs=REAL_JOBS, settings=None):
     host = PipelineHost([real.Pr(1, head, base_ref=base, state=state)],
                         {head: (a_green_run(head=head, jobs=jobs),)},
                         settings=settings or {"integration/s2": SPRINT_SETTINGS,
@@ -116,7 +122,7 @@ class Base(unittest.TestCase):
         self.hook(host, body)
         return self._hook.tick()
 
-    def hook(self, host, body=None):
+    def hook(self, host, body=None, writer=None):
         """The shipped builder over the bed's config, kept for a second tick."""
         import bar_hook
         import suite
@@ -125,7 +131,8 @@ class Base(unittest.TestCase):
             body["db"] = str(self.bed.roots.db)
         self._hook = bar_hook.build({"bar": json.loads(json.dumps(body))},
                                     host=host, conn=self.bed.conn,
-                                    writer=suite.Writer(), ledger=self.bed.conn,
+                                    writer=writer or suite.Writer(),
+                                    ledger=self.bed.conn,
                                     page=self.page, posted=self.posted,
                                     state_root=str(self.bed.roots.state))
         return self._hook
@@ -468,6 +475,7 @@ class TierRules(Base):
                      "Tier: T1\nData: repo_code\nUndo: <=2\n")
         state.runs[platform_double.RUN_ONE]["jobs"] = [
             {"name": "suites", "conclusion": "success"},
+            {"name": "smoke", "conclusion": "success"},
             {"name": "pinned", "conclusion": "success"}]
         state.runs.pop(platform_double.RUN_TWO, None)
         return state
@@ -734,6 +742,7 @@ class Trees(Base):
         state.runs[platform_double.RUN_ONE]["sha"] = self.head_sha
         state.runs[platform_double.RUN_ONE]["jobs"] = [
             {"name": "suites", "conclusion": "success"},
+            {"name": "smoke", "conclusion": "success"},
             {"name": "pinned", "conclusion": "success"}]
         state.runs.pop(platform_double.RUN_TWO, None)
         return state
@@ -792,6 +801,21 @@ class Trees(Base):
         self.assertTrue(one["approved"], one)
         self.assertEqual(one["attempt"]["state"], "approved")
 
+    def test_a_hotfix_into_main_without_a_verdict_is_refused(self):
+        """r36 (4): a hotfix into main is an admission and needs the verdict; the
+        break-glass merge is the owner's own, never the bar's."""
+        state = self.state()
+        self.bed.receipt(self.head_tree)
+        state.branches["main"] = self.base_sha
+        number = next(iter(state.prs))
+        state.prs[number]["base_ref"] = "main"
+        state.prs[number]["base"] = self.base_sha
+        state.prs[number]["head_ref"] = "integration/s2"
+        one = self.answer(self.hook(state, admission=True).tick())
+        self.assertFalse(one["approved"], one)
+        self.assertTrue({"verdict_missing", "ab_verdict_missing"}
+                        & set(one["codes"]), one)
+
     def admission(self, state):
         state.branches["main"] = self.base_sha
         number = next(iter(state.prs))
@@ -844,6 +868,37 @@ class Trees(Base):
         self.assertFalse(one["approved"], one)
         self.assertIn("tree_not_tested", one["codes"], one)
         self.assertIn("repo_checkout", json.dumps(one), one)
+
+
+class Moved(Base):
+    """r20 (4, second half): a 200 that still states the old head cannot be told
+    apart inside one call -- the limit -- and the **next** tick sees the moved
+    head and withdraws what that stale read approved."""
+
+    def test_the_tick_after_a_stale_read_withdraws_the_approval(self):
+        self.bed.receipt("tree-head")
+        host = host_for()
+        first = self.answer(self.hook_tick(host))
+        self.assertTrue(first["approved"], first)
+        # the replica catches up: the pull request stands on another head that
+        # nobody evaluated
+        moved = "c" * 40
+        host.prs[1].head_sha = moved
+        host.trees[moved] = "tree-head"
+        one = self.answer(self.hook_tick(host))
+        self.assertFalse(one["approved"], one)
+        self.assertEqual(host.approved, {},
+                         "the approval of the old head stood: %s" % (host.approved,))
+        self.assertEqual([row["state"] for row in one["stale_revoked"]],
+                         ["revoked"], one)
+
+    def hook_tick(self, host):
+        import bar_hook
+        import suite
+        body = self.bed.config(host)[0]["bar"]
+        body["db"] = str(self.bed.roots.db)
+        self.hook(host, body)
+        return self._hook.tick()
 
 
 if __name__ == "__main__":

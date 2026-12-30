@@ -182,7 +182,8 @@ class TheApprovalSettle(unittest.TestCase):
         return writer.send(
             gated, lambda watched, intent_key: watched.approve(NUMBER, head,
                                                                intent_key),
-            kind="approval", target=str(NUMBER), body="", key=key,
+            kind="approval", target=str(NUMBER),
+            body=approval.fact(NUMBER, head, approval.APPROVED), key=key,
             ttl_seconds=60)
 
     def state(self, outcome):

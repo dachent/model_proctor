@@ -1,0 +1,11 @@
+{
+  "at": "2026-12-29T07:21:10Z",
+  "code": "count_corpus_unfit",
+  "control": "s10-count-corpus-unfit",
+  "ran": "python packages/arguspilot/counts.py --corpus <folder> --script <count.py> --register <row.json> (S11f reviewer r15 re-run on new seed at 27fbf8c7, exit 1)",
+  "refused": true,
+  "reviewer": "outside reader, other model family",
+  "schema": "bvh.controls.reviewed/1",
+  "seed_sha256": "74a4149a59b309404c236d7bc0a3207f7fa7a90aec963b5e29521e2dc1f216b1",
+  "violation": "Re-ran against the updated O46/O52 seed's count.py on 27fbf8c7 (pinned corpus sanity check passes exit 0): all r5, r6, and r8 attacks (plain 2-row corpus, fake mark labels with bogus class, zero-undeclared-class corpus) plus corpus-substitution attempts paired with the new seed script — (1) pinned corpus plus one extra valid row and matching expected.json, (2) pinned corpus with swapped class order in classes.txt, (3) UTF-8 BOM prepended to rows.jsonl, (4) empty corpus folder, and (5) pinned corpus plus trailing invisible U+200B blank line — all exited 1 with count_corpus_unfit and wrote no registration row."
+}

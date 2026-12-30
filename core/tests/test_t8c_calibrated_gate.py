@@ -35,7 +35,8 @@ import gate_calibration  # noqa: E402
 import outbound_scan  # noqa: E402
 
 POLICY = {"scan": "secret-engine/v1", "fail_closed": True}
-SECRET = "api_key = aaaaaaaaaaaaaaaaaaaaaa"
+#: assembled, not a literal: this file must be pushable under the hook it tests
+SECRET = "api_key = " + "a" * 21 + "1"
 RECORD = _REPO / "docs" / "controls" / "calibration.json"
 
 

@@ -29,6 +29,14 @@ import subprocess
 import sys
 import tempfile
 import unittest
+
+
+def _restore_env(name, previous):
+    """Put one environment name back: a test's value never leaks into the next."""
+    if previous is None:
+        os.environ.pop(name, None)
+    else:
+        os.environ[name] = previous
 from pathlib import Path
 
 _HERE = Path(__file__).resolve().parent
@@ -146,24 +154,21 @@ class Installed(GovCase):
                                            self.source.sha(3))
         self.gov_root = Path(self.roots.gov) / "installed"
         self.gov_root.mkdir()
+        _was_gov = os.environ.get("BVH_PATH_GOV")
         os.environ["BVH_PATH_GOV"] = str(self.gov_root)
+        self.addCleanup(_restore_env, "BVH_PATH_GOV", _was_gov)
         self.runtime = stub_runtime(self.roots.tmp)
         self.fast_lock()
 
     def fast_lock(self):
-        self.addCleanup(setattr, install, "lock_release", REAL_LOCK)
-        def stub(root, folder, revision, principal=None, at=None):
-            record = {"folder": str(folder), "revision": revision,
-                      "acl_applied": True, "locked": True, "targets": 3,
-                      "previous": {}, "at": install._stamp(at),
-                      "attempts": {"write": "refused", "delete": "refused",
-                                   "rename": "refused"}}
-            install.store_lock_state(root, revision, record)
-            return record
-        install.lock_release = stub
+        # jc-7 (1): readiness probes the release again, so a record that claims
+        # a lock the folder does not carry is refused — the fixture locks for
+        # real, with the login that exists here (a stub cannot pass the probe).
+        install.lock_release = REAL_LOCK
 
     def install(self, revision=None, **over):
-        body = {"principal": "EXAMPLE\\lane", "runtime_source": self.runtime,
+        body = {"principal": install._lock_module().current_principal(),
+                "runtime_source": self.runtime,
                 "first_tick": False}
         body.update(over)
         return install.install_release(self.source.path, revision or self.rev1,
@@ -223,6 +228,31 @@ class Export(Installed):
 
 class Gate(Installed):
     """Points 1 and 2: nothing is authorized before a proven lock."""
+
+    def test_a_lock_answer_without_a_verdict_is_not_set(self):
+        """57: `applied.get("set")` missing counts as False, never True."""
+        install.lock_release = REAL_LOCK
+
+        class NoVerdict:
+            @staticmethod
+            def set_lock(folder, principal=None):
+                return {"acl_applied": True, "detail": "", "targets": {},
+                        "previous": {}}
+
+        proof = {"write": "refused", "delete": "refused", "rename": "refused",
+                 "write_detail": "", "delete_detail": "", "rename_detail": "",
+                 "at": "2026-01-01T00:00:00Z", "locked": True}
+        saved_module, saved_justify = install._lock_module, install.justify_lock
+        install._lock_module = lambda: NoVerdict
+        install.justify_lock = lambda folder, sample=None, at=None: dict(proof)
+        self.addCleanup(setattr, install, "_lock_module", saved_module)
+        self.addCleanup(setattr, install, "justify_lock", saved_justify)
+        folder = Path(self.gov_root) / "release-a"
+        folder.mkdir()
+        record = install.lock_release(str(self.gov_root), str(folder), "rev-a")
+        self.assertFalse(record["set"], record)
+        self.assertFalse(record["locked"],
+                         "a lock answer with no verdict authorized the release")
 
     def test_an_unproven_lock_authorizes_nothing(self):
         """Red when the installer authorizes before looking at the lock."""
@@ -375,27 +405,60 @@ class Previous(Installed):
         self.assertEqual(install.authorized(str(self.gov_root)), self.rev3)
 
 
+def locked_or_skip(case, lock):
+    """A proven lock, or a skip only when a probe was made and was not refused.
+
+    S3-N5: this test skipped with `(None)` because the install was refused before
+    the lock (N3's up-front `--project` refusal) and the record carried no
+    attempts at all — a missing record read as "this runner cannot". Nothing was
+    probed there, so nothing is known: that is a failure, never a skip. A skip
+    says one thing only: the three probes ran and this runner let one through
+    (an elevated context), so the lock cannot be proven here.
+    """
+    case.assertIsInstance(lock, dict,
+                          "the install carries no lock record: %r" % (lock,))
+    attempts = lock.get("attempts")
+    case.assertIsInstance(attempts, dict,
+                          "the lock record carries no attempts: %r" % (lock,))
+    case.assertEqual(sorted(attempts), ["delete", "rename", "write"], attempts)
+    if lock.get("locked"):
+        case.assertEqual(set(attempts.values()), {"refused"},
+                         "a locked release with an attempt that was not refused: %r"
+                         % (lock,))
+        return
+    case.assertTrue([one for one in attempts.values() if one != "refused"],
+                    "the lock is not proven although every attempt was refused: %r"
+                    % (lock,))
+    case.skipTest("this runner does not refuse the denied operations (%s)"
+                  % (attempts,))
+
+
 class Entry(Installed):
     """The shipped flag, with the REAL lock, and what it wrote (and refused)."""
 
     def test_the_shipped_flag_with_the_real_lock(self):
         """Red when the flag authorizes on an unproven lock, or exits 0 on a tick
-        that did not complete. The ACL pass is real here (a small release)."""
+        that did not complete. The ACL pass is real here (a small release).
+
+        The shipped path names the project: the `kimi-code` family's first tick is
+        built from it (CFG-1), and without it the installer refuses before the
+        copy and never reaches the lock — the record then has no attempts at all,
+        which is a failure and not a skip (S3-N5).
+        """
         install.lock_release = REAL_LOCK
+        project = Path(self.roots.tmp) / "project.json"
+        project.write_text(json.dumps(gov_kit.PROJECT), encoding="utf-8")
         run = subprocess.run(
             [sys.executable, "-X", "utf8",
              str(gov_kit.REPO / "scripts" / "install.py"),
              "--governor-release", self.rev1, "--gov-root", str(self.gov_root),
              "--repo-root", str(self.source.path),
-             "--runtime", self.runtime],
+             "--runtime", self.runtime,
+             "--project", str(project)],
             cwd=str(Path(self.roots.tmp)), capture_output=True, text=True,
             timeout=900)
         body = json.loads(run.stdout)
-        if not body.get("lock", {}).get("locked"):
-            self.skipTest("this runner does not refuse the denied operations "
-                          "(%s)" % (body.get("lock", {}).get("attempts"),))
-        self.assertEqual(sorted(body["lock"]["attempts"]),
-                         ["delete", "rename", "write"])
+        locked_or_skip(self, body.get("lock"))
         self.assertEqual(set(body["lock"]["attempts"].values()), {"refused"},
                          body["lock"]["attempts"])
         # the stub interpreter cannot start: the first tick fails (P4)
@@ -405,13 +468,23 @@ class Entry(Installed):
         self.assertTrue((self.gov_root / "releases" / self.rev1).is_dir(),
                         "the release folder stays")
 
+    def test_a_lock_record_with_no_attempt_is_not_a_skip(self):
+        """The rule itself: no probe made is a failure; a probe let through is a skip."""
+        with self.assertRaises(AssertionError):
+            locked_or_skip(self, {"locked": False, "attempts": None})
+        with self.assertRaises(AssertionError):
+            locked_or_skip(self, None)
+        with self.assertRaises(unittest.SkipTest):
+            locked_or_skip(self, {"locked": False,
+                                  "attempts": {"write": "possible",
+                                               "delete": "possible",
+                                               "rename": "possible"}})
+
     def test_the_release_is_locked_against_write_delete_and_rename(self):
         """Red when the lock is claimed and a write, a delete or a rename lands."""
         install.lock_release = REAL_LOCK
         record = self.install(principal=None)
-        if not record["lock"]["locked"]:
-            self.skipTest("this runner does not refuse the denied operations "
-                          "(%s)" % (record["lock"]["attempts"],))
+        locked_or_skip(self, record.get("lock"))
         self.addCleanup(install.unlock_release, record["folder"],
                         record["lock"]["previous"])
         target = Path(record["folder"]) / "core" / "stand_in.py"
@@ -433,7 +506,7 @@ class Upgrade(Installed):
         self.install(self.rev2)
         # the definition of the new release cannot start (the stub interpreter),
         # so the first tick fails and the verb rolls back
-        record = self.install(self.rev2, first_tick=True)
+        record = self.install(self.rev2, first_tick=True, family="fake")
         self.assertEqual(record["state"], "rolled_back", record)
         self.assertFalse(record["first_tick"]["completed"])
         self.assertEqual(install.authorized(str(self.gov_root)), self.rev1,
@@ -461,12 +534,26 @@ class Extra(Installed):
         self.assertIn("core/json.py", str(caught.exception))
         self.assertIsNone(install.authorized(str(self.gov_root)))
 
+    def add_extra(self, folder, revision):
+        """Put a file into the release that its manifest never saw, and lock on.
+
+        jc-7 (1): the folder really is locked, so the file is added the way a
+        writer with ACL rights would manage it — the lock is taken off, the file
+        written, and the lock applied again; the manifest still does not name
+        it, which is what readiness, point and confirm must say.
+        """
+        module = install._lock_module()
+        state = install.lock_state(str(self.gov_root), revision) or {}
+        module.remove_lock(str(folder), previous=state.get("previous"))
+        (Path(folder) / "core" / "json.py").write_text("foreign" + chr(10),
+                                                       encoding="utf-8")
+        module.set_lock(str(folder))
+
     def test_readiness_and_confirm_name_an_extra_file(self):
         """Red when only the after-lock compare looks: an extra file the folder
         gains later must make readiness, point and confirm refuse too."""
         record = self.install()
-        (Path(record["folder"]) / "core" / "json.py").write_text(
-            "foreign" + chr(10), encoding="utf-8")
+        self.add_extra(record["folder"], self.rev1)
         state = install.readiness(str(self.gov_root), self.rev1)
         self.assertFalse(state["ready"])
         self.assertTrue(any("no manifest names" in why for why in state["why"]),
@@ -474,8 +561,7 @@ class Extra(Installed):
         second = self.install(self.rev2)
         install.point(str(self.gov_root), self.rev2)
         # the extra file is added to the release the switch would confirm
-        (Path(second["folder"]) / "core" / "json.py").write_text(
-            "foreign" + chr(10), encoding="utf-8")
+        self.add_extra(second["folder"], self.rev2)
         rolled = install.confirm(str(self.gov_root), self.rev2,
                                  report={"tick": 1,
                                          "release": {"revision": self.rev2,
@@ -554,13 +640,116 @@ class NeverLocked(Installed):
             self.assertTrue((self.gov_root / "releases" / revision).is_dir())
 
 
+class LockRecord(Installed):
+    """S3-N5 r12: a boolean is not a proof; every authorizer reads the three attempts.
+
+    `readiness` (and the seam's `previous`, and the install itself) must demand
+    `write`, `delete` and `rename`, each `refused`; a record that is JSON but not
+    an object is refused by name (`schema_refused`), never an AttributeError. An
+    install whose record carries no attempts is told the way out: run the
+    installer again for that revision, which repeats at the lock step.
+    """
+
+    def ready(self):
+        return install.readiness(str(self.gov_root), self.rev1)
+
+    def store(self, record, revision=None):
+        install.store_lock_state(str(self.gov_root), revision or self.rev1,
+                                 record)
+        return record
+
+    def test_a_locked_flag_without_the_attempts_is_not_proven(self):
+        """Red when `locked: true` alone is trusted: the record proves nothing."""
+        self.install()
+        self.store({"locked": True, "acl_applied": True, "attempts": None})
+        state = self.ready()
+        self.assertFalse(state["ready"], state)
+        refused = [why for why in state["why"] if why.startswith("lock:")]
+        self.assertTrue(refused, state["why"])
+        self.assertIn("not proven", refused[0])
+        self.assertIn("installer", refused[0],
+                      "the way out is not named: %r" % (refused[0],))
+
+    def test_a_record_with_no_attempts_key_is_not_proven(self):
+        self.install()
+        self.store({"locked": True, "acl_applied": True})
+        state = self.ready()
+        self.assertFalse(state["ready"], state)
+        self.assertTrue([why for why in state["why"]
+                         if why.startswith("lock: not proven")], state["why"])
+
+    def test_an_attempt_that_was_not_refused_is_not_proven(self):
+        self.install()
+        self.store({"locked": True, "acl_applied": True,
+                    "attempts": {"write": "refused", "delete": "refused",
+                                 "rename": "possible"}})
+        state = self.ready()
+        self.assertFalse(state["ready"], state)
+        self.assertTrue([why for why in state["why"]
+                         if why.startswith("lock: not proven")], state["why"])
+
+    def test_an_attempt_that_is_missing_by_name_is_not_proven(self):
+        self.install()
+        self.store({"locked": True, "acl_applied": True,
+                    "attempts": {"write": "refused", "delete": "refused"}})
+        self.assertFalse(self.ready()["ready"])
+
+    def test_a_record_that_is_not_an_object_is_refused_by_name(self):
+        """Red when a JSON list reaches `.get`: an AttributeError, not a refusal."""
+        self.install()
+        path = install.store_lock_state(str(self.gov_root), self.rev1, [1, 2])
+        with self.assertRaises(install.InstallRefused) as caught:
+            install.readiness(str(self.gov_root), self.rev1)
+        self.assertEqual(caught.exception.code, ifc.SCHEMA_REFUSED,
+                         caught.exception)
+        self.assertIn("not an object", str(caught.exception))
+        self.assertIn(str(path), str(caught.exception))
+
+    def test_an_unproven_previous_is_not_a_confirmed_previous(self):
+        self.install()
+        self.store({"locked": True, "acl_applied": True, "attempts": None})
+        self.assertIsNone(install._confirmed_previous(str(self.gov_root),
+                                                      self.rev1))
+
+    def test_an_in_memory_record_that_is_not_proven_authorizes_nothing(self):
+        """Red when the install authorizes on `locked` before it proves it."""
+        stub = install.lock_release
+
+        def half(root, folder, revision, principal=None, at=None):
+            record = {"folder": str(folder), "revision": revision,
+                      "acl_applied": True, "locked": True, "targets": 3,
+                      "previous": {},
+                      "attempts": {"write": "refused", "delete": "refused",
+                                   "rename": "possible"}}
+            install.store_lock_state(root, revision, record)
+            return record
+
+        install.lock_release = half
+        self.addCleanup(setattr, install, "lock_release", stub)
+        record = self.install()
+        self.assertEqual(record["state"], "installed_unlocked", record)
+        self.assertIsNone(install.authorized(str(self.gov_root)))
+
+    def test_the_way_out_is_the_installer_again(self):
+        """An existing install whose record carries no attempts: re-run it."""
+        self.install()
+        self.store({"locked": True, "acl_applied": True, "attempts": None})
+        self.assertFalse(self.ready()["ready"])
+        record = self.install()
+        self.assertEqual(record.get("resumed_at"), "lock", record)
+        self.assertEqual(sorted(record["lock"]["attempts"]),
+                         ["delete", "rename", "write"], record["lock"])
+        self.assertEqual(set(record["lock"]["attempts"].values()), {"refused"})
+        self.assertEqual(install.authorized(str(self.gov_root)), self.rev1)
+
+
 class FirstTick(Installed):
     """P4: the first install runs its first tick, and a failed one authorizes nothing."""
 
     def test_a_first_install_whose_tick_fails_authorizes_nothing(self):
         """Red when the first install skips its tick: an interpreter that cannot
         start would still leave a release authorized and exit 0."""
-        record = self.install(first_tick=True)
+        record = self.install(first_tick=True, family="fake")
         self.assertEqual(record["state"], "rolled_back", record)
         self.assertEqual(record["exit_code"], 4)
         self.assertFalse(record["first_tick"]["completed"])
@@ -627,7 +816,9 @@ class Start(GovCase):
         install.lock_release = stub
         root = Path(self.roots.tmp) / "gov root with space"
         root.mkdir()
+        _was_gov = os.environ.get("BVH_PATH_GOV")
         os.environ["BVH_PATH_GOV"] = str(root)
+        self.addCleanup(_restore_env, "BVH_PATH_GOV", _was_gov)
         head = git(["rev-parse", "HEAD"], gov_kit.REPO).stdout.decode().strip()
         record = install.install_release(str(gov_kit.REPO), head, str(root),
                                          first_tick=False, family="fake")
@@ -656,6 +847,79 @@ class Start(GovCase):
                         "no board was published")
         self.assertIsNone(definition["environment"].get("PYTHONPYCACHEPREFIX"))
         self.assertTrue(definition["bytecode_off"])
+
+
+def grant_back(path, principal):
+    """Give one file its write right back after the lock (test-only, real ACLs)."""
+    for args in (("/inheritance:r",), ("/remove:d", principal),
+                 ("/grant", "%s:(F)" % principal)):
+        run = subprocess.run(["icacls", str(path), *args], capture_output=True,
+                             text=True)
+        if run.returncode != 0:
+            raise AssertionError("icacls %s failed: %s" % (args, run.stdout))
+
+
+class Reprobe(Installed):
+    """jc-7 (1): readiness probes the lock again; the record is history."""
+
+    def setUp(self):
+        super().setUp()
+        install.lock_release = REAL_LOCK
+
+    def test_a_right_given_back_after_the_lock_is_not_ready(self):
+        """Red when readiness believes the record: a re-granted file is never seen.
+
+        The manifest hashes contents, so an ACL grant leaves it matching; only a
+        probe of the release finds the write right that came back.
+        """
+        record = self.install(principal=install._lock_module().current_principal())
+        self.assertEqual(record["state"], "installed", record)
+        state = install.readiness(str(self.gov_root), self.rev1)
+        self.assertTrue(state["ready"], state["why"])
+        target = Path(record["folder"]) / "core" / "stand_in.py"
+        grant_back(target, record["lock"]["principal"])
+        self.addCleanup(
+            subprocess.run, ["icacls", str(target), "/remove:d",
+                             record["lock"]["principal"]],
+            capture_output=True, text=True)
+        with open(target, "a", encoding="utf-8") as handle:
+            handle.write("")           # the right really is back
+        state = install.readiness(str(self.gov_root), self.rev1)
+        self.assertFalse(state["ready"], "a re-granted file read as ready")
+        self.assertTrue(any("stand_in.py" in why for why in state["why"]),
+                        state["why"])
+
+
+    def test_an_untried_entry_is_not_called_a_returned_right(self):
+        """jc-7 r24 (2): a file held for a moment says "not proven", not "came back".
+
+        The start must tell the two apart: an allowed write is the owner's word
+        given back (the governor stays down); an untried probe is a file that
+        another process held (also not ready, with its own words).
+        """
+        record = self.install()
+        real = install._lock_module()
+
+        class Held:
+            def probe_lock(self, release, targets=None):
+                probed = real.probe_lock(release, targets)
+                probed["entries"] = dict(probed["entries"],
+                                         allowed=[], allowed_count=0,
+                                         untried=[{"path": str(Path(release) / "core" / "stand_in.py"),
+                                                   "outcome": "unknown"}],
+                                         untried_count=1)
+                return probed
+
+            decide_lock = staticmethod(real.decide_lock)
+
+        install._lock_module = lambda: Held()
+        self.addCleanup(setattr, install, "_lock_module", lambda: real)
+        state = install.readiness(str(self.gov_root), self.rev1)
+        self.assertFalse(state["ready"], state["why"])
+        joined = " ".join(state["why"])
+        self.assertIn("could not be tried", joined)
+        self.assertIn("time(s)", joined)        # the tries it made are said
+        self.assertNotIn("write right came back", joined)
 
 
 if __name__ == "__main__":

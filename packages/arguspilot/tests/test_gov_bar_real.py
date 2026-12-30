@@ -56,6 +56,7 @@ class FakeHost:
         self.settings = settings or {}
         self.writes = []
         self.approved = {}
+        self.keys = {}
         self.trees = {HEAD: "tree-head", RED: "tree-red", BASE: "tree-base"}
         self.check = writers or {}
 
@@ -133,6 +134,8 @@ class FakeHost:
                      if value == int(number))
 
     def lookup_by_key(self, key):
+        if key in self.keys:
+            return self.keys[key]
         if key in self.approved:
             return ifc.Found(key, "approval-%s" % key, "approval")
         raise ifc.InterfaceRefused("CodeHost", "lookup_by_key",
@@ -141,15 +144,28 @@ class FakeHost:
     def approve(self, number, expected_head, intent_key):
         self.writes.append(("approve", int(number), expected_head, intent_key))
         self.approved[intent_key] = (int(number), expected_head, "gov-bot")
+        self.keys[intent_key] = ifc.Found(intent_key, "approval-%d" % int(number),
+                                          "approval")
         return ifc.Delivery("read_back", key=intent_key,
                             remote_id="approval-%d" % int(number),
                             read_back=expected_head)
 
     def revoke_approval(self, number, intent_key):
+        """The PR's approval is withdrawn, whatever key the caller's intent has.
+
+        The real hosts withdraw by the PR and the head, under the caller's intent
+        key, and answer that key as the bar's own verdict -- the approval's kind,
+        with its other state (`r16`); the key is not the approval's own.
+        """
         if self.check.get("revoke"):
             raise ifc.InterfaceRefused("CodeHost", "revoke_approval",
                                        ifc.ADAPTER_UNKNOWN, "down")
-        self.approved.pop(intent_key, None)
+        self.writes.append(("revoke", int(number), intent_key))
+        for key, value in list(self.approved.items()):
+            if int(value[0]) == int(number):
+                self.approved.pop(key, None)
+        self.keys[intent_key] = ifc.Found(intent_key, "check-revoke-%d" % int(number),
+                                          "approval")
         return ifc.Delivery("read_back", key=intent_key,
                             remote_id="revoke-%d" % int(number))
 

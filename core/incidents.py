@@ -765,7 +765,7 @@ def close(state_dir, incident_id, record, source_id, role="agent", at=None):
 
 
 def scan_transcript(state_dir, path, lane, session=None, engine=None,
-                    policy=None, at=None):
+                    policy=None, at=None, target=None):
     """The STO-4 entry point: scan an artifact, open an incident on a hit.
 
     Returns the incident (new or the still-open one for the same file) or None
@@ -773,6 +773,11 @@ def scan_transcript(state_dir, path, lane, session=None, engine=None,
     something that could not be scanned is not allowed either way. A hit that
     cannot be recorded (a store present and unusable) raises the store's typed
     refusal — it never returns None and never reports success.
+
+    `path` is the file whose bytes are scanned; `target` is the artifact the
+    incident names, for the case STO-4 requires: the scan runs on a **staged
+    copy** outside custody and the incident names the host's own log it came
+    from (a target that no longer exists, the staging file, blocks nothing).
     """
     if engine is None:
         import importlib.util
@@ -793,5 +798,5 @@ def scan_transcript(state_dir, path, lane, session=None, engine=None,
         raise ScanRefused(path, result.failures)
     if not result.findings:
         return None
-    return open_incident(state_dir, lane=lane, target=path,
+    return open_incident(state_dir, lane=lane, target=target or path,
                          rules=result.rules, session=session, at=at)

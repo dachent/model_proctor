@@ -77,7 +77,7 @@ CONTROLS = ("ctl-s9-init-config",)
 SCHEMA = "bvh.ops/1"
 VERBS = ("init", "status", "reconcile", "next", "doctor", "pause", "resume",
          "cancel", "export-evidence", "backup", "restore", "accept-restore",
-         "settle", "probes", "revision")
+         "settle", "probes", "revision", "close-finding")
 READER_ROLE = "reader"
 DEFAULT_SID = "ops"
 LOOKUP_SCHEMA = "bvh.lookup/1"
@@ -91,6 +91,15 @@ REMOTE_CHANNELS = ("push", "tracker_transition", "spool_write",
                    "mutating_verb", "session_prompt")
 DOCTOR_EXEMPT = {name: "needs the test repository (3.1)"
                  for name in REMOTE_CHANNELS}
+#: LED-4#0 (r27): under one login the credential is the owner's own account and
+#: the drift cannot attribute a keyless object — that state has a row of its own
+#: (`owner_shared`) and is the only one exempt: stated, not checked. A permanent
+#: UNKNOWN that kept the doctor red would be a page nobody can act on. The
+#: `owner_account` row keeps its verdict — unconfigured, unreadable or a dead
+#: channel stays red.
+DOCTOR_EXEMPT["owner_shared"] = (
+    "under one login the harness writes with the owner's own account: a keyless "
+    "object cannot be told ours from the owner's, so this is stated, not checked")
 
 
 class OpsRefused(RuntimeError):
@@ -159,6 +168,17 @@ def init(state_root, *, config_path=None, db_path=None, holder="ops-init",
     except Exception as exc:                        # noqa: BLE001
         code = getattr(exc, "code", None) or "config_invalid"
         raise OpsRefused("init", code, str(exc)) from None
+    # §1's command names a state root that does not exist yet; onboarding makes
+    # it (neon finding 5b). A path a file occupies is refused by name, never a
+    # traceback, and nothing is written before this.
+    target_root = Path(state_root)
+    if not target_root.is_dir():
+        try:
+            target_root.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise OpsRefused("init", "state_missing",
+                             "%s cannot be made a folder (%s)"
+                             % (target_root, type(exc).__name__)) from None
     root = _state(state_root)
     target = root / "init.json"
     if target.exists():
@@ -258,6 +278,7 @@ def doctor(state_root, *, now=None, db_path=None, spool_root=None):
     return {"schema": SCHEMA, "verb": "doctor", "status": answer, "rows": rows,
             "clean": not not_clean, "not_clean": not_clean,
             "not_recorded": unrecorded, "exempt": exempt,
+            "reread": answer.get("reread"),
             "read_at": answer.get("read_at")}
 
 
@@ -476,8 +497,10 @@ def probes(state_root, *, roots=None, out=None, now=None, stop="auto"):
     each, recorded as refused or possible, with what a one-word verdict hides:
     refused / deviation observable / attributable. The remote channels are
     `remote_statements()`: UNKNOWN, "needs the test repository", never healthy.
-    The record is written to `<state>/probes.json` (or `out`), and `status` and
-    `doctor` show what it holds.
+    The record is written where `doctor` reads it: `<state>/probes.json`, always,
+    so the doctor's four local rows and this verb cannot disagree about a file.
+    `out` keeps a second copy at the path the caller asked for; it never replaces
+    the state root's own record. `status` and `doctor` show what the record holds.
     """
     root = _state(state_root)
     table = dict(roots or {})
@@ -494,16 +517,21 @@ def probes(state_root, *, roots=None, out=None, now=None, stop="auto"):
     except (probes_module.ProbeRefused, ifc.InterfaceRefused) as exc:
         raise OpsRefused("probes", getattr(exc, "code", "probe_refused"),
                          getattr(exc, "detail", str(exc))) from None
-    target = Path(out) if out else root / "probes.json"
+    target = root / "probes.json"
     try:
         written = probes_module.write_record(channels, str(target.absolute()),
                                              at=now)
+        copy = None
+        if out:
+            asked = Path(out).absolute()
+            if asked != Path(written):
+                copy = probes_module.write_record(channels, str(asked), at=now)
     except (probes_module.ProbeRefused, ifc.InterfaceRefused) as exc:
         raise OpsRefused("probes", getattr(exc, "code", "spool_unreadable"),
                          getattr(exc, "detail", str(exc))) from None
-    rows = views.probe_rows(root, path=target)
+    rows = views.probe_rows(root)
     return {"schema": SCHEMA, "verb": "probes", "path": written,
-            "at": answer.get("at"), "rows": rows,
+            "copy": copy, "at": answer.get("at"), "rows": rows,
             "clean": all(one["state"] != views.UNREADABLE for one in rows)}
 
 
@@ -823,6 +851,46 @@ def _tickets(value):
     return [one.strip() for one in str(value).split(",") if one.strip()]
 
 
+def close_finding(state_root, *, finding, by, reason, db_path=None):
+    """Close one finding through the store's own rule (CLO-3 R24; r33).
+
+    Nothing is decided here: `closure_store.close_finding` holds the closed set
+    (only a council finding is closed, by the lead's reason), and its
+    `finding_not_closable` travels unchanged. This is the shipped command `git
+    grep` found missing: without it no finding could be closed on the operator's
+    path at all. `--actor` is a **claim**: under one login nothing proves it, so
+    the row stores it as stated, and the Done page says "stated by", not "by".
+    """
+    import closure_store
+    import ledger as ledger_module
+    if not finding or not by or not reason:
+        raise OpsRefused("close-finding", "argument_missing",
+                         "a close names its finding (--finding), its actor "
+                         "(--actor) and its reason (--reason)")
+    root = _state(state_root)
+    db = Path(db_path) if db_path else root / "control.db"
+    if not db.is_file():
+        raise OpsRefused("close-finding", "store_missing",
+                         "%s is not there" % (db,))
+    ledger = ledger_module.Ledger.open(db)
+    try:
+        store = closure_store.ClosureStore(ledger)
+        conn = ledger.connection()
+        reading = store.findings(conn)
+        rows = [one for one in (reading.rows if reading.ok else ())
+                if one.finding_id == finding]
+        if not reading.ok or not rows:
+            raise OpsRefused(
+                "close-finding", "finding_unknown",
+                "%r is not a finding in %s" % (finding, db))
+        closed = store.close_finding(conn, finding, by, reason,
+                                     expected_revision=rows[0].revision)
+    finally:
+        ledger.close()
+    return {"schema": SCHEMA, "verb": "close-finding", "ok": True,
+            "finding": closed.as_dict()}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="ops")
     parser.add_argument("verb", choices=VERBS)
@@ -844,6 +912,7 @@ def main(argv=None):
     parser.add_argument("--lookup")
     parser.add_argument("--keys", default="")
     parser.add_argument("--actor")
+    parser.add_argument("--finding")
     parser.add_argument("--roots-json")
     parser.add_argument("--no-stop", action="store_true")
     parser.add_argument("--reason")
@@ -902,6 +971,10 @@ def main(argv=None):
                             keys=_tickets(args.keys), db_path=args.db)
         elif args.verb == "revision":
             answer = revision(args.state, ticket=args.ticket, db_path=args.db)
+        elif args.verb == "close-finding":
+            answer = close_finding(args.state, finding=args.finding,
+                                   by=args.actor, reason=args.reason,
+                                   db_path=args.db)
         else:
             answer = submit(args.state, args.verb, sid=args.sid,
                             scope=args.scope, ticket=args.ticket,

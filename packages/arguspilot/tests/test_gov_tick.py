@@ -40,8 +40,9 @@ class Session(GovCase):
         log.write_text(LOG, encoding="utf-8")
         trace = log.parent / "trace.db"
         state_schema.open_trace(trace, create=True).close()
-        self.conn.execute("INSERT INTO sessions(sid, name, state) VALUES(?, ?, "
-                          "'active')", (sid, ">> s7a/lane-a"))
+        self.conn.execute("INSERT INTO sessions(sid, name, state, lane) VALUES("
+                          "?, ?, 'active', ?)",
+                          (sid, ">> s7a/lane-a", "s7a/lane-a"))
         self.conn.commit()
         folder = Path(self.roots.state) / "ended"
         folder.mkdir(parents=True, exist_ok=True)
@@ -77,6 +78,71 @@ class Session(GovCase):
         rows = self.conn.execute("SELECT COUNT(*) FROM session_counts WHERE "
                                  "sid=?", (sid,)).fetchone()[0]
         self.assertEqual(rows, 1)
+
+
+class Restart(GovCase):
+    """GOV-1#4: a governor started again continues where it stopped.
+
+    R10 puts the restart in the scheduled task's setting, and nothing here
+    claims the task fired: what this shows is what the governor owes *when* it
+    does — the same root and store, the next tick number, one close per session
+    and a completed tick's beat — so a stale-tick page is answered by a working
+    governor rather than by a second one starting from nothing.
+    """
+
+    def test_a_restarted_governor_continues_the_ledger_and_closes_once(self):
+        sid = "sess-restart"
+        log = self.roots.tmp / sid / "wire.jsonl"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.write_text(LOG, encoding="utf-8")
+        trace = log.parent / "trace.db"
+        state_schema.open_trace(trace, create=True).close()
+        self.conn.execute("INSERT INTO sessions(sid, name, state, lane) VALUES("
+                          "?, ?, 'active', ?)", (sid, ">> s7a/lane-a",
+                                                 "s7a/lane-a"))
+        self.conn.commit()
+        folder = Path(self.roots.state) / "ended"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / ("%s.json" % sid)).write_text(json.dumps(
+            {"sid": sid, "log": str(log), "trace": str(trace)}), encoding="utf-8")
+        first = self.governor()
+        before = self.conn.execute("SELECT COUNT(*) FROM events").fetchone()[0]
+        one = self.tick(first)
+        self.assertEqual(one.sessions[0]["state"], "closed", one.sessions)
+        first.close()
+        # the same root, started again: the lock released, the state continued
+        second = self.governor()
+        two = self.tick(second)
+        self.assertGreater(two.tick, one.tick,
+                           "the restarted governor started the tick count again")
+        self.assertEqual(
+            self.conn.execute("SELECT COUNT(DISTINCT tick) FROM snapshots")
+            .fetchone()[0], two.tick,
+            "a restart wrote a second snapshot for one tick")
+        self.assertGreater(
+            self.conn.execute("SELECT COUNT(*) FROM events").fetchone()[0],
+            before, "the restart wrote nothing")
+        # the beat's content, not only its presence: one completed tick's line,
+        # the restarted tick's own number, in the file the dead-man reads
+        beat = two.heartbeat or {}
+        local = beat.get("local") or {}
+        self.assertEqual(local.get("state"), "written", beat)
+        self.assertEqual(int(local.get("tick") or 0), two.tick, beat)
+        path = Path(local.get("path") or "")
+        self.assertTrue(path.is_file(), beat)
+        lines = [line for line in path.read_text(encoding="utf-8").splitlines()
+                 if line.strip()]
+        last = json.loads(lines[-1])
+        self.assertEqual(int(last.get("tick")), two.tick, last)
+        self.assertEqual(last.get("stage"), "tick_complete", last)
+        self.assertTrue(str(last.get("ts") or "").endswith("Z"), last)
+        self.assertEqual(int(last.get("pid")), os.getpid(), last)
+        rows = self.conn.execute("SELECT COUNT(*) FROM session_counts WHERE "
+                                 "sid=?", (sid,)).fetchone()[0]
+        self.assertEqual(rows, 1, "the session was closed twice")
+        self.assertFalse([one for one in two.sessions
+                          if one.get("state") not in ("closed", "already_closed")],
+                         two.sessions)
 
 
 class Lock(GovCase):

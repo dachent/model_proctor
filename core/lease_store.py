@@ -105,6 +105,15 @@ GIT_TIMEOUT = 120
 DEFAULT_GRACE_SECONDS = 60
 OVERDUE_GRACE_SECONDS = 900
 
+# The largest clock difference a Windows domain tolerates -- Kerberos' five
+# minutes -- in FILETIME units of 100 ns. A child born more than this before the
+# creation time recorded for its parent cannot be that parent's child: a number
+# a short-lived process used is reused by a long-lived orphan's parent row on a
+# loaded machine, and the orphan must not hold the lease (r29; plan STO-2 R24).
+# The limit: a clock set back by more than five minutes during a lease can make
+# one of our own children look older than us, and it is then not held.
+CLOCK_SKEW_100NS = 5 * 60 * 10 ** 7
+
 # What the store needs from the file (the schema names it per requirement).
 REQUIRED_TABLES = schema.REQUIRED_TABLES["sto-2"]
 
@@ -835,13 +844,38 @@ def _process_table():
 
 
 def _descendants(pids, created, depth_cap=32):
-    """Living descendants of `pids` that are younger than their parent.
+    """Living descendants of `pids`, minus the ones the number proves are not.
 
     `created` maps a recorded pid to its creation time. Windows keeps the
     parent id in the child after the parent exits, so this finds a grandchild
-    that outlived its parent — but a number that was reused can make an
-    unrelated, *older* process look like a child, so a candidate whose creation
-    time is not later than its parent's is not a descendant (should-fix 8).
+    that outlived its parent.
+
+    One rule, and it is narrow (r26): a child is **not ours** only when it is
+    proven to belong to the number's new holder -- the process at the parent's
+    pid runs now, its creation time is known and is later than the recorded one,
+    and the child's creation time is known and is not earlier than that holder's
+    (`_proven_holder_child`). In every other case -- the holder is gone, a time
+    cannot be read, the holder is older than the record (a clock that stepped
+    back), the child is older than the holder or older than the recorded
+    parent -- nothing is proven, and the lease is held (B1, round 5).
+
+    The second way a child is **not ours** (r29) is the clock: born more than
+    `CLOCK_SKEW_100NS` before the creation time recorded for its parent, it
+    cannot be that parent's child -- a long-lived orphan whose parent's number a
+    short-lived process once had (`_stranger_by_time`). It is not held and its
+    subtree is not walked. Earlier by the slack or less, or with a time
+    unreadable, it is in doubt and held. The named limit: a clock set back by
+    more than five minutes during a lease makes one of our own children look
+    older than us, and it is then not held.
+
+    The walk stops at `depth_cap` levels. Anything still queued then was not
+    examined, and not walked is not absent: it is reported in `unreadable`, so
+    the lease is held (r28 (b)).
+
+    The sentence this docstring carried until r26 ("a candidate whose creation
+    time is not later than its parent's is not a descendant", should-fix 8) was
+    too wide: it contradicts B1 -- a child older than the *holder* may be our own
+    dead process's child, and holding is the safe side.
 
     A candidate that is **not running** is dead, not unreadable: a killed
     descendant whose handle is still open must not hold a lease for ever. One
@@ -865,6 +899,9 @@ def _descendants(pids, created, depth_cap=32):
     while queue and depth < depth_cap:
         later = []
         for parent, parent_created in queue:
+            # the process that holds the number *now*, when its time is readable
+            holder = (ifc.process_creation_time(parent)
+                      if parent_created is not None else None)
             for child in children.get(parent, ()):
                 if child in seen:
                     continue
@@ -873,17 +910,80 @@ def _descendants(pids, created, depth_cap=32):
                 child_created = ifc.process_creation_time(child)
                 if running is None or (running is True and child_created is None):
                     unreadable.append(child)
+                elif _stranger_by_time(parent_created, child_created):
+                    # born more than the slack before its parent: not ours, and
+                    # nothing below it is either, so its subtree is not walked
+                    # (r29)
+                    continue
                 elif running is False:
                     pass                      # exited: not a hold, but walk on
+                elif _proven_holder_child(parent_created, holder, child_created):
+                    # proven the number's new holder's: not ours, and its
+                    # own subtree is not walked -- below it nothing can be
+                    # proven any more, and its grandchildren would hold the
+                    # lease for ever (r27 (a))
+                    continue
                 else:
-                    # in doubt the lease is held: a number that looks reused is
-                    # still treated as the recorded process's child (round 5,
-                    # B1); the lead's release_overdue is the way out
+                    # in doubt the lease is held: a child that cannot be proven
+                    # another process's may be our dead process's (B1, round 5);
+                    # the lead's release_overdue is the way out
                     found.append(child)
                 later.append((child, child_created))
         queue = later
         depth += 1
+    if queue:
+        # the cap was reached with these parents unexamined (r28 (b)): what was
+        # not walked is unreadable, not absent, and a descendant below them
+        # cannot be ruled out, so the lease is held
+        unreadable.extend(parent for parent, _ in queue)
     return sorted(found), sorted(unreadable)
+
+
+def _proven_holder_child(recorded, holder, child_created):
+    """Is this child **proven** to belong to the number's new holder? (r26)
+
+    Only then is it not ours: the process at the parent's pid runs now, its
+    creation time is known and is **later** than the recorded one -- a holder
+    older than the record is a clock that stepped back, and proves nothing
+    (r28 (a)) -- and the child's creation time is known and is **later** than
+    that holder's -- a time equal to the holder's is the holder's own and proves
+    nothing (r27 (b): in doubt held). In every other case nothing is proven --
+    the holder is gone, a time cannot be read, the holder is older than the
+    record, the child is older than or as old as the holder, or older than the
+    recorded parent -- and the caller holds the lease (B1).
+    """
+    if not _creation_shape(recorded) or not _creation_shape(holder) \
+            or not _creation_shape(child_created):
+        return False
+    return int(holder) > int(recorded) and int(child_created) > int(holder)
+
+
+def _stranger_by_time(recorded, child_created):
+    """Is this child born too long before the parent recorded for it? (r29)
+
+    More than `CLOCK_SKEW_100NS` earlier (five minutes, the largest clock
+    difference a Windows domain tolerates) cannot be its parent's child: a
+    number a short-lived process used is reused, and a long-lived orphan whose
+    parent row names that number is a stranger. Earlier by the slack or less,
+    or with either time unreadable, proves nothing: held (B1).
+    """
+    if not _creation_shape(recorded) or not _creation_shape(child_created):
+        return False
+    return int(child_created) + CLOCK_SKEW_100NS < int(recorded)
+
+
+def _living_text(pids):
+    """The living descendants, each with its creation time (r29).
+
+    At most ten are named and then how many more stood there, so the next red
+    on a loaded machine explains itself instead of hiding behind one number.
+    """
+    named = [f"pid {pid} (created {ifc.process_creation_time(int(pid))})"
+             for pid in pids[:10]]
+    text = "living descendants of a recorded process: " + ", ".join(named)
+    if len(pids) > 10:
+        text += f", and {len(pids) - 10} more"
+    return text
 
 
 def _creation_shape(value):
@@ -1166,10 +1266,11 @@ class LeaseStore:
         return self._state_of(process)
 
     def _children_alive(self, processes):
-        """The first living descendant of `processes`, or None.
+        """The living descendants of `processes`, or why there are none.
 
-        Returns ("alive", pid) / ("unreadable", pid) / ("none", None). A
-        snapshot that cannot be taken is unreadable, never "no children"
+        Returns ("alive", [pids]) / ("unreadable", pid) / ("none", None). Every
+        living descendant is returned, so the refusal can name them all (r29).
+        A snapshot that cannot be taken is unreadable, never "no children"
         (should-fix 7); a candidate older than its parent is not a descendant
         (should-fix 8).
         """
@@ -1182,7 +1283,7 @@ class LeaseStore:
             return ("unreadable", None)
         found, unreadable = walked
         if found:
-            return ("alive", found[0])
+            return ("alive", found)
         if unreadable:
             return ("unreadable", unreadable[0])
         return ("none", None)
@@ -1642,14 +1743,24 @@ class LeaseStore:
         return [self._lease(row["id"]) for row in rows
                 if scope is None or self._scope_matches(row, scope)]
 
-    def reclaim(self, lease_id, live):
-        """Reclaim an expired lease whose processes are gone.
+    def reclaim(self, lease_id, live, dead_owner=False):
+        """Reclaim a lease whose processes are gone.
 
         `lease_not_held` (no such held lease, or a worktree folder still on
-        disk), `lease_not_expired`, `lease_child_alive` (a recorded process, a
-        supplied one, or a living descendant of either), `lease_child_unreadable`
-        (an identity without a usable creation time, an unobservable process, a
-        snapshot that cannot be taken), `argument_missing`, `lock_held`.
+        disk), `lease_not_expired` (the lease has not ended — unless
+        `dead_owner` is set, when the recorded processes' death is the evidence
+        and its own end time is not asked), `lease_child_alive` (a recorded
+        process, a supplied one, or a living descendant of either),
+        `lease_child_unreadable` (an identity without a usable creation time, an
+        unobservable process, a snapshot that cannot be taken), a held lease
+        with no process row under `dead_owner=True` (unreadable, not dead),
+        `argument_missing`, `lock_held`.
+
+        `dead_owner=True` is the remote-write path's rule (LED-4 R24): a process
+        killed inside a write leaves a lease with a minute left, and a restart's
+        one lookup must not wait that minute. The death is *shown*, never
+        assumed: every recorded process and its descendants must read dead, and
+        an unreadable one refuses exactly as it does for an expired lease.
 
         The slow part — the process rows read and then classified, the
         descendant walk, the folder — happens first. Inside one
@@ -1668,11 +1779,16 @@ class LeaseStore:
                 raise ifc.InterfaceRefused(INTERFACE, "reclaim",
                                            ifc.LEASE_NOT_HELD)
             now = self._now()
-            if not self._expired(row, now, "reclaim"):
+            if not dead_owner and not self._expired(row, now, "reclaim"):
                 raise ifc.InterfaceRefused(INTERFACE, "reclaim",
                                            ifc.LEASE_NOT_EXPIRED,
                                            f"the lease ends at {row['ends_at']}")
             observed = self._recorded(self._conn, lease_id)
+            if dead_owner and not observed:
+                raise ifc.InterfaceRefused(
+                    INTERFACE, "reclaim", ifc.LEASE_CHILD_UNREADABLE,
+                    f"{lease_id} records no process, so its death cannot be "
+                    f"shown")
             recorded = [ifc.ProcessIdentity(pid, created)
                         for pid, created in observed]
             self._refuse_living(recorded, supplied, "reclaim")
@@ -1723,17 +1839,19 @@ class LeaseStore:
                     f"pid {process.pid}: its creation time cannot be read, so "
                     f"a dead process cannot be told from it")
         everything = list(recorded) + list(supplied or ())
-        state, pid = self._children_alive(everything)
+        state, answer = self._children_alive(everything)
         if state == "unreadable":
             raise ifc.InterfaceRefused(
                 INTERFACE, call, ifc.LEASE_CHILD_UNREADABLE,
-                f"the process snapshot cannot be read"
-                + (f" for pid {pid}" if pid else "")
+                ("the process snapshot cannot be read"
+                 if not answer else
+                 f"pid {answer}: its state was not read, or the walk stopped "
+                 f"there")
                 + "; a descendant cannot be ruled out")
         if state == "alive":
             raise ifc.InterfaceRefused(
                 INTERFACE, call, ifc.LEASE_CHILD_ALIVE,
-                f"pid {pid} is a living descendant of a recorded process")
+                _living_text(answer))
 
     def acquire_remote_write(self, repo, owner_id, processes, ttl_seconds):
         """The one remote-write holder for a repo; the key is `owner/name`.
@@ -2103,12 +2221,17 @@ class LeaseStore:
             return "not a real folder"
         return None
 
-    def acquire_slot(self, lane, session_id, agent, ttl_seconds, lease_id=None):
+    def acquire_slot(self, lane, session_id, agent, ttl_seconds, lease_id=None,
+                     note=None):
         """One slot of the dynamic cap (GOV-6).
 
         `lease_held` (this session holds a slot), `argument_missing` (no lane or
         session; a `lease_id` that is not a held lease — should-fix 6),
-        `lock_held`. The slot records the `session` lease it belongs to: the
+        `lock_held`. `note` is what the caller knows about the slot's origin and
+        is written with the row: the cap meter records the reading the start was
+        taken under, so two starts in one second are still ordered by fact and
+        not by a timestamp that cannot tell them apart (S3-O19). The slot
+        records the `session` lease it belongs to: the
         `lease_id` the caller names, or the held lease of kind `session` whose
         scope is this session id, compared with the same case-folded rule the
         key uses (should-fix 9). Both lookups run inside the transaction that
@@ -2120,6 +2243,8 @@ class LeaseStore:
                                        "a slot names its lane and its session")
         lane = _text(lane, "acquire_slot", "a lane")
         session_id = _text(session_id, "acquire_slot", "a session")
+        if note is not None:
+            note = _text(note, "acquire_slot", "a note")
         ttl = self._ttl(ttl_seconds, "acquire_slot")
         now = self._now()
         slot_id = "slot-" + uuid.uuid4().hex
@@ -2143,10 +2268,11 @@ class LeaseStore:
             try:
                 conn.execute(
                     "INSERT INTO slot_leases(id, lane, session_id, agent, "
-                    "lease_id, taken_at, ends_at, state) VALUES(?, ?, ?, ?, ?, "
-                    "?, ?, 'held')",
+                    "lease_id, taken_at, ends_at, state, note) VALUES(?, ?, ?, "
+                    "?, ?, ?, ?, 'held', ?)",
                     (slot_id, lane, session_id, agent, link, now,
-                     self._ends_at(now, ttl, "acquire_slot") if ttl else None))
+                     self._ends_at(now, ttl, "acquire_slot") if ttl else None,
+                     note))
             except sqlite3.IntegrityError as exc:
                 raise (self._conflict("acquire_slot", exc) or exc) from None
         return self._slot(slot_id)

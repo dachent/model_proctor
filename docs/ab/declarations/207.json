@@ -1,0 +1,138 @@
+[
+  {
+    "test": "core/tests/test_owner_count.py",
+    "kind": "changed"
+  },
+  {
+    "test": "core/tests/test_paths.py",
+    "kind": "changed"
+  },
+  {
+    "test": "core/tests/test_project_config.py",
+    "kind": "changed"
+  },
+  {
+    "test": "packages/arguspilot/tests/mission_runner.py",
+    "kind": "changed"
+  },
+  {
+    "test": "packages/arguspilot/tests/platform_double.py",
+    "kind": "changed"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_bar_red_green_twin.py",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_gov_adapters_kimi.py",
+    "kind": "changed"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_gov_adapters_kimi_install.py",
+    "kind": "changed"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_gov_settings_gate.py",
+    "kind": "changed"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_launch_gate.py",
+    "kind": "changed"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_page_settle_lease_edge.py",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_owner_count.py::Custody.test_a_file_that_appears_beside_the_place_is_never_overwritten",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_owner_count.py::Custody.test_the_same_bytes_twice_are_the_same_copy_and_place_nothing",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_paths.py::CustodyManifestTest.test_a_governor_overwrite_of_an_existing_file_needs_the_diff",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_paths.py::CustodyManifestTest.test_an_agent_overwrite_is_still_the_governor_s",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_paths.py::CustodyManifestTest.test_creating_a_new_custody_file_stays_free",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::ValidatedType.test_a_nested_block_is_a_dict_a_reader_recognises",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::ValidatedType.test_every_write_is_refused_at_every_depth",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::ValidatedType.test_the_read_only_kind_keeps_its_serialisations",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_bar_red_green_twin.py::RedGreenTwin.test_a_green_head_without_the_owners_approval_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_bar_red_green_twin.py::RedGreenTwin.test_the_red_twin_is_refused_naming_its_check_and_the_green_passes",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_gov_adapters_kimi.py::Build.test_another_word_in_the_read_back_is_not_confirmed_by_name",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_gov_adapters_kimi.py::Build.test_the_project_block_s_owner_and_states_reach_the_adapter",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_gov_adapters_kimi.py::Build.test_the_project_s_word_is_sent_and_its_read_back_confirms",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_gov_adapters_kimi_install.py::InstalledTick.test_the_installed_config_ticks_a_whole_tick",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_gov_settings_gate.py::NotWanted.test_a_not_wanted_name_the_preflight_does_not_read_is_refused_by_name",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_gov_settings_gate.py::NotWanted.test_a_not_wanted_that_is_not_a_list_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_gov_settings_gate.py::NotWanted.test_a_setting_the_project_states_as_not_wanted_refuses_the_dispatch",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_gov_settings_gate.py::NotWanted.test_the_same_project_without_the_list_dispatches",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_launch_gate.py::Shipped.test_the_shipped_command_refuses_a_tree_without_a_hook_by_name",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_launch_gate.py::Shipped.test_the_shipped_command_refuses_bad_readings_in_a_proven_tree",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_page_settle_lease_edge.py::TheLeasePastItsEnd.test_a_living_owner_past_the_end_still_holds_the_repo",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_page_settle_lease_edge.py::TheLeasePastItsEnd.test_an_unreadable_owner_past_the_end_is_still_held_by_its_own_code",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_page_settle_lease_edge.py::TheSweepNamesItsRefusal.test_the_reason_carries_the_code_and_the_pid",
+    "kind": "added"
+  }
+]

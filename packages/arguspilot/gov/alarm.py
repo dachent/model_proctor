@@ -311,11 +311,8 @@ def _workspaces(governor):
         for key in ("worktree", "wt", "workdir"):
             if isinstance(target.get(key), str) and target.get(key):
                 raw.append(target[key])
-    try:
-        import paths
-        raw.append(paths.resolve("wt"))
-    except Exception:                          # noqa: BLE001 - no root, no claim
-        pass
+    import paths
+    raw.append(str(paths.get("wt")))
     return [os.path.realpath(str(one)) for one in raw if one]
 
 

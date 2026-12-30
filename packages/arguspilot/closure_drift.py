@@ -17,6 +17,27 @@ the same tick that read them (5 #30, CLO-4):
     the tracker) and the tick must not call that fine.
   * **`closed_route`** — a route asked for a ticket that is closed on either
     side fails and is reported: work does not start on a closed ticket (CLO-3).
+    A ticket the ledger already holds at DONE is closed on the ledger's own word,
+    so a requested route is flagged even when the tracker cannot be read (r31).
+  * **`route_unjudged`** — a route asked for a ticket whose tracker word is in
+    none of the project's lists cannot be judged: it is named (`unclassified`)
+    and flagged, so the tick is not ok (r33).
+  * **`route_refused`** — a route is runnable only in the closed set (r35): the
+    tracker category `workable` **and** a ledger state with an action. A held
+    ticket, a ledger with no row, and a state with no action are flagged, so a
+    route asked for them is never read as ok. A **plan-stage** state is the one
+    exception, below: its missing action is the plan gate's own condition.
+  * **`route_pending`** — a route asked for a ticket the ledger holds at a
+    **plan-stage** state (`PLAN_DRAFT`, `PLAN_PUBLISHED`), or holds no row for at
+    all, is named and **not** flagged. Such a state has no action by design: the
+    plan gate's own refusals (`plan_publish_refused`, the council gate, the
+    planner's pages) say what is missing and what to do, per ticket, and a ticket
+    the ledger never saw is the `no_ledger` row's own fact in the same report.
+    Flagging here paged the owner every time a lane's target could not start
+    while its plan was being drafted or while the ledger had no row — a second
+    page for a condition this module had already named, the same sentence every
+    tick (S3-O44). The route itself is still refused: `route()` raises
+    (`route_pending`, or `ticket_unknown` for a ticket with no row).
 
 **The done category is the project's, never this module's.** The words come from
 CFG-1's `tracker.statuses` through `core/project_config.py` (S-PLN-B): `load` is
@@ -27,10 +48,11 @@ built-in list to fall back on, because a built-in list is a second project.
 **What one tick means.** Each ticket is read from the tracker once, in this
 call, and judged against the ledger as it stands in the same call: a drift
 reported on a later tick (or never) is the failure this module exists against. A
-ticket that cannot be read is named (`unreadable`) and is neither fine nor
-drift; a status in none of the project's three lists is named (`unclassified`)
-for the same reason; neither stops the other tickets. Reads count found, read
-and failed (CTL-2).
+ticket that cannot be read is named (`unreadable`), is neither fine nor drift,
+and the report is **not ok** for it (r31): a board this read could not see is not
+a board without drift. A status in none of the project's three lists is named
+(`unclassified`) for the same reason; neither stops the other tickets. Reads
+count found, read and failed (CTL-2).
 
 Stdlib only, Python 3.10.
 
@@ -72,18 +94,24 @@ TRACKER_UNREADABLE = "tracker_unreadable"
 TRACKER_NOT_CONFIGURED = "tracker_not_configured"
 CLOSED_TICKET = "closed_ticket"
 ROUTE_REFUSED = "route_refused"
+ROUTE_PENDING = "route_pending"
 
 CODES = (CONFIG_NOT_GIVEN, CONFIG_UNREADABLE, LEDGER_UNREADABLE, TICKETS_INVALID,
          TICKET_UNKNOWN, STATUS_UNCLASSIFIED, TRACKER_UNREADABLE,
-         TRACKER_NOT_CONFIGURED, CLOSED_TICKET, ROUTE_REFUSED)
+         TRACKER_NOT_CONFIGURED, CLOSED_TICKET, ROUTE_REFUSED, ROUTE_PENDING)
 #: The frozen codes travel unchanged beside this module's own.
 REFUSALS = set(ifc.CODES) | set(CODES)
 
-#: The two shapes that are drift, and the two directions of a closed ticket.
+#: The shapes that are drift, the directions of a closed ticket, and the two
+#: ways an asked route is not runnable (r33, r35).
 FLAGS = ("done_not_recorded", "done_outside_harness", "closed_not_on_tracker",
-         "closed_route")
+         "closed_route", "route_unjudged", "route_refused")
 #: Rows that are neither fine nor drift: the ticket is named and left alone.
-NAMED = ("unreadable", "unclassified", "no_ledger")
+NAMED = ("unreadable", "unclassified", "no_ledger", ROUTE_PENDING)
+#: The ledger's plan-stage states: no action is taken from them because the plan
+#: gate owns the next step, so a route asked there is `route_pending`, never a
+#: flag (S3-O44). `PLAN_VERIFIED` is not one: its action is `code`.
+PLAN_STAGE = ("PLAN_DRAFT", "PLAN_PUBLISHED")
 
 #: The word the harness writes: the ledger's own terminal ticket state (LED-1).
 #: A tracker at another done word than this one moved without the harness.
@@ -136,7 +164,14 @@ class Report(NamedTuple):
 
     @property
     def ok(self):
-        return not self.flags
+        """No drift and nothing unread: a ticket this read could not see is not
+        an ok board (r31)."""
+        return not self.flags and not self.unreadable
+
+    @property
+    def unreadable(self):
+        """A ticket the tracker did not answer for: named, and never ok."""
+        return any(one["kind"] == "unreadable" for one in self.rows)
 
     def as_dict(self):
         return {"ok": self.ok, "flags": list(self.flags),
@@ -261,19 +296,34 @@ def _text(call, name, value, required=False):
 
 
 def _keys(value, call="check"):
-    """The tickets of one tick: one key, a list of them, or the ledger's own."""
+    """The tickets of one tick: one key, a list of them, or the ledger's own.
+
+    A key is normalised by stripping its ends (r33): `"PROJ-7 "` names the
+    ticket `PROJ-7`. A key that is blank once stripped is refused -- it names
+    nothing, so a tick cannot be read for it.
+    """
     if value is None:
         return None
     if isinstance(value, str):
-        return [_text(call, "ticket", value, required=True)]
+        return [_key(call, value)]
     if isinstance(value, (list, tuple)):
-        keys = []
-        for one in value:
-            keys.append(_text(call, "ticket", one, required=True))
-        return keys
+        return [_key(call, one) for one in value]
     raise DriftRefused(call, TICKETS_INVALID,
                        "tickets is a key or a list of keys, not %s"
                        % type(value).__name__)
+
+
+def _key(call, value):
+    """One normalised ticket key, or `tickets_invalid`."""
+    if not isinstance(value, str):
+        raise DriftRefused(call, TICKETS_INVALID,
+                           "a ticket key is a string, not %s"
+                           % type(value).__name__)
+    key = value.strip()
+    if not key:
+        raise DriftRefused(call, TICKETS_INVALID,
+                           "%r names no ticket" % (value,))
+    return key
 
 
 def _ledger_keys(conn):
@@ -283,6 +333,26 @@ def _ledger_keys(conn):
         raise DriftRefused("check", LEDGER_UNREADABLE,
                            "%s: %s" % (type(exc).__name__, exc)) from None
     return [row[0] for row in rows]
+
+
+def held_keys(conn, targets=()):
+    """The tickets the governor holds: its targets' keys **and** the ledger's.
+
+    A ticket the governor's own config names is one it holds, whether or not the
+    ledger has written a row for it yet; and the ledger's rows are read too, so a
+    ticket the tracker dropped is still named (`unreadable`, CTL-2) rather than
+    falling out of the report with the row that mentioned it.
+    """
+    keys = []
+    for document in targets or ():
+        ticket = (document.get("tracker_ticket")
+                  if isinstance(document, dict) else None)
+        if isinstance(ticket, str) and ticket.strip() and ticket not in keys:
+            keys.append(ticket)
+    for key in _ledger_keys(conn):
+        if key not in keys:
+            keys.append(key)
+    return keys
 
 
 def _state(conn, ticket):
@@ -313,7 +383,7 @@ def _read(adapter, ticket):
     return word, None
 
 
-def _judge(ticket, word, state, words):
+def _judge(ticket, word, state, words, done_word=None):
     """One row for one ticket, or None when the two sides agree."""
     base = {"ticket": ticket, "tracker": word, "ledger": state,
             "word": word}
@@ -323,7 +393,8 @@ def _judge(ticket, word, state, words):
                     detail="the tracker's status %r is in none of the "
                            "project's three lists (CFG-1 R1)" % word)
     if category == "done":
-        if state == HARNESS_WORD and word == HARNESS_WORD:
+        harness_done = done_word or HARNESS_WORD
+        if state == HARNESS_WORD and word == harness_done:
             return None
         if state == HARNESS_WORD:
             return dict(
@@ -349,7 +420,13 @@ def _judge(ticket, word, state, words):
 
 
 def _route_from(ticket, word, state, words):
-    """One legal action from the ledger, or a refusal naming what stops it."""
+    """One legal action from the ledger, or a refusal naming what stops it.
+
+    A route is runnable only in the **closed set** (r35): the tracker category is
+    `workable` *and* the ledger state has an action. `done` is closed; `held`, a
+    ledger with no row and a state with no action are refused, so a route asked
+    for them is flagged, never ok.
+    """
     category = words.category(word)
     if category is None:
         raise DriftRefused(
@@ -361,10 +438,22 @@ def _route_from(ticket, word, state, words):
             "route", CLOSED_TICKET,
             "%s is closed (%s in the tracker, %r in the ledger): no work starts "
             "on a closed ticket (CLO-3)" % (ticket, word, state))
+    if category != "workable":
+        raise DriftRefused(
+            "route", ROUTE_REFUSED,
+            "%s is %r in the tracker (%s): a route runs only from a workable "
+            "ticket (CLO-3)" % (ticket, word, category))
     if state is None:
         raise DriftRefused("route", TICKET_UNKNOWN,
                            "%s has no ledger state: no action is taken from "
                            "nothing" % ticket)
+    if state in PLAN_STAGE:
+        # the plan gate's turn, not a refused route (S3-O44): its own refusals
+        # name what is missing, and this row is named, never flagged
+        raise DriftRefused("route", ROUTE_PENDING,
+                           "%s is %r in the ledger: the plan gate's turn, and "
+                           "its own refusal names what the plan is missing"
+                           % (ticket, state))
     action = state_commands.ACTION_OF.get(state)
     if action is None:
         raise DriftRefused("route", ROUTE_REFUSED,
@@ -386,6 +475,8 @@ def check(conn, adapter, words, tickets=None, routes=()):
     if keys is None:
         keys = _ledger_keys(conn)
     asked = _keys(routes, "route") or []
+    reader = getattr(adapter, "platform_word", None)
+    done_word = str(reader(HARNESS_WORD)) if callable(reader) else HARNESS_WORD
     rows, fine, read = [], [], 0
     for ticket in keys + [one for one in asked if one not in keys]:
         state = _state(conn, ticket)
@@ -393,27 +484,53 @@ def check(conn, adapter, words, tickets=None, routes=()):
         if word is None:
             rows.append({"ticket": ticket, "kind": "unreadable", "tracker": None,
                          "ledger": state, "word": None, "detail": why})
-            continue
-        read += 1
-        row = _judge(ticket, word, state, words)
-        if row is None:
-            fine.append(ticket)
         else:
-            rows.append(row)
-        if ticket in asked:
-            try:
-                _route_from(ticket, word, state, words)
-            except DriftRefused as exc:
-                if exc.code == CLOSED_TICKET:
-                    rows.append({"ticket": ticket, "kind": "closed_route",
-                                 "tracker": word, "ledger": state, "word": word,
-                                 "detail": exc.detail})
-                elif exc.code == STATUS_UNCLASSIFIED:
-                    pass        # already named once, as `unclassified`
-                else:
-                    rows.append({"ticket": ticket, "kind": "unclassified",
-                                 "tracker": word, "ledger": state,
-                                 "word": word, "detail": exc.detail})
+            read += 1
+            row = _judge(ticket, word, state, words, done_word)
+            if row is None:
+                fine.append(ticket)
+            else:
+                rows.append(row)
+        if ticket not in asked:
+            continue
+        if state == HARNESS_WORD:
+            # the ledger alone closes the ticket (r31): a route asked for it is
+            # flagged whatever the tracker says, or cannot say
+            rows.append({"ticket": ticket, "kind": "closed_route",
+                         "tracker": word, "ledger": state, "word": word,
+                         "detail": "%s is %s in the ledger: no work starts on a "
+                                   "closed ticket (CLO-3)"
+                                   % (ticket, HARNESS_WORD)})
+            continue
+        if word is None:
+            continue            # nothing but the unreadable row is known
+        try:
+            _route_from(ticket, word, state, words)
+        except DriftRefused as exc:
+            if exc.code == CLOSED_TICKET:
+                rows.append({"ticket": ticket, "kind": "closed_route",
+                             "tracker": word, "ledger": state, "word": word,
+                             "detail": exc.detail})
+            elif exc.code == STATUS_UNCLASSIFIED:
+                # a route cannot be judged on a word in none of the lists (r33):
+                # named once as `unclassified`, and flagged, so the tick is not ok
+                rows.append({"ticket": ticket, "kind": "route_unjudged",
+                             "tracker": word, "ledger": state, "word": word,
+                             "detail": exc.detail})
+            elif exc.code in (ROUTE_PENDING, TICKET_UNKNOWN):
+                # S3-O44: a plan-stage state, and a ticket the ledger holds no
+                # row for, are the harness's own not-yet — the plan gate and the
+                # ledger's `no_ledger` row name them already. Named, not flagged:
+                # the tick pages only flags, so the route does not page twice.
+                rows.append({"ticket": ticket, "kind": ROUTE_PENDING,
+                             "tracker": word, "ledger": state, "word": word,
+                             "detail": exc.detail})
+            else:
+                # r35: a route is runnable only from a workable tracker word and
+                # a ledger state that has an action; anything else is flagged
+                rows.append({"ticket": ticket, "kind": "route_refused",
+                             "tracker": word, "ledger": state, "word": word,
+                             "detail": exc.detail})
     flags = [one["kind"] for one in rows if one["kind"] in FLAGS]
     named = [one["kind"] for one in rows if one["kind"] in NAMED]
     found = len(keys) + len([one for one in asked if one not in keys])
@@ -591,7 +708,7 @@ def _scene_main(path):
                           "detail": type(exc).__name__}))
         return 2
     print(json.dumps(body, indent=2, sort_keys=True))
-    return 1 if body.get("flags") else 0
+    return 1 if not body.get("ok") else 0
 
 
 if __name__ == "__main__":

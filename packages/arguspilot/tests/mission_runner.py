@@ -145,8 +145,9 @@ def child_env(tmp, offset=None):
 def run_python(args, tmp, timeout=180, clock_offset=None):
     env = child_env(tmp, clock_offset)
     started = time.perf_counter()
-    proc = subprocess.run([sys.executable, "-B"] + [str(one) for one in args],
-                          env=env, cwd=str(tmp), capture_output=True,
+    import py_start
+    argv = py_start.start(sys.executable, args[0], args[1:])
+    proc = subprocess.run(argv, env=env, cwd=str(tmp), capture_output=True,
                           text=True, timeout=timeout)
     return {"rc": proc.returncode, "out": proc.stdout, "err": proc.stderr[-3000:],
             "seconds": round(time.perf_counter() - started, 3),
@@ -189,6 +190,7 @@ class World:
         for row in self.mission["tickets"].values():
             dependencies = (row["blocked_by"],) if row.get("blocked_by") else ()
             seeds[row["key"]] = {"state": row["state"], "title": row["title"],
+                                 "body": row.get("body"),
                                  "dependencies": dependencies}
         self.tracker = durable_tracker.JsonTracker(self.tracker_path,
                                                    seed_tickets=seeds)
@@ -222,7 +224,7 @@ class World:
                      "selection": {"keys": [row["key"]]}})
         return base
 
-    def config(self, targets=None, delay=0.0):
+    def config(self, targets=None, delay=0.0, bar=None, code_host=None):
         if targets is not None:
             self.targets = list(targets)
         body = self.roots.config(
@@ -238,6 +240,12 @@ class World:
             project_sha256=__import__("hashlib").sha256(
                 (self.mission_dir / "target.json").read_bytes()).hexdigest())
         body["page_ticket"] = adapter_doubles.TICKET
+        if bar:
+            body["bar"] = bar
+        if code_host:
+            # the platform double's state in one file: the tick process reads and
+            # writes it, and a kill inside a write leaves the object behind
+            body["fake_code_host"] = str(code_host)
         delay_file = durable_tracker.delay_path(self.tracker_path)
         if delay:
             delay_file.write_text(json.dumps({"seconds": float(delay)}),
@@ -306,9 +314,11 @@ class World:
                           self.tmp, timeout=timeout, clock_offset=clock_offset)
 
     def spawn_tick(self):
+        import py_start
         return subprocess.Popen(
-            [sys.executable, "-B", str(TICK), "--config", str(self.config_path),
-             "--once"], env=child_env(self.tmp), cwd=str(self.tmp),
+            py_start.start(sys.executable, TICK,
+                           ["--config", str(self.config_path), "--once"]),
+            env=child_env(self.tmp), cwd=str(self.tmp),
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
     @staticmethod
@@ -492,6 +502,16 @@ def state_plan_publish(world, ctx):
                             "--db", world.db, "--ticket", row["key"]], world.tmp)
     store = world.ledger()
     try:
+        # the assertion hook (S3-O3): the plan the challenge sent back is not
+        # dispatched -- the gate on it is refused, so the revision is the only
+        # text a lane can be bound to
+        try:
+            refused = plan_publish.dispatchable(store.connection(), tracker,
+                                                row["key"], store=store)
+            challenged = {"dispatched": getattr(refused, "digest", None)}
+        except Exception as exc:               # noqa: BLE001 - the reading
+            challenged = {"code": getattr(exc, "code", None),
+                          "detail": str(exc)[:300]}
         v2 = jira_plan.document_text(
             (world.mission_dir / row["revision"]).read_text(encoding="utf-8"))
         second = plan_publish.publish(tracker, store, row["key"], v2, config,
@@ -513,6 +533,25 @@ def state_plan_publish(world, ctx):
                       "detail": str(exc)[:300]}
     finally:
         store.close()
+    # the ledger's current plan moved and the home's text did not: the locator no
+    # longer names it, so the gate must refuse -- the half a digest alone cannot
+    # see
+    store = world.ledger()
+    try:
+        plan_home.record_current(
+            store, store.connection(), row["key"],
+            digest=str(dispatched.get("digest") or ""),
+            locator="comment:moved-%s" % world.mission["mission_id"][-8:],
+            version="v-moved", author_source="acct-owner",
+            cause="owner_plan_consumed", at="2026-12-24T12:00:00Z")
+        again = plan_publish.dispatchable(store.connection(), tracker,
+                                          row["key"], store=store)
+        locator_moved = {"digest": getattr(again, "digest", None)}
+    except Exception as exc:                       # noqa: BLE001 - the reading
+        locator_moved = {"code": getattr(exc, "code", None),
+                         "detail": str(exc)[:300]}
+    finally:
+        store.close()
     rounds = world.rows("SELECT artifact_hash, verdict FROM plan_rounds "
                         "ORDER BY rowid")
     reading = {"owner_resolution": getattr(resolution, "status", None),
@@ -528,14 +567,18 @@ def state_plan_publish(world, ctx):
                "challenge_verdict": (challenge["json"] or {}).get("verdict"),
                "challenge_action": (challenge["json"] or {}).get("action"),
                "second": getattr(second, "status", None),
+               "challenged_dispatch": challenged,
                "pass_rc": passed["rc"],
                "pass_verdict": (passed["json"] or {}).get("verdict"),
-               "rounds": rounds, "dispatchable": dispatched}
+               "rounds": rounds, "dispatchable": dispatched,
+               "locator_moved": locator_moved}
     sent_back = any(one["verdict"] != "PASS" for one in rounds)
     approved = any(one["verdict"] == "PASS"
                    and one["artifact_hash"] == dispatched.get("digest")
                    for one in rounds)
     landed = ("LANDED", "PUBLISHED")
+    moved_refused = (locator_moved.get("code") == "plan_publish_refused"
+                     and "has moved" in str(locator_moved.get("detail")))
     ok = (str(reading["owner_resolution"]).upper() == "EXISTING"
           and reading["owner_same_digest"]
           and str(reading["owner_publish"]).upper() == "CONFLICT"
@@ -543,9 +586,18 @@ def state_plan_publish(world, ctx):
           and str(reading["first"]).upper() in landed
           and str(reading["second"]).upper() in landed
           and reading["challenge_verdict"] in ("FAIL", "NOT CONVERGED")
-          and sent_back and reading["pass_verdict"] == "PASS" and approved)
-    return {"ok": ok, "reading": reading,
-            "code": None if ok else "plan_publish_or_council_short"}
+          and sent_back and reading["pass_verdict"] == "PASS" and approved
+          and moved_refused)
+    if not ok:
+        rest = (str(reading["owner_resolution"]).upper() == "EXISTING"
+                and reading["owner_same_digest"]
+                and str(reading["first"]).upper() in landed
+                and str(reading["second"]).upper() in landed
+                and reading["pass_verdict"] == "PASS" and approved)
+        return {"ok": False, "reading": reading,
+                "code": "plan_locator_not_compared" if rest
+                else "plan_publish_or_council_short"}
+    return {"ok": True, "reading": reading, "code": None}
 
 
 def state_plan_gate_dispatch(world, ctx):
@@ -598,33 +650,60 @@ def state_blocked_readiness(world, ctx):
                     encoding="utf-8")
     cli = run_python([READINESS, "--graph", path], world.tmp)
     blocked = world.mission["tickets"]["blocked"]
+    cyclic = [world.mission["tickets"][one] for one in ("cyclic_a", "cyclic_b")]
+    cycle_keys = {one["key"] for one in cyclic}
     rows = answer.as_dict().get("blocked") or ()
+    cycle_rows = [one for one in rows if one.get("key") in cycle_keys]
     reading = {"status": answer.status, "exit": cli["rc"],
                "blocked": [one for one in rows if blocked["key"] == one.get("key")],
+               "cycle": cycle_rows,
                "cli": cli["json"]}
     named = json.dumps(reading["blocked"]) if reading["blocked"] else ""
+    # a cycle is a block too: both members named, each with the chain
+    cycle_named = json.dumps(cycle_rows)
+    in_cycle = (len(cycle_rows) == 2
+                and all(one.get("reason") == "cycle" for one in cycle_rows)
+                and all(key in cycle_named for key in cycle_keys))
     ok = (bool(reading["blocked"]) and cli["rc"] == 0
-          and blocked["key"] in named and blocked["blocked_by"] in named)
+          and blocked["key"] in named and blocked["blocked_by"] in named
+          and in_cycle)
     return {"ok": ok, "reading": reading,
             "code": None if ok else "blocked_ticket_read_as_ready"}
 
 
 def state_blocked_dispatch(world, ctx):
-    """The governor must start nothing for a ticket readiness calls BLOCKED."""
+    """The governor must start nothing for a ticket readiness calls BLOCKED.
+
+    The reading now also carries the tick's own answer for the target (its
+    refusal code or no-start reason): "no session appeared" alone passed while
+    six dispatch gates were switched off, because a pause that starts nothing
+    looks the same as a refusal (audit-2's E2E-1#0). The state is green only
+    when nothing started *and* the answer names readiness; a tick that refused
+    for another reason, or did not answer at all, is not this state's green.
+    """
     blocked = world.mission["tickets"]["blocked"]
     world.config(targets=[world.target("blocked")])
     run = world.tick()
     dispatch = (run["json"] or {}).get("dispatch") or {}
     lanes = world.lanes_on_host()
     dispatched = any(blocked["lane"] in one for one in lanes)
+    answers = [one for one in (dispatch.get("refused") or [])
+               + (dispatch.get("no_start") or [])
+               if isinstance(one, dict) and one.get("target") == "t-blocked"]
+    answer = answers[0] if answers else None
+    code = (answer or {}).get("code") or ""
     reading = {"rc": run["rc"], "lanes": lanes, "blocked_lane": blocked["lane"],
                "dispatch_state": dispatch.get("state"),
                "started": [one for one in (dispatch.get("started") or ())
                            if one.get("target") == "t-blocked"],
+               "answer": answer,
                "readiness": "BLOCKED (state blocked-readiness)"}
     if dispatched:
         return {"ok": False, "reading": reading, "owed_by": OWED_BY["readiness"],
                 "code": "session_started_for_blocked"}
+    if not code.startswith("readiness_"):
+        return {"ok": False, "reading": reading, "owed_by": OWED_BY["readiness"],
+                "code": "blocked_answer_missing"}
     return {"ok": True, "reading": reading, "code": None}
 
 
@@ -681,15 +760,26 @@ def state_kill_page(world, ctx):
 
 
 def state_page_settle(world, ctx):
-    """A page left open by a kill settles once its lease has ended.
+    """A page left open by a kill settles, and never twice.
 
     The condition is gone (the release file is the installed one again), nobody
-    asks for that key again, and the killed writer's remote-write lease (STO-2)
-    is the only thing standing: every tick inside the lease is refused by it and
-    says so in `settled_writes`; once it has ended the next tick looks the key up
-    in the tracker and confirms the row, with no second write. The wait is the
-    governor's clock moved past the lease's `ends_at` — the same tick, at the
-    time it would run — so the state does not sleep a minute for it.
+    asks for that key again, and the killed writer's lease is settled by the one
+    rule: a dead owner is not a live one. Two shapes are read and either may
+    happen:
+
+    * **reclaimed** — the killed writer reads dead, and its remote-write lease
+      is reclaimed at the restart (LED-4 R24: the death is shown, the lookup
+      does not wait the lease out); the first tick confirms the row with `sent`
+      false;
+    * **waited** — a lease whose owner still reads alive refuses each tick with
+      `lease_held`, and once the lease has ended the next tick looks the key up
+      and confirms it. A lease that still stands is named by every tick inside
+      it, and the wait is the governor's clock moved past `ends_at` — the same
+      tick, at the time it would run — so the state does not sleep a minute for
+      it.
+
+    The failure either way is a second write: a key that was written twice, or a
+    settle whose lookup sent again.
 
     The page may be the one a state before this left open (the mission's K1);
     when the world holds none, this state makes one the same way, so it proves
@@ -733,20 +823,27 @@ def state_page_settle(world, ctx):
         made = {"landed": landed, "kill_rc": proc.returncode}
     release.write_text(installed, encoding="utf-8")
     comments = world.page_rows()
-    # inside the lease: no settle, and each tick names the lease that holds it
+    # the ticks after the kill read the settle in whichever of its two shapes the
+    # product takes: a *dead* writer's lease is reclaimed at the restart (LED-4
+    # R24: the death is shown, and the lookup does not wait the minute out), and
+    # a lease whose owner still reads alive refuses each tick with `lease_held`
     inside = [world.tick() for _ in range(4)]
     held_rows = world.rows("SELECT id, owner_id, state, ends_at FROM leases "
                            "WHERE kind='remote_write' ORDER BY ends_at DESC")
     held = [one for one in held_rows if str(one.get("state")) == "held"]
-    named = []
+    settled = []
     for run in inside:
         body = ((run.get("json") or {}).get("dispatch") or {}).get(
             "settled_writes") or {}
         for one in body.get("settled") or ():
-            if "lease_held" in str(one.get("reason")):
-                named.append({"key": one.get("key"),
-                              "state": one.get("state"),
-                              "reason": one.get("reason")})
+            settled.append({"key": one.get("key"),
+                            "state": one.get("state"),
+                            "sent": bool(one.get("sent")),
+                            "reason": str(one.get("reason") or "")[:120]})
+    waited = [one for one in settled if "lease_held" in one["reason"]]
+    confirmed = [one for one in settled
+                 if str(one["state"]) in ("LANDED", "CONFIRMED")]
+    path = "waited" if waited else ("reclaimed" if confirmed else None)
     # the lease's own end: the clock is moved past it, never a shorter lease rule
     offset = 0.0
     if held:
@@ -757,6 +854,27 @@ def state_page_settle(world, ctx):
         now = datetime.datetime.now(datetime.timezone.utc)
         offset = max(0.0, (end - now).total_seconds()) + 2.0
     after = [world.tick(clock_offset=offset) for _ in range(2)]
+    # r30: each after-tick is read as it happened -- the key, the row's state,
+    # and the writer's **full** reason (the store's own code and its pid list
+    # travel in it since core/remote_writes.reconcile carries `exc.detail`).
+    # Before this the reading kept only the four ticks inside the lease, so an
+    # after-tick that refused said nothing at all and its cause was a guess.
+    after_settled = []
+    for run in after:
+        body = ((run.get("json") or {}).get("dispatch") or {}).get(
+            "settled_writes") or {}
+        for one in body.get("settled") or ():
+            after_settled.append({"key": one.get("key"),
+                                  "state": one.get("state"),
+                                  "sent": bool(one.get("sent")),
+                                  "reason": str(one.get("reason") or "")})
+    # the store's own words beside them: the leases and the processes each one
+    # recorded, with the creation times the death test reads
+    after_leases = world.rows(
+        "SELECT l.id, l.kind, l.owner_id, l.state, l.ends_at, p.pid, "
+        "p.created_at FROM leases l LEFT JOIN lease_processes p "
+        "ON p.lease_id = l.id WHERE l.kind = 'remote_write' "
+        "ORDER BY l.ends_at DESC")
     intents = world.rows("SELECT kind, state, COUNT(*) AS n FROM "
                          "remote_write_intents GROUP BY kind, state")
     results = world.rows("SELECT outcome, COUNT(*) AS n FROM remote_write_results "
@@ -769,10 +887,14 @@ def state_page_settle(world, ctx):
                "keys_unique": len(keys) == len(set(keys)),
                "ticks_inside": len(inside),
                "tick_rcs": [one["rc"] for one in inside],
-               "lease": held, "named_the_lease": named,
+               "lease": held, "named_the_lease": waited,
+               "path": path, "settled": settled[:8],
+               "waited_ticks": len(waited),
                "clock_offset_s": round(offset, 1),
                "ticks_after_the_lease": len(after),
                "after_rcs": [one["rc"] for one in after],
+               "after_settled": after_settled,
+               "after_leases": after_leases,
                "intents": intents, "results": results, "open": left,
                "condition": "the release file is back to its installed text"}
     if left:
@@ -781,9 +903,24 @@ def state_page_settle(world, ctx):
     if not rows:
         return {"ok": False, "reading": reading, "owed_by": OWED_BY["page-settle"],
                 "code": "page_never_written"}
-    if len(named) < len(inside):
+    if path is None:
+        return {"ok": False, "reading": reading, "owed_by": OWED_BY["page-settle"],
+                "code": "page_settle_not_named"}
+    if path == "waited" and len(waited) < len(inside):
         return {"ok": False, "reading": reading, "owed_by": OWED_BY["page-settle"],
                 "code": "page_settle_wait_unnamed"}
+    if held and len(waited) < len(inside):
+        # the sprint-2 rule kept beside the new one: a lease that still stands
+        # after the ticks inside it is named by every one of them; a lease the
+        # first restart reclaimed leaves no wait to name, and `left` says the
+        # intent settled there
+        return {"ok": False, "reading": reading, "owed_by": OWED_BY["page-settle"],
+                "code": "page_settle_wait_unnamed"}
+    if path == "reclaimed" and any(one["sent"] for one in confirmed):
+        # the row closed on a lookup, and the lookup wrote nothing: a settle that
+        # sends again is the duplicate write the kill is there to catch
+        return {"ok": False, "reading": reading, "owed_by": OWED_BY["page-settle"],
+                "code": "page_settle_wrote_again"}
     if not reading["keys_unique"]:
         return {"ok": False, "reading": reading, "owed_by": OWED_BY["page-settle"],
                 "code": "page_written_twice"}
@@ -839,23 +976,113 @@ def state_kill_spool(world, ctx):
             "code": None if ok else "spool_request_lost_or_doubled"}
 
 
+CLOSURE_ITEM = "the check is green"
+CLOSURE_COMMIT = "a" * 40
+CLOSURE_TREE = "c" * 40
+CLOSURE_VERDICT = "AB-MISSION-1"
+CLOSURE_NONCLOSING = "AB-MISSION-2"
+CLOSURE_AT = "2026-12-24T12:00:00Z"
+
+
+def _closure_seeds(store, ticket):
+    """The three things the record builder reads, each by its own writer.
+
+    A ticket's text is the tracker's (the owner writes it there; the mission's
+    tracker is the fixture's file, so its body is seeded with the ticket). The
+    arms and the verdict go through the ledger's own A/B writers (what
+    `ab_store.store` writes in a sprint), and the receipt through `ReceiptStore`.
+    """
+    import receipt_store
+    conn = store.connection()
+    manifest = "e" * 64
+    if conn.execute("SELECT 1 FROM ab_runs WHERE id='AB-A-1'").fetchone() is None:
+        store.record_ab_run(conn, "AB-A-1", "A", "1" * 40, manifest,
+                            sprint="mission", status="complete",
+                            at=CLOSURE_AT)
+        store.record_ab_run(conn, "AB-B-1", "B", "2" * 40, manifest,
+                            sprint="mission", status="complete",
+                            at=CLOSURE_AT)
+        store.record_ab_run(conn, "AB-A-2", "A", "1" * 40, manifest,
+                            sprint="mission", status="complete",
+                            attempt_no=2, at=CLOSURE_AT)
+    if conn.execute("SELECT 1 FROM ab_verdicts WHERE id=?",
+                    (CLOSURE_VERDICT,)).fetchone() is None:
+        store.record_verdict(conn, CLOSURE_VERDICT, "mission", "AB-A-1",
+                             "1" * 40, "PASS", ["docs/mission.md"],
+                             b_run="AB-B-1", b_tree_sha="2" * 40,
+                             a_repeat_run="AB-A-2", planted_checked=1,
+                             items=((None, "docs/mission.md", "same"),),
+                             at=CLOSURE_AT)
+    if conn.execute("SELECT 1 FROM ab_verdicts WHERE id=?",
+                    (CLOSURE_NONCLOSING,)).fetchone() is None:
+        # the same arms, an item that measured nothing: a verdict that does not
+        # close, and a record is issued for one that does and no other
+        store.record_verdict(conn, CLOSURE_NONCLOSING, "mission", "AB-A-1",
+                             "1" * 40, "NOT_MEASURED", ["docs/mission.md"],
+                             items=((None, "docs/mission.md", "not_measured"),),
+                             at=CLOSURE_AT)
+    if conn.execute("SELECT 1 FROM receipts WHERE id='r-closure-1'").fetchone() \
+            is None:
+        receipt_store.ReceiptStore(store).issue(ifc.Receipt(
+            receipt_id="r-closure-1", ticket_key=ticket,
+            acceptance_item=CLOSURE_ITEM, assignment_id="assign-closure-1",
+            provider_kind="command", provider_id="prov-closure-1",
+            origin="governor", input_hash="f" * 64, artifact_hash="0" * 64,
+            tree_hash=CLOSURE_TREE, observed_tree_hash=CLOSURE_TREE,
+            terminal_status="passed", verified_tree=CLOSURE_TREE,
+            issued_by="governor", issued_at=CLOSURE_AT))
+
+
+def _closure_residual(store):
+    """The residual source the record reads, in the shape P03 answers with.
+
+    `ClosureRecord.issue` takes the source from its caller (never a closer's
+    list, CLO-3); the mission binds the record module's own scene source, which
+    answers P03's shape with no residuals. P03's own check is exercised through
+    `gov/closing.py` and its tests; here the subject is the builder.
+    """
+    import closure_record
+    return closure_record.scene_residual([])
+
+
+def _closure_ask(records, ticket, verdict_id, residual=None):
+    """One issue call, its record or its named refusal."""
+    import closure_record
+    try:
+        issued = records.issue(ticket, CLOSURE_COMMIT, CLOSURE_TREE,
+                              ruling_id=closure_record.owner_rule.NONE,
+                              verdict_id=verdict_id, residual=residual,
+                              at=CLOSURE_AT)
+        return {"record_hash": getattr(issued.record, "record_hash", None)}
+    except Exception as exc:                       # noqa: BLE001 - the reading
+        return {"code": getattr(exc, "code", None), "detail": str(exc)[:300]}
+
+
 def state_closure_done(world, ctx):
-    import closure_store
+    """The closure record through the shipped builder, then the Done ask."""
+    import closure_record
+    import grant_register
     owner = world.mission["tickets"]["owner"]["key"]
+    blocker = world.mission["tickets"]["blocker"]["key"]
     store = world.ledger()
     try:
         _ensure_ticket(store, owner, world.mission["tickets"]["owner"]["title"])
-        closure = closure_store.ClosureStore(store)
-        record = closure.issue_record(
-            store.connection(), owner, "one acceptance item: the check is green",
-            "a" * 40, 0, verdict_id="AB-MISSION-1",
-            items=(("A1", "the check is green", "R-1", "passed"),))
+        _closure_seeds(store, owner)
+        records = closure_record.ClosureRecord(
+            store, world.tracker, grant_register.AuthorityRegister(store))
+        residual = _closure_residual(store)
+        issued = _closure_ask(records, owner, CLOSURE_VERDICT, residual)
+        # an acceptance item with no passed receipt at the tree stops the record
+        unbound = _closure_ask(records, blocker, CLOSURE_VERDICT, residual)
+        # and so does a verdict that does not close
+        nonclosing = _closure_ask(records, blocker, CLOSURE_NONCLOSING,
+                                  residual)
+        record = records.current(owner)
     finally:
         store.close()
     asked = run_python([DONE_ASK, "--db", world.db, "--ticket", owner],
                        world.tmp)
-    empty_ticket = world.mission["tickets"]["blocker"]["key"]
-    refused = run_python([DONE_ASK, "--db", world.db, "--ticket", empty_ticket],
+    refused = run_python([DONE_ASK, "--db", world.db, "--ticket", blocker],
                          world.tmp)
     close_scene = run_python([WRAPPER, "--scene",
                               world.mission_dir / world.mission["scenes"]["close"]],
@@ -863,8 +1090,10 @@ def state_closure_done(world, ctx):
     transcript = run_python([WRAPPER, "--scene",
                              world.mission_dir / world.mission["scenes"]["transcript"]],
                             world.tmp)
-    reading = {"record_hash": record.record_hash,
-               "verdict_id": record.verdict_id,
+    record_hash = getattr(record, "record_hash", None)
+    reading = {"issued": issued, "record_hash": record_hash,
+               "verdict_id": getattr(record, "verdict_id", None),
+               "unbound": unbound, "nonclosing": nonclosing,
                "ask_rc": asked["rc"], "ask": asked["json"],
                "refused_rc": refused["rc"],
                "refused_code": (refused["json"] or {}).get("code"),
@@ -872,8 +1101,11 @@ def state_closure_done(world, ctx):
                "close_rc": close_scene["rc"], "close": close_scene["json"],
                "transcript_rc": transcript["rc"],
                "transcript_code": (transcript["json"] or {}).get("code")}
-    ok = (bool(reading["verdict_id"]) and asked["rc"] == 0
-          and (asked["json"] or {}).get("record_hash") == record.record_hash
+    ok = (bool(record_hash) and issued.get("record_hash") == record_hash
+          and unbound.get("code") == "item_unbound"
+          and nonclosing.get("code") == "verdict_not_usable"
+          and asked["rc"] == 0
+          and (asked["json"] or {}).get("record_hash") == record_hash
           and refused["rc"] == 1
           and (refused["json"] or {}).get("ok") is False
           and reading["refused_record"] is None
@@ -881,11 +1113,21 @@ def state_closure_done(world, ctx):
           and (reading["close"] or {}).get("state") == "CONFIRMED"
           and reading["transcript_rc"] == 1
           and reading["transcript_code"] == ifc.TRANSCRIPT_NOT_APPROVAL)
-    return {"ok": ok, "reading": reading,
-            "code": None if ok else "closure_or_done_not_held"}
+    if not ok:
+        if nonclosing.get("code") != "verdict_not_usable":
+            code = "nonclosing_verdict_issued"
+        elif unbound.get("code") != "item_unbound":
+            code = "unbound_item_issued"
+        else:
+            code = "closure_or_done_not_held"
+        return {"ok": False, "reading": reading, "code": code}
+    return {"ok": True, "reading": reading, "code": None}
 
 
 def state_renderers(world, ctx):
+    # the words below are read against a store that has ticked: a tick of its own
+    # makes the state the same alone as in the order
+    first = world.tick()
     status = run_python([OPS, "status", "--state", world.roots.state,
                          "--db", world.db], world.tmp)
     imported = world.rows("SELECT sid AS id FROM sessions ORDER BY rowid")
@@ -894,34 +1136,54 @@ def state_renderers(world, ctx):
                       world.db, "--sid", sid, "--tickets",
                       ",".join(world.mission["tickets"][one]["key"]
                                for one in ("owner", "generated"))], world.tmp)
+    # the words, not only the exit: a store with no tick must be told so, and
+    # the mission's own store (which has ticked) must read OK -- a status that
+    # says OK for a tick that was never written is a false statement to the owner
+    empty_db = world.tmp / "renderers-empty.db"
+    if empty_db.exists():
+        empty_db.unlink()
+    ledger_module.Ledger.create(str(empty_db),
+                                at="2026-01-01T00:00:00Z").close()
+    empty = run_python([OPS, "status", "--state", world.roots.state,
+                        "--db", empty_db], world.tmp)
     body = status["json"] or {}
+    live = {one.get("name"): one.get("state")
+            for one in (body.get("rows") or ())}
+    blank = {one.get("name"): one.get("state")
+             for one in ((empty["json"] or {}).get("rows") or ())}
     reading = {"status_rc": status["rc"], "status_ok": body.get("ok"),
                "status_keys": sorted(body)[:12], "next_rc": nxt["rc"],
-               "sid": sid, "next": nxt["json"]}
+               "sid": sid, "next": nxt["json"],
+               "last_tick": live.get("last_tick"),
+               "empty_rc": empty["rc"],
+               "empty_last_tick": blank.get("last_tick")}
     ok = (status["rc"] == 0 and body.get("ok") is True and nxt["rc"] == 0
-          and (nxt["json"] or {}).get("ok") is True)
-    return {"ok": ok, "reading": reading,
-            "code": None if ok else "renderers_did_not_answer"}
+          and (nxt["json"] or {}).get("ok") is True
+          and reading["last_tick"] == "OK"
+          and reading["empty_last_tick"] == "NOT_RECORDED")
+    if not ok:
+        words = (status["rc"] == 0 and body.get("ok") is True and nxt["rc"] == 0)
+        return {"ok": False, "reading": reading,
+                "code": "status_word_wrong" if words
+                else "renderers_did_not_answer"}
+    return {"ok": True, "reading": reading, "code": None}
 
 
 def _bar_world(world, dialect):
     """One platform, one PR at the red head, and the host adapter over it.
 
-    The Bitbucket dialect is given a base ref without a slash: the recorded
-    platform parses `/src/<ref>/<path>` by the first slash, so a ref that
-    carries one is a limitation of the double, and the mission keeps to what
-    the double can state.
+    Both dialects use the sprint branch (`integration/...`): the bar judges
+    `main` and sprint branches only (r36, a named limit), and since O50 (r47) a
+    ref is resolved to its commit before a blob is read, so the double no longer
+    needs a name without a slash. The Bitbucket arm adds the repository's own
+    rule at that ref: it states the approval count as `require_approvals_to_merge`,
+    a name the GitHub seed does not need (its count rides on `pr_only`).
     """
     import platform_double
     state = platform_double.platform()
-    base_ref = (platform_double.BASE_BRANCH if dialect == "github"
-                else "release-1")
+    base_ref = platform_double.BASE_BRANCH
     if dialect != "github":
         state.branches[base_ref] = platform_double.BASE_SHA
-        # the repository's own rule at that ref: Bitbucket states the approval
-        # count as `require_approvals_to_merge`, a name the GitHub seed does not
-        # need (its count rides on `pr_only`); a rightly configured repository
-        # has it, and the double answers what the platform answers
         state.present[base_ref] = set(
             state.present[platform_double.BASE_BRANCH]) | {
                 "required_approvals"}

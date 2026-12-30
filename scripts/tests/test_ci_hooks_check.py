@@ -12,6 +12,7 @@ Take the `hook_empty` rule out of `hooks_check.check` and the empty half turns
 red.
 """
 import io
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -45,6 +46,15 @@ class Repeat(unittest.TestCase):
             encoding="utf-8")
         self.assertIn("scripts/ci_hooks_check.py", workflow,
                       "the CI step that repeats the hooks check")
+
+    def test_an_unknown_argument_is_refused_with_a_usage_line(self):
+        """neon finding 12a: an unknown flag was taken for good, exit 0."""
+        done = subprocess.run(
+            [sys.executable, str(_REPO / "scripts" / "ci_hooks_check.py"),
+             "--no-such-argument-xyz"],
+            cwd=str(_REPO), capture_output=True, text=True, timeout=900)
+        self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+        self.assertIn("usage", (done.stdout + done.stderr).lower())
 
 
 if __name__ == "__main__":

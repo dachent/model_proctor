@@ -72,6 +72,17 @@ class Bed(bar_b.Base):
         body["project"] = self.project()
         return self.hook(host, body)
 
+    def later_approval(self, head):
+        """A CONFIRMED approval row of ours at `head`, as a later act leaves it."""
+        self.bed.conn.execute(
+            "INSERT INTO remote_write_intents(intent_id, key, kind, state, "
+            "target, key_placement, body_hash, created_by, created_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?)",
+            ("i-later", "bvh:bar-approve:1:%s:1" % head, "approval",
+             "CONFIRMED", "1", "comment:last-line", "0" * 64,
+             "the governor", "2026-12-26T00:00:00"))
+        self.bed.conn.commit()
+
     def host(self):
         host = bar_b.host_for(("docs/ONBOARDING.md",))
         host.check["message"] = TICKET + ": the change"
@@ -236,6 +247,215 @@ class Unread(Bed):
                          host.approved)
         self.assertEqual([value[0] for value in host.approved.values()], [1],
                          "a read that failed withdrew the approval")
+
+
+class Superseded(Bed):
+    """S3-N7 r14: a withdrawal that meets a later approval of ours is finished.
+
+    The answer is `superseded` (the ledger holds a later approval at the head the
+    request now carries), so the reliance row must end there -- else the expired
+    grant is tried again on every tick -- and the words must say the ledger is
+    the evidence.
+    """
+
+    def later_approval(self, head):
+        """A CONFIRMED approval row of ours at `head`, as a later act leaves it."""
+        self.bed.conn.execute(
+            "INSERT INTO remote_write_intents(intent_id, key, kind, state, "
+            "target, key_placement, body_hash, created_by, created_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?)",
+            ("i-later", "bvh:bar-approve:1:%s:1" % head, "approval",
+             "CONFIRMED", "1", "comment:last-line", "0" * 64,
+             "the governor", "2026-12-26T00:00:00"))
+        self.bed.conn.commit()
+
+    def hook_for(self, host):
+        """The hook over a REAL writer: the ledger's own rows are the evidence a
+        withdrawal consults, and this scene's ledger is the shipped one."""
+        import lease_store
+        import remote_writes
+        body = self.bed.config(host)[0]["bar"]
+        db = str(self.bed.roots.db)
+        body["db"] = db
+        body["project"] = self.project()
+        writer = remote_writes.RemoteWriter(
+            db, lane="s3/r14",
+            policy={"scan": "secret-engine/v1", "fail_closed": True},
+            repo="org/name", settle_seconds=30,
+            lease_store=lease_store.LeaseStore(db))
+        self.addCleanup(writer.close)
+        return self.hook(host, body, writer=writer)
+
+    def test_a_later_approval_makes_the_withdrawal_moot_and_ends_the_row(self):
+        self.bed.receipt("tree-head")
+        self.grant(expires=_stamp(6))
+        host = self.host()
+        hook = self.hook_for(host)
+        self.assertTrue(self.answer(hook.tick())["approved"])
+        # a push, and a later act of ours approving the new head
+        host.prs[1].head_sha = bar_b.NEXT
+        host.trees[bar_b.NEXT] = "tree-head"
+        self.later_approval(bar_b.NEXT)
+        time.sleep(7)
+        report = hook.tick()
+        rows = [row for row in report["reliance_revoked"] if row["number"] == 1]
+        self.assertTrue(rows, report["reliance_revoked"])
+        self.assertEqual([step["state"] for step in rows[0]["stale_revoked"]],
+                         ["superseded"], rows)
+        self.assertIn("the ledger holds a later approval at",
+                      str(rows[0]["stale_revoked"][0]["reasons"]), rows)
+        # a finished act: the next tick does not try the withdrawal again
+        again = hook.tick()
+        self.assertEqual([row for row in again["reliance_revoked"]
+                          if row["number"] == 1], [],
+                         again["reliance_revoked"])
+
+
+class Refused(Bed):
+    """r20 (2): a withdrawal the host refused is retried next tick, and the
+    retry names its own entry instead of wiping the queue."""
+
+    def test_a_refused_withdrawal_is_retried_and_lands(self):
+        self.bed.receipt("tree-head")
+        self.grant(expires=_stamp(6))
+        host = self.host()
+        hook = self.hook_for(host)
+        self.assertTrue(self.answer(hook.tick())["approved"])
+        host.check["revoke"] = True          # the host refuses the withdrawal
+        time.sleep(7)
+        report = hook.tick()                 # the grant ends; the withdrawal fails
+        self.assertEqual([one["state"] for one in
+                          report["reliance_revoked"][0]["stale_revoked"]],
+                         ["revoke_failed"], report["reliance_revoked"])
+        self.assertEqual([list(one)[:1] for one in hook.pending_revokes], [[1]],
+                         hook.pending_revokes)
+        host.check.pop("revoke")
+        report = hook.tick()                 # the retry: it must run
+        self.assertIsNone(report.get("refused"), report.get("refused"))
+        self.assertEqual(host.approved, {},
+                         "the refused withdrawal was never retried")
+        self.assertEqual(hook.pending_revokes, [])
+
+    def refused_then(self, host, hook):
+        """Tick 1's withdrawal fails; leave the queue holding it."""
+        host.check["revoke"] = True
+        report = hook.tick()
+        self.assertEqual([one["state"] for one in
+                          report["reliance_revoked"][0]["stale_revoked"]],
+                         ["revoke_failed"], report["reliance_revoked"])
+        self.assertTrue(hook.pending_revokes, hook.pending_revokes)
+        host.check.pop("revoke")
+
+    def test_the_queue_holds_a_withdrawal_once_and_empties_when_it_lands(self):
+        """S3-N7 (finding 4): each (number, head, code) is queued once, however
+        many ticks fail, and the queue is empty once the withdrawal lands."""
+        self.bed.receipt("tree-head")
+        self.grant(expires=_stamp(6))
+        host = self.host()
+        hook = self.hook_for(host)
+        self.assertTrue(self.answer(hook.tick())["approved"])
+        host.check["revoke"] = True
+        time.sleep(7)
+        for tick in (1, 2, 3):
+            report = hook.tick()
+            self.assertIsNone(report.get("refused"), report.get("refused"))
+            self.assertEqual(len(hook.pending_revokes), 1,
+                             "tick %d queued %s" % (tick, hook.pending_revokes))
+            self.assertEqual([list(one)[:1] for one in hook.pending_revokes],
+                             [[1]], hook.pending_revokes)
+        host.check.pop("revoke")
+        hook.tick()                          # the withdrawal lands
+        self.assertEqual(hook.pending_revokes, [],
+                         "a stale entry survived the landing: %s"
+                         % (hook.pending_revokes,))
+        self.assertEqual(host.approved, {}, "the withdrawal never landed")
+
+    def test_a_drift_that_raises_keeps_the_queue(self):
+        """r23 (4): the queue is taken before drift, so a raise in drift does not
+        wipe the withdrawal it was going to retry."""
+        self.bed.receipt("tree-head")
+        self.grant(expires=_stamp(6))
+        host = self.host()
+        hook = self.hook_for(host)
+        self.assertTrue(self.answer(hook.tick())["approved"])
+        time.sleep(7)
+        self.refused_then(host, hook)
+        real = hook.drift
+
+        def broken(*args, **kwargs):
+            raise RuntimeError("the drift cannot be read")
+
+        hook.drift = broken
+        report = hook.tick()
+        self.assertIsNotNone(report.get("refused"), report)
+        self.assertTrue(hook.pending_revokes,
+                        "a raise in drift wiped the queue: %s"
+                        % (hook.pending_revokes,))
+        hook.drift = real
+        hook.tick()
+        self.assertEqual(host.approved, {},
+                         "the queued withdrawal never landed")
+        self.assertEqual(hook.pending_revokes, [])
+
+    def test_a_raise_in_one_retry_keeps_the_ones_after_it_queued(self):
+        """r24: a raise inside one of the tick's own retries stops the loop but
+        keeps that retry and every one after it queued."""
+        self.bed.receipt("tree-head")
+        self.grant(expires=_stamp(6))
+        host = self.host()
+        hook = self.hook_for(host)
+        self.assertTrue(self.answer(hook.tick())["approved"])
+        time.sleep(7)
+        self.refused_then(host, hook)
+        head = hook.pending_revokes[0][1]
+        hook.pending_revokes = [(1, head, "grant_expired"),
+                                (2, head, "grant_expired")]
+        real = hook._revoke
+        calls = []
+
+        def broken(number, code, entry, head=None):
+            calls.append(int(number))
+            if int(number) == 1:
+                raise RuntimeError("the retry itself broke")
+            return real(number, code, entry, head)
+
+        hook._revoke = broken
+        report = hook.tick()
+        self.assertIsNotNone(report.get("refused"), report)
+        self.assertEqual(calls, [1], "a retry after the raise ran anyway")
+        self.assertEqual([list(one)[:1] for one in hook.pending_revokes],
+                         [[1], [2]], hook.pending_revokes)
+
+    def test_a_drift_that_names_nothing_does_not_drop_the_queue(self):
+        """r23 (4): the queue's own retry runs even when drift names nothing (the
+        PR left the reliance, the reason is gone) -- a withdrawal is never lost."""
+        self.bed.receipt("tree-head")
+        self.grant(expires=_stamp(6))
+        host = self.host()
+        hook = self.hook_for(host)
+        self.assertTrue(self.answer(hook.tick())["approved"])
+        time.sleep(7)
+        self.refused_then(host, hook)
+        real = hook.drift
+
+        class Quiet:
+            """A drift that names nothing: the reason has left it."""
+
+            revokes = ()
+            reasons = ()
+
+            def as_dict(self):
+                return {"reasons": [], "revokes": [], "pages": []}
+
+        def quiet(*args, **kwargs):
+            return Quiet()
+
+        hook.drift = quiet
+        hook.tick()
+        self.assertEqual(host.approved, {},
+                         "a withdrawal whose reason left drift was dropped")
+        self.assertEqual(hook.pending_revokes, [])
+        hook.drift = real
 
 
 if __name__ == "__main__":

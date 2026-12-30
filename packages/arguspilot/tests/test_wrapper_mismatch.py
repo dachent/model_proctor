@@ -195,7 +195,10 @@ class Mismatch(unittest.TestCase):
         # send may not write a second transition or a second note.
         world = self.world(keep_state=None, extra={"lag_search": True})
         first = world.turn()
-        self.assertEqual(first.state, transition_wrapper.IN_DOUBT, first.why)
+        # r27 (2): the read-back hashes the platform's own body under our key,
+        # so a lagging *search* decides nothing here -- the ticket's own
+        # comments do; the history row is written by our account (r28)
+        self.assertEqual(first.state, transition_wrapper.CONFIRMED, first.why)
         self.assertEqual(len(world.transitions()), 1)
         self.assertEqual(len(world.notes()), 1)
         world.now += 31
@@ -244,22 +247,75 @@ class Mismatch(unittest.TestCase):
         self.assertEqual(third.state, transition_wrapper.IN_DOUBT, third.why)
         self.assertEqual(len(world.transitions()), 2)
 
-    def test_d_a_change_that_lands_late_by_itself_is_the_note_alone(self):
+    def test_d_a_change_that_lands_late_by_itself_is_not_ours(self):
+        """O47 (2): a person's move is not our landing -- settled, not ours.
+
+        Before the settle window it is doubt in true words; after it the row ends
+        settled not-ours, no note is written, and nothing is sent again. The
+        scene's history must state the time of the person's move: a change with
+        no stated time proves nothing (O47 (3)).
+        """
         world = self.world()
         world.turn()
         self.assertEqual(len(world.transitions()), 1)
-        # a person moves the ticket to DONE while our attempt is in doubt
+        # a person moves the ticket to DONE while our attempt is in doubt; the
+        # platform states when (milliseconds, as the changelog does)
         ticket = world.ticket()
         ticket["state"] = "DONE"
+        ticket["revision"] = int(ticket.get("revision") or 0) + 1
         ticket.setdefault("history", []).append(
             {"field": "status", "from": "INTEGRATE", "to": "DONE",
-             "by": "owner-account-1", "at_ms": 0})
+             "by": "owner-account-1", "at_ms": int(world.now * 1000)})
         world.now += 31
         again = world.turn()
-        self.assertEqual(again.state, transition_wrapper.CONFIRMED, again.why)
+        self.assertNotEqual(again.state, transition_wrapper.CONFIRMED,
+                            "another account's move confirmed as ours: %r"
+                            % (again,))
+        self.assertIn("another account", str(again.why or ""), again.why)
         self.assertEqual(len(world.transitions()), 1,
                          "no second transition when the change already stands")
-        self.assertEqual(len(world.notes()), 1, "only the note is written")
+        self.assertEqual(world.notes(), [], "another's move owes no note")
+
+    # -- r44: the earlier row's state decides the act, not the send's fate ----
+    def _refused(self, world):
+        """A real refusal shape: the key stands on a version this call cannot use."""
+        def refuse(*args, **kwargs):
+            raise remote_writes.RemoteWriteRefused(
+                "send", ifc.DUPLICATE_EVENT,
+                "the key bvh:seed-mismatch stands on another version")
+        world.writer.send = refuse
+
+    def test_e_an_unreadable_earlier_row_is_doubt_and_says_why(self):
+        world = self.world()
+        world.turn()
+        self._refused(world)
+
+        def unreadable(_key):
+            raise ifc.InterfaceRefused("RemoteWriter", "intent_by_key",
+                                       ifc.SCHEMA_REFUSED,
+                                       "the store cannot be read")
+        world.writer.intent_by_key = unreadable
+        again = world.turn()
+        self.assertEqual(again.state, transition_wrapper.IN_DOUBT, again.why)
+        self.assertIn("cannot be read", again.why)
+        self.assertFalse(again.sent)
+
+    def test_f_a_settled_earlier_row_keeps_its_own_words(self):
+        world = self.world()
+        world.turn()
+        self._refused(world)
+        # the row is settled and closed by an ops act: ABANDONED, its result
+        # keeping the words of the end it reached
+        world.conn.execute(
+            "UPDATE remote_write_intents SET state='ABANDONED' "
+            "WHERE key=?", (KEY,))
+        world.conn.commit()
+        again = world.turn()
+        self.assertEqual(again.state, transition_wrapper.NOT_CONFIRMED,
+                         again.why)
+        self.assertIn("settled", again.why)
+        self.assertIn("ABANDONED", again.why)
+        self.assertFalse(again.sent)
 
 
 if __name__ == "__main__":

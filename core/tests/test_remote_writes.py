@@ -136,7 +136,7 @@ class Clock:
 
 class Project:
     def __init__(self, root, *, clock=None, settle_seconds=120, repo=REPO,
-                 bot_account=None, lane=LANE):
+                 bot_account=None, owner_account="", lane=LANE):
         self.root = Path(root)
         self.db = self.root / "control.db"
         self.remote_path = self.root / "remote.json"
@@ -156,7 +156,8 @@ class Project:
             self.db, clock=lambda: remote_writes._iso(self.clock.now))
         self.writer = remote_writes.RemoteWriter(
             self.db, lane=lane, policy=POLICY, repo=repo,
-            bot_account=bot_account, settle_seconds=settle_seconds,
+            bot_account=bot_account, owner_account=owner_account,
+            settle_seconds=settle_seconds,
             clock=self.clock, sleep=self.clock.sleep, lease_store=self.leases)
 
     def writer_for(self, *, lane=LANE, settle_seconds=None, clock=None):
@@ -199,6 +200,43 @@ class _Base(unittest.TestCase):
         self.addCleanup(self.project.close)
 
 
+class TheWindow(_Base):
+    """r27 (1): the window covers a request STILL UNDER WAY, in a sweep too."""
+
+    class Late(Remote):
+        """The platform writes the comment after the client's timeout."""
+
+        def __init__(self, path, **kwargs):
+            super().__init__(path, **kwargs)
+            self.calls = 0
+            self.pending = None
+
+        def comment(self, ticket, body, intent_key):
+            self.calls += 1
+            self.pending = (ticket, body, intent_key)
+            raise TimeoutError("the client gave up waiting")
+
+        def land(self):
+            super().comment(*self.pending)
+            self.pending = None
+
+    def test_a_write_that_lands_after_the_timeout_is_never_doubted_into_a_resend(self):
+        late = self.Late(self.project.remote_path)
+        adapter = self.project.gate.gated_tracker(late)
+        first = send(self.project.writer, adapter, key="bvh:late")
+        self.assertNotEqual(first.intent.state, "CONFIRMED", first.why)
+        # a tick's sweep runs five seconds later: the request may still land
+        self.project.clock.now += 5
+        outcomes = self.project.writer.reconcile(adapter)
+        self.assertEqual([one.result.outcome for one in outcomes if one.result],
+                         ["OUTCOME_UNKNOWN"], [one.why for one in outcomes])
+        # the platform's write lands, and the second send reads it, never writes
+        late.land()
+        again = send(self.project.writer, adapter, key="bvh:late")
+        self.assertEqual(again.intent.state, "CONFIRMED", again.why)
+        self.assertEqual(late.calls, 1, "the comment was sent twice")
+
+
 class OwnLeaseTest(_Base):
     """1: every call takes its own lease; a live lease is lease_held."""
 
@@ -227,6 +265,31 @@ class OwnLeaseTest(_Base):
         self.project.clock.now += 5
         send(self.project.writer_for(lane="s1/b"), self.project.adapter)
         self.assertEqual(len(self.project.remote.objects()), 1)
+
+    def test_a_killed_writers_lease_is_reclaimed_before_its_end(self):
+        """LED-4 R24: the restart's one lookup does not wait out the lease.
+
+        A governor killed inside a write leaves a remote-write lease with a
+        minute left. Its owner is shown dead (the pid plus its creation time),
+        so the next writer reclaims it at once: an end time in the future is not
+        a live owner, and only a living process (or a descendant) is
+        `lease_held`.
+        """
+        dead = subprocess.Popen([sys.executable, "-c", "pass"])
+        dead.wait()
+        ident = ifc.ProcessIdentity(dead.pid, "1")
+        lease = self.project.leases.acquire_remote_write(
+            REPO, "governor/dead", (ident,), 600)
+        self.assertEqual(lease.state, "held")
+        self.project.clock.now += 5
+        outcome = send(self.project.writer_for(lane="s1/b"),
+                       self.project.adapter, key="bvh:killed-lease")
+        self.assertEqual(outcome.intent.state, "CONFIRMED", outcome.why)
+        self.assertEqual(self.project.writer_for(lane="s1/b").result(
+            outcome.intent.intent_id).outcome, "LANDED")
+        state = [row for row in self.project.leases.held(scope=REPO)
+                 if row.lease_id == lease.lease_id]
+        self.assertEqual(state, [], "the killed writer's lease still stands")
 
 
 class ReturnMarkTest(_Base):
@@ -653,6 +716,56 @@ class KillAfterTheWrite(_Base):
         self.assertEqual(objects_under(host, key), 0, "no object appeared")
 
 
+class RestoredLease(_Base):
+    """A restored store's row-less lease: held before its end, the ordinary rule after.
+
+    `backup.restore` drops a copy's process rows (the source machine's), so the
+    owner's death cannot be shown here. Before the lease's end the writer must
+    not take the repo — `lease_held` — and past its end the expiry is the
+    evidence: the ordinary reclaim applies, or a restored store could never
+    write again (`holding` always asked the dead-owner rule, and that refuses a
+    lease without a row even after its end).
+    """
+
+    def _row_less_lease(self, *, ttl=60, processes=()):
+        lease = self.project.leases.acquire_remote_write(
+            REPO, "governor/elsewhere", processes, ttl)
+        # the restore's act (`backup._forget_lease_processes`)
+        self.project.conn.execute("DELETE FROM lease_processes")
+        self.project.conn.commit()
+        return lease
+
+    def test_before_the_end_held_and_after_it_the_write_goes_out(self):
+        self._row_less_lease()
+        with self.assertRaises(remote_writes.RemoteWriteRefused) as caught:
+            with self.project.writer.holding():
+                pass
+        self.assertEqual(caught.exception.code, ifc.LEASE_HELD,
+                         caught.exception.detail)
+        self.project.clock.now += 61
+        outcome = send(self.project.writer, self.project.adapter,
+                       key="bvh:restored-lease")
+        self.assertEqual(outcome.intent.state, "CONFIRMED", outcome.why)
+        self.assertEqual(outcome.result.outcome, "LANDED", outcome.why)
+
+    def test_a_living_owner_past_its_end_is_still_refused(self):
+        child = subprocess.Popen([sys.executable, "-c",
+                                  "import time; time.sleep(30)"])
+        self.addCleanup(child.kill)
+        created = ifc.process_creation_time(child.pid)
+        self.assertIsNotNone(created)
+        ident = ifc.ProcessIdentity(child.pid, created)
+        self.project.leases.acquire_remote_write(REPO, "governor/living",
+                                                 (ident,), 60)
+        self.project.clock.now += 61
+        with self.assertRaises(remote_writes.RemoteWriteRefused) as caught:
+            with self.project.writer.holding():
+                pass
+        self.assertEqual(caught.exception.code, ifc.LEASE_HELD,
+                         caught.exception.detail)
+        self.assertIn("lease_child_alive", caught.exception.detail)
+
+
 class SameKeyTest(_Base):
     """F: one key, one write — other content, kind or target is refused."""
 
@@ -939,6 +1052,103 @@ class Drift(_Base):
             "PROJ-1")
         self.assertEqual([(found.remote_id, found.kind) for found in findings],
                          [("C-2", "comment:no-key")])
+
+    def test_the_adapters_own_account_is_the_bots_no_config_word(self):
+        """LED-4#0: no production writer sets `bot_account`; the adapter states it.
+
+        The identity is the account the tracker is authenticated as, asked once
+        per process on the shipped adapter, so nothing is read again per tick.
+        """
+        project = Project(Path(tempfile.mkdtemp(dir=self.tmp)))
+        self.addCleanup(project.close)
+
+        class Stated(Remote):
+            asked = 0
+
+            def read_comments(self, ticket):
+                return [ifc.Comment(comment_id="C-1", author_id="a person",
+                                    at="t", body="a question", key=None),
+                        ifc.Comment(comment_id="C-2", author_id="harness-bot",
+                                    at="t", body="ours", key=None)]
+
+            def principal_account(self):
+                Stated.asked += 1
+                return "harness-bot"
+
+        findings = project.writer.drift(
+            project.gate.gated_tracker(Stated(project.remote_path)), "PROJ-1")
+        self.assertEqual([(found.remote_id, found.kind) for found in findings],
+                         [("C-2", "comment:no-key")])
+
+    def test_an_account_that_cannot_be_read_is_not_checked_never_nothing(self):
+        """LED-4#0: an unreadable identity is named, never "nothing found"."""
+        project = Project(Path(tempfile.mkdtemp(dir=self.tmp)))
+        self.addCleanup(project.close)
+
+        class Unknown(Remote):
+            def read_comments(self, ticket):
+                return [ifc.Comment(comment_id="C-1", author_id="someone",
+                                    at="t", body="a question", key=None)]
+
+            def principal_account(self):
+                return ""
+
+        findings = project.writer.drift(
+            project.gate.gated_tracker(Unknown(project.remote_path)), "PROJ-1")
+        self.assertEqual([found.kind for found in findings],
+                         ["comment:identity-unknown"])
+
+    def test_a_shared_login_flags_only_its_own_account_not_other_people(self):
+        """J-c (3): another person's keyless comment is ordinary, no state.
+
+        The credential is the owner's own account; only a keyless object whose
+        author **is** that account is unattributable.
+        """
+        project = Project(Path(tempfile.mkdtemp(dir=self.tmp)),
+                          owner_account="harness-bot")
+        self.addCleanup(project.close)
+
+        class People(Remote):
+            def read_comments(self, ticket):
+                return [ifc.Comment("C-1", "a person", "t", body="a question",
+                                    key=None),
+                        ifc.Comment("C-2", "another person", "t", body="hi",
+                                    key=None)]
+
+            def principal_account(self):
+                return "harness-bot"
+
+        findings = project.writer.drift(
+            project.gate.gated_tracker(People(project.remote_path)), "PROJ-1")
+        self.assertEqual(findings, [], findings)
+
+    def test_a_shared_login_is_one_state_not_a_finding_per_comment(self):
+        """LED-4#0 (r24): the credential is the owner's own account.
+
+        Every ordinary comment the owner writes is keyless, so a finding per
+        object would flag the owner's own words — one named state instead.
+        """
+        project = Project(Path(tempfile.mkdtemp(dir=self.tmp)),
+                          owner_account="harness-bot")
+        self.addCleanup(project.close)
+
+        class Shared(Remote):
+            def read_comments(self, ticket):
+                return [ifc.Comment("C-1", "harness-bot", "t", body="one",
+                                    key=None),
+                        ifc.Comment("C-2", "harness-bot", "t", body="two",
+                                    key=None),
+                        ifc.Comment("C-3", "a person", "t", body="q",
+                                    key=None)]
+
+            def principal_account(self):
+                return "harness-bot"
+
+        findings = project.writer.drift(
+            project.gate.gated_tracker(Shared(project.remote_path)), "PROJ-1")
+        self.assertEqual([(found.remote_id, found.kind) for found in findings],
+                         [("", "comment:owner-account")])
+        self.assertIn("writes with the owner's account", findings[0].why)
 
 
 class Crash(_Base):

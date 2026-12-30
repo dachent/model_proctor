@@ -1,0 +1,11 @@
+{
+  "at": "2026-12-28T14:57:00Z",
+  "code": "done_not_recorded",
+  "control": "ctl-s6-done-not-recorded",
+  "ran": "python packages/arguspilot/closure_drift.py --scene <scene.json> (S11f reviewer run at de4931d4, exit 1)",
+  "refused": true,
+  "reviewer": "outside reader, other model family",
+  "schema": "bvh.controls.reviewed/1",
+  "seed_sha256": "1a2365ce150b0a9416cb0e408f9a2a769e6a8acce0144b2caef11c417fb310df",
+  "violation": "Ticket PROJ-7 is in ledger state VERIFY (an intermediate verification state rather than CODING) while moved on the tracker to a non-DONE done-category word 'Closed' (instead of 'DONE'), with routes=[] \u2014 refused with done_not_recorded and exit 1."
+}

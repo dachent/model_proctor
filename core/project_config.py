@@ -40,6 +40,12 @@ import math
 import os
 import re
 import sys
+
+# 54: a command run inside a project writes nothing into it — set before the
+# first harness module is imported, or the import itself leaves __pycache__.
+if __name__ == "__main__":
+    sys.dont_write_bytecode = True
+
 import types
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -69,7 +75,7 @@ TOP_KEYS = ("schema", "project_id", "tracker", "code", "selection", "plan_home",
 #: What the ask filter (S9) reads: the shell the owner types in, what the agent
 #: can do itself, and the steps only the owner can take. All optional.
 OWNER_SHELLS = ("powershell", "cmd")
-TRACKER_KEYS = ("kind", "url", "project", "owner", "statuses",
+TRACKER_KEYS = ("kind", "url", "project", "owner", "statuses", "states",
                 "blocks_link", "blocker_wait")
 CODE_KEYS = ("host", "repo", "default_branch", "owner")
 SELECTION_KEYS = ("keys", "epic", "milestone")
@@ -79,22 +85,34 @@ VERIFICATION_KEYS = ("trusted_commands", "verify_timeout_s",
                      "stagnation_threshold", "max_dispatches",
                      "dispatch_timeout_s", "grace_s", "lanes")
 PUBLISH_KEYS = ("auto_publish_generated", "credential_profile")
-SETTINGS_KEYS = ("release_refs",)
+SETTINGS_KEYS = ("release_refs", "not_wanted")
 STATUS_KEYS = ("workable", "done", "held")
 
 TRACKER_KINDS = ("jira", "bitbucket", "github", "fixture")
 
 # R5: the key's shape per tracker kind, in one closed table, matched with
-# fullmatch. Jira allows an underscore and digits in the project part and up to
-# ten digits; Bitbucket and GitHub number their issues plainly.
+# fullmatch. The **alphabet** is the one source (r40): a Jira (and fixture) key is
+# an uppercase letter followed by letters, digits and underscores; Bitbucket and
+# GitHub number their issues plainly. **No length**: Jira's own key length is the
+# administrator's (2-10 by default, longer when a project declares it), and every
+# reader here either refuses something (a smart commit, a foreign key, a config
+# row) or validates a key -- both must be at least as wide as the platform, so a
+# bound in this table would refuse a key the platform processes.
 #: The kinds whose keys carry their project's own prefix (`PROJ-1`, `DEMO-7`).
 PREFIXED_KINDS = ("jira", "fixture")
 
+KEY_ALPHABET = {
+    "jira": r"[A-Z][A-Z0-9_]*",
+    "fixture": r"[A-Z][A-Z0-9_]*",
+    "bitbucket": r"[0-9]+",
+    "github": r"[0-9]+",
+}
+
 KEY_PATTERNS = {
-    "jira": r"[A-Z][A-Z0-9_]{0,9}-[0-9]{1,10}",
-    "fixture": r"[A-Z][A-Z0-9_]{0,9}-[0-9]{1,10}",
-    "bitbucket": r"[0-9]{1,10}",
-    "github": r"[0-9]{1,10}",
+    "jira": KEY_ALPHABET["jira"] + r"-[0-9]+",
+    "fixture": KEY_ALPHABET["fixture"] + r"-[0-9]+",
+    "bitbucket": KEY_ALPHABET["bitbucket"],
+    "github": KEY_ALPHABET["github"],
 }
 
 NAME_PATTERN = re.compile(r"[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*")
@@ -149,18 +167,32 @@ class Validated(dict):
 
     __setitem__ = _read_only
     __delitem__ = _read_only
+    __ior__ = _read_only
     update = _read_only
     pop = _read_only
     popitem = _read_only
     clear = _read_only
     setdefault = _read_only
 
+    def __reduce__(self):
+        # r36: a config is not pickled. Before this kind it was the proxy that
+        # refused; now the same refusal is said in words, at both ends.
+        raise TypeError("a validated config is read-only")
+
 
 def _frozen(value):
-    """Deep-freeze a config: read-only mappings and tuples all the way down."""
+    """Deep-freeze a config: read-only mappings and tuples all the way down.
+
+    r36: a nested mapping is the SAME read-only kind as the top level
+    (`Validated`, a dict subclass), not a `types.MappingProxyType` -- every reader
+    that asks `isinstance(block, dict)` before reading a block (the tracker's
+    names, its statuses, the holds, the checks, the limits) saw a proxy as "not a
+    mapping" and silently read nothing. Writes are refused at every depth by the
+    same overrides the top level has.
+    """
     if isinstance(value, dict):
-        return types.MappingProxyType({key: _frozen(item)
-                                       for key, item in value.items()})
+        return Validated({key: _frozen(item)
+                          for key, item in value.items()})
     if isinstance(value, (list, tuple)):
         return tuple(_frozen(item) for item in value)
     return value
@@ -455,7 +487,42 @@ def _tracker(config):
     tracker["blocker_wait"] = _whole(wait, "tracker.blocker_wait", low=1,
                                      high=MAX_BLOCKER_WAIT)
     tracker["statuses"] = statuses
+    if "states" in tracker:
+        tracker["states"] = _states(tracker["states"], statuses)
     return tracker
+
+
+def _states(value, statuses):
+    """`tracker.states`: {harness state: the platform's word} (r24 10).
+
+    Optional. A harness state without an entry stands for itself; one word for
+    two harness states is refused (the ticket's own word could not say which it
+    is), and the word `DONE` stands on must be one of the project's done
+    statuses -- a Done the board does not call done is not a Done.
+    """
+    if not isinstance(value, dict) or not value:
+        _shape("tracker.states", "is an object of harness state -> platform word")
+    import state_schema
+    out, by_word = {}, {}
+    for state, word in value.items():
+        if state not in state_schema.TICKET_STATES:
+            _shape("tracker.states", "%r is not a harness state %s"
+                   % (state, list(state_schema.TICKET_STATES)))
+        _text(word, "tracker.states[%r]" % (state,))
+        if word.strip().casefold() in by_word:
+            _shape("tracker.states", "%r and %r both stand on %r"
+                   % (by_word[word.strip().casefold()], state, word))
+        by_word[word.strip().casefold()] = state
+        out[str(state)] = word.strip()
+    done_word = out.get("DONE", "DONE")
+    done = {str(one).strip().casefold()
+            for one in (statuses or {}).get("done") or ()}
+    if done and done_word.casefold() not in done:
+        _shape("tracker.states",
+               "DONE stands on %r, which is not one of the project's done "
+               "statuses %s" % (done_word, sorted((statuses or {}).get("done")
+                                                  or ())))
+    return out
 
 
 def _url(value, where):
@@ -681,6 +748,26 @@ def _settings(config):
     if len(set(refs)) != len(refs):
         _shape("settings.release_refs", "names a ref twice")
     settings["release_refs"] = list(refs)
+    # CFG-2 / S3-O67: the settings the owner states as not wanted. A mandatory
+    # setting named here is REFUSED at the reading by name; it is never taken out
+    # of the check. The names are the preflight's own vocabulary, one source.
+    declared = settings.get("not_wanted", [])
+    if not isinstance(declared, list):
+        _shape("settings.not_wanted", "must be a list of setting names")
+    for name in declared:
+        _text(name, "settings.not_wanted")
+    if len(set(declared)) != len(declared):
+        _shape("settings.not_wanted", "names a setting twice")
+    if declared:
+        import settings_preflight
+        known = settings_preflight.known_settings()
+        for name in declared:
+            if name in known or name.startswith(settings_preflight.OWNER_ONLY):
+                continue
+            shown = _printable(name) or "a name that cannot be shown"
+            _shape("settings.not_wanted",
+                   "%r is not a setting the preflight reads" % (shown,))
+    settings["not_wanted"] = list(declared)
     return settings
 
 

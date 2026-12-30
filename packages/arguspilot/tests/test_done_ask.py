@@ -496,6 +496,119 @@ class Answer(Base):
         self.assertEqual(world.ledger.current_state(world.conn, "ticket",
                                                     TICKET), "INTEGRATE")
 
+    def test_a_done_named_through_the_code_host_is_refused(self):
+        """r31 (7a): only the owner's comment closes -- `<host>:comment:<id>`.
+
+        The old rule read the first word of the source, so a code host's own
+        merge id (`github:merge:PR-12`) passed as "not a merge" and applied DONE.
+        """
+        world = self.world()
+        world.issue()
+        for source in ("github:merge:PR-12", "bitbucket:pullrequest:12",
+                       "jira:issue:7", "github:pull:12"):
+            refused = self.assertRefused(done_ask.CLOSE_AT_OWN_MERGE,
+                                         world.do_close, source_id=source)
+            self.assertIn("comment", refused.detail)
+        self.assertEqual(world.tracker.keys, {})
+        self.assertEqual(world.ledger.current_state(world.conn, "ticket",
+                                                    TICKET), "INTEGRATE")
+
+    def test_a_pull_request_closed_without_a_merge_never_closes(self):
+        """r31 (7b): only an explicit merged fact counts, in both forms."""
+        for state in ("closed", "DECLINED", "SUPERSEDED"):
+            world = self.world()
+            world.issue()
+            as_dict = {"state": state, "head_sha": COMMIT}
+            self.assertRefused(done_ask.LANDED_NOT_MERGED, world.do_close,
+                               merged_pr=as_dict)
+            as_view = replace(world.merged_pr, state=state, merge_sha=None)
+            self.assertRefused(done_ask.LANDED_NOT_MERGED, world.do_close,
+                               merged_pr=as_view)
+            self.assertEqual(world.tracker.keys, {}, state)
+
+    def test_the_host_s_own_merged_fact_still_closes(self):
+        """What the adapters give for a merged PR: the merged word and the
+        landing commit (GitHub's `merged` and `merge_commit_sha`; Bitbucket's
+        `MERGED` and its `merge_commit`, null on a fast-forward)."""
+        world = self.world()
+        world.issue()
+        closed = world.do_close(merged_pr={"state": "merged",
+                                           "head_sha": COMMIT,
+                                           "merge_sha": COMMIT})
+        self.assertTrue(closed.confirmed, closed.as_dict())
+        other = self.world()
+        other.issue()
+        view = replace(other.merged_pr, state="MERGED", merge_sha=None)
+        self.assertTrue(other.do_close(merged_pr=view).confirmed,
+                        "the Bitbucket fast-forward was refused")
+        third = self.world()
+        third.issue()
+        self.assertTrue(third.do_close(merged_pr={
+            "state": "merged", "merged": True,
+            "head_sha": COMMIT}).confirmed)
+
+    def test_a_stated_unmerged_fact_always_refuses(self):
+        """r33 (1): `merged: false` is a fact that refuses, whatever else the
+        view states -- a merge commit is not a merged word."""
+        from types import SimpleNamespace
+        world = self.world()
+        world.issue()
+        facts = {"state": "merged", "head_sha": COMMIT, "merge_sha": COMMIT,
+                 "merged": False}
+        self.assertRefused(done_ask.LANDED_NOT_MERGED, world.do_close,
+                           merged_pr=facts)
+        view = SimpleNamespace(state="merged", head_sha=COMMIT,
+                               merge_sha=COMMIT, merged=False)
+        self.assertRefused(done_ask.LANDED_NOT_MERGED, world.do_close,
+                           merged_pr=view)
+
+    def test_facts_that_contradict_each_other_refuse(self):
+        """r33 (1): the closed set is the merged word; a flag against a
+        closed/declined word, and a merge commit with no merged word, refuse."""
+        world = self.world()
+        world.issue()
+        for facts in ({"state": "closed", "head_sha": COMMIT, "merged": True},
+                      {"state": "closed", "head_sha": COMMIT,
+                       "merge_sha": COMMIT},
+                      {"state": "DECLINED", "head_sha": COMMIT,
+                       "merge_sha": COMMIT},
+                      {"state": "closed", "head_sha": COMMIT}):
+            self.assertRefused(done_ask.LANDED_NOT_MERGED, world.do_close,
+                               merged_pr=facts)
+
+
+class SceneClose(Base):
+    """r31 (7): the same two rules through `--scene`, the shipped entry point."""
+
+    def test_a_replay_does_not_apply_a_done_named_through_the_code_host(self):
+        result = done_ask.run_scene({
+            "case": "replay",
+            "rows": [{"type": "pr.open", "ticket": "PROJ-7", "pr": 12},
+                     {"type": "ticket.done", "ticket": "PROJ-7",
+                      "source": "github:merge:PR-12", "pr": 12}]})
+        self.assertIn(done_ask.CLOSE_AT_OWN_MERGE,
+                      [one["code"] for one in result["refused"]])
+        self.assertEqual(result["state"], {})
+
+    def test_a_replay_still_applies_the_owner_s_own_comment(self):
+        result = done_ask.run_scene({
+            "case": "replay",
+            "rows": [{"type": "pr.open", "ticket": "PROJ-7", "pr": 12},
+                     {"type": "ticket.done", "ticket": "PROJ-7",
+                      "source": "jira:comment:1001", "pr": 12}]})
+        self.assertEqual(result["state"], {"PROJ-7": "DONE"})
+        self.assertEqual(result["refused"], [])
+
+    def test_a_closed_pull_request_in_the_scene_close_is_refused(self):
+        scene = {"case": "close", "description": BODY,
+                 "receipts": [{"id": "R-1", "acceptance_item": RULE},
+                              {"id": "R-2", "acceptance_item": GREEN}],
+                 "verdict": dict(PASS), "residual": [],
+                 "merged_pr": {"state": "closed", "head_sha": COMMIT}}
+        with self.assertRaises(done_ask.DoneRefused) as caught:
+            done_ask.run_scene(scene)
+        self.assertEqual(caught.exception.code, done_ask.LANDED_NOT_MERGED)
+
 
 class Ask(Base):
     def test_the_ask_is_delivered_through_the_live_adapter(self):
@@ -537,8 +650,23 @@ class Ask(Base):
         again = world.do_ask([TICKET, SECOND])
         self.assertTrue(again.delivered, again.as_dict())
         asks = [one for one in world.tracker.comments[TICKET]
-                if (one.body or "").startswith("comment: %s" % TICKET)]
+                if "landed commit:" in (one.body or "") or "comment: %s" % TICKET in (one.body or "")]
         self.assertEqual(len(asks), 1)
+
+    def test_the_ask_names_the_kind_of_comment_the_governor_can_read(self):
+        # r25 (6a): a restricted comment is invisible to the governor's
+        # credential; the ask says, in the ask itself, which comment to use.
+        world = self.world(tickets={TICKET: {"state": "INTEGRATE"}},
+                           receipts=[{"id": "R-1", "acceptance_item": RULE,
+                                      "ticket": TICKET},
+                                     {"id": "R-2", "acceptance_item": GREEN,
+                                      "ticket": TICKET}])
+        world.issue(TICKET)
+        ask = world.do_ask([TICKET])
+        self.assertTrue(ask.delivered, ask.as_dict())
+        body = [one.body for one in world.tracker.comments[TICKET]
+                if "landed commit:" in (one.body or "") or "comment: %s" % TICKET in (one.body or "")][-1]
+        self.assertIn("not one restricted to a group or role", body)
 
     def test_a_batch_with_one_unrecorded_ticket_writes_nothing(self):
         world = self.world(tickets={TICKET: {"state": "INTEGRATE"},
@@ -550,6 +678,28 @@ class Ask(Base):
         self.assertEqual(world.tracker.keys, {})
 
 
+class MappedWord(Base):
+    """r25 (2): the project's word for DONE is "Done", and observe knows it."""
+
+    def test_a_done_in_the_project_s_word_is_seen_as_done(self):
+        world = self.world()
+        world.issue()
+        world.tracker.platform_word = lambda state: {"DONE": "Done"}.get(
+            str(state), str(state))
+        world.tracker.tickets[TICKET] = ifc.TicketView(TICKET, "Done", 2,
+                                                       title=TICKET, body=BODY)
+        seen = world.done.observe(TICKET)
+        self.assertNotEqual(seen.why, "not Done yet", seen)
+
+    def test_another_word_is_still_not_done(self):
+        world = self.world()
+        world.issue()
+        world.tracker.platform_word = lambda state: {"DONE": "Done"}.get(
+            str(state), str(state))
+        seen = world.done.observe(TICKET)
+        self.assertEqual(seen.why, "not Done yet", seen)
+
+
 class ItemText(Base):
     """At the ask, each item's text is compared with the ticket read then."""
 
@@ -559,7 +709,7 @@ class ItemText(Base):
 
     def assertNothingPosted(self, world):
         asks = [one for one in world.tracker.comments[TICKET]
-                if (one.body or "").startswith("comment: %s" % TICKET)]
+                if "landed commit:" in (one.body or "") or "comment: %s" % TICKET in (one.body or "")]
         self.assertEqual(asks, [], "an ask was posted")
         rows = world.conn.execute(
             "SELECT COUNT(*) FROM remote_write_intents WHERE kind='comment'"
@@ -615,7 +765,7 @@ class ItemText(Base):
         ask = world.do_ask(TICKET)
         self.assertTrue(ask.delivered, ask.as_dict())
         posted = [one.body for one in world.tracker.comments[TICKET]
-                  if (one.body or "").startswith("comment: %s" % TICKET)]
+                  if "landed commit:" in (one.body or "") or "comment: %s" % TICKET in (one.body or "")]
         self.assertEqual(len(posted), 1)
         self.assertIn("- %s — receipt R-1" % RULE, posted[0])
         self.assertIn("- %s — receipt R-2" % GREEN, posted[0])
@@ -721,6 +871,15 @@ class SpeakAgain(Base):
         self.assertRefused(done_ask.OWNER_SPOKE_AGAIN, world.do_close)
         self.assertEqual(world.tracker.keys, {})
 
+    def test_the_owner_s_edited_answer_line_is_named_not_silent(self):
+        """r30: an edit of the answer comment itself is refused by name."""
+        world = self.world()
+        world.issue()
+        # the owner edits the very comment that carried the line, before the close
+        world.set_answer(done_ask.done_line(TICKET, "0" * 64))
+        refused = self.assertRefused(done_ask.ANSWER_OLD_RECORD, world.do_close)
+        self.assertIn("earlier ask", refused.detail)
+
     def test_a_later_same_line_is_the_same_yes(self):
         # READ7-C F1 (the rule changed on purpose): the same DONE line again is
         # the same yes, not a new word — the close lands, on the newest comment,
@@ -768,6 +927,20 @@ class Residuals(Base):
         self.assertEqual(world.tracker.keys, {})
         self.assertEqual(world.ledger.current_state(world.conn, "ticket",
                                                     TICKET), "INTEGRATE")
+
+    def test_an_owner_that_became_done_after_the_record_is_unowned(self):
+        """r33 (3): the owner is asked again at the close, not only at issue."""
+        world = self.world()
+        world.issue()
+        world.store.record_finding(world.conn, "F-1", TICKET, "review", "red",
+                                   owner_ticket=SECOND,
+                                   at=closure_record.SCENE_NOW)
+        world.conn.execute("UPDATE tickets SET state='DONE' WHERE key=?",
+                           (SECOND,))
+        world.conn.commit()
+        refused = self.assertRefused(done_ask.RESIDUAL_UNOWNED, world.do_close)
+        self.assertIn("F-1", refused.detail)
+        self.assertEqual(world.tracker.keys, {})
 
     def test_a_residual_owned_by_the_closing_ticket_is_unowned(self):
         world = self.world()
@@ -1005,8 +1178,9 @@ class Moved(Base):
         self.assertEqual(len(findings), 1)
         self.assertIn("record", findings[0].summary.lower())
         pages = [one for one in world.tracker.comments[TICKET]
-                 if (one.body or "").startswith("comment: %s" % TICKET)
-                 and "finding" in (one.body or "")]
+                 if "finding" in (one.body or "")
+                 and ("closed while a fact" in (one.body or "")
+                      or "landed commit:" in (one.body or ""))]
         self.assertTrue(pages, "no page named the finding")
 
     def test_a_verdict_that_moves_during_the_call_closes_with_a_finding(self):
@@ -1049,19 +1223,21 @@ class WholeAsk(Base):
         record = issued.record
         self.do_ask_delivers(world)
         body = [one for one in world.tracker.comments[TICKET]
-                if (one.body or "").startswith("comment: %s" % TICKET)][-1].body
+                if "landed commit:" in (one.body or "") or "comment: %s" % TICKET in (one.body or "")][-1].body
         expected = "\n".join([
-            "comment: %s " % TICKET,
+            "",
             "landed commit: %s" % record.landed_commit,
             "verdict: PASS",
             "acceptance items:",
             "- %s — receipt R-1" % closure_record.SCENE_RULE,
             "- the suite is green — receipt R-2",
             "",
-            "Answer in one comment on this ticket, from the owner account, "
-            "whose whole text is the next line and nothing else; a quote, a "
-            "code block, a list mark or one other word is not an answer, and a "
-            "comment of yours after it is the answer instead:",
+            "Answer in one comment on this ticket, from the owner account, in a "
+            "normal comment -- not one restricted to a group or role, which this "
+            "governor's credential cannot read: its whole text is the next line "
+            "and nothing else; a quote, a code block, a list mark or one other "
+            "word is not an answer, and a comment of yours after it is the "
+            "answer instead:",
             "DONE %s %s" % (TICKET, record.record_hash),
             done_ask.ask_key(TICKET, record.record_hash),
         ])

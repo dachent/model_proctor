@@ -205,9 +205,10 @@ class Base(unittest.TestCase):
             str(self.dir / "origin.git"))
         return target
 
-    def finding(self, finding_id="F-1", owner=None, ticket=TICKET):
+    def finding(self, finding_id="F-1", owner=None, ticket=TICKET,
+                source="runner"):
         return self.store.record_finding(
-            self.conn, finding_id, ticket, "runner", "the suite is red",
+            self.conn, finding_id, ticket, source, "the suite is red",
             owner_ticket=owner, at=NOW)
 
     def incident(self, incident_id="I-1", lane=LANE):
@@ -317,8 +318,10 @@ class Residual(Base):
         self.assertTrue(result.usable)
 
     def test_a_closed_finding_with_a_reason_holds_nothing(self):
-        self.finding("F-1", owner=None)
-        self.store.close_finding(self.conn, "F-1", "lead",
+        # r35: only a council finding is closed by a reason, so that is the one
+        # this node closes; a runner finding stays open and holds (its own node)
+        self.finding("C-1", owner=None, source="council")
+        self.store.close_finding(self.conn, "C-1", "lead",
                                  "not a defect; accepted", expected_revision=1)
         result = self.check()
         self.assertEqual(result.residuals, ())

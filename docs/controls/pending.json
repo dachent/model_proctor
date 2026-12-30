@@ -1390,8 +1390,8 @@
       "codes": [
         "document_shape"
       ],
-      "acceptance_test": "core/tests/test_quarantine.py::Shape::test_a_run_row_that_is_not_an_object_is_document_shape",
-      "reason": "plan 4.3 S4: the path that ships this control refuses document_shape through quarantine.py; the module itself is a library or a check CLI that prints no code a seed could name"
+      "acceptance_test": "core/tests/test_quarantine_codes.py::QuarantineCodes::test_document_shape",
+      "reason": "S3-O31: the node raises exactly document_shape on the shipped path (red with the raise cut); the earlier name was the nearest node, not this code"
     },
     {
       "id": "ctl-quarantine-duplicate-test-rows",
@@ -1401,8 +1401,8 @@
       "codes": [
         "duplicate_test_rows"
       ],
-      "acceptance_test": "core/tests/test_quarantine.py::History::test_the_same_test_twice_is_refused",
-      "reason": "plan 4.3 S4: the path that ships this control refuses duplicate_test_rows through quarantine.py; the module itself is a library or a check CLI that prints no code a seed could name"
+      "acceptance_test": "core/tests/test_quarantine_codes.py::QuarantineCodes::test_duplicate_test_rows",
+      "reason": "S3-O31: the node raises exactly duplicate_test_rows on the shipped path (red with the raise cut); the earlier name was the nearest node, not this code"
     },
     {
       "id": "ctl-quarantine-history-empty",
@@ -1412,8 +1412,8 @@
       "codes": [
         "history_empty"
       ],
-      "acceptance_test": "core/tests/test_quarantine.py::History::test_an_empty_history_is_refused",
-      "reason": "plan 4.3 S4: the path that ships this control refuses history_empty through quarantine.py; the module itself is a library or a check CLI that prints no code a seed could name"
+      "acceptance_test": "core/tests/test_quarantine_codes.py::QuarantineCodes::test_history_empty",
+      "reason": "S3-O31: the node raises exactly history_empty on the shipped path (red with the raise cut); the earlier name was the nearest node, not this code"
     },
     {
       "id": "ctl-quarantine-run-outcome-unknown",
@@ -1423,8 +1423,8 @@
       "codes": [
         "run_outcome_unknown"
       ],
-      "acceptance_test": "core/tests/test_quarantine.py::History::test_an_unknown_outcome_is_refused",
-      "reason": "plan 4.3 S4: the path that ships this control refuses run_outcome_unknown through quarantine.py; the module itself is a library or a check CLI that prints no code a seed could name"
+      "acceptance_test": "core/tests/test_quarantine_codes.py::QuarantineCodes::test_run_outcome_unknown",
+      "reason": "S3-O31: the node raises exactly run_outcome_unknown on the shipped path (red with the raise cut); the earlier name was the nearest node, not this code"
     },
     {
       "id": "ctl-quarantine-serial-entry-duplicate",
@@ -1434,8 +1434,8 @@
       "codes": [
         "serial_entry_duplicate"
       ],
-      "acceptance_test": "core/tests/test_quarantine.py::List::test_two_entries_for_one_test_are_refused",
-      "reason": "plan 4.3 S4: the path that ships this control refuses serial_entry_duplicate through quarantine.py; the module itself is a library or a check CLI that prints no code a seed could name"
+      "acceptance_test": "core/tests/test_quarantine_codes.py::QuarantineCodes::test_serial_entry_duplicate",
+      "reason": "audit-jc6: the node below is proven — the code's own literal replaced, the named node alone `FAILED (failures=1)`; the row stays pending until the module ships an entry point"
     },
     {
       "id": "ctl-quarantine-serial-list-unreadable",
@@ -1445,8 +1445,8 @@
       "codes": [
         "serial_list_unreadable"
       ],
-      "acceptance_test": "core/tests/test_quarantine.py::List::test_a_missing_serial_list_is_refused_not_read_as_empty",
-      "reason": "plan 4.3 S4: the path that ships this control refuses serial_list_unreadable through quarantine.py; the module itself is a library or a check CLI that prints no code a seed could name"
+      "acceptance_test": "core/tests/test_quarantine_codes.py::QuarantineCodes::test_serial_list_unreadable",
+      "reason": "audit-jc6: the node below is proven — the code's own literal replaced, the named node alone `FAILED (failures=1)`; the row stays pending until the module ships an entry point"
     },
     {
       "id": "ctl-remote-writes-illegal-transition",
@@ -2221,10 +2221,10 @@
       "requirement": "STO-3",
       "module": "core/paths.py",
       "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_paths.py::PathResolveTest::test_custody_delete_and_overwrite_refused",
+      "acceptance_test": "core/tests/test_paths.py::CustodyManifestTest::test_a_governor_delete_without_a_manifest_diff_is_refused",
       "codes": [],
       "raises": "PathRefused",
-      "reason": "plan 4.3 S7a: custody writes are refused on the governor's and the state service's write path; a delete or overwrite is PathRefused"
+      "reason": "plan 4.3 S7a / plan row 12: custody holds the cited evidence with its manifest, so a governor delete or rename in custody without the manifest diff naming it is refused with the reason custody_manifest_no_diff (PathRefused, carried in the message like every code of this module, which the derivation walk cannot see); an agent write is refused earlier as gov_only"
     },
     {
       "id": "ctl-sto-4-child-home-credentials",
@@ -3602,6 +3602,215 @@
       ],
       "acceptance_test": "packages/arguspilot/tests/test_s11f_b.py::PublishCount::test_a_config_that_names_a_count_gets_no_permission_without_one",
       "reason": "no seed: the publish gate reads its config from a commit and hashes an artifact on disk, which core/seed_runner.build_tree cannot build (the module's own note). The count wire S11f added is exercised through publish_gate.decide over a real corpus, a real count script and a typed record in packages/arguspilot/tests/test_s11f_b.py, and its config side through counts.py's own live rows; the id stays pending until a seed can make a commit"
+    },
+    {
+      "id": "ctl-seed-runner-files-from-no-root",
+      "module": "core/seed_runner.py",
+      "owner_step": "S3",
+      "requirement": "CTL-1",
+      "codes": [
+        "files_from_no_root"
+      ],
+      "acceptance_test": "core/tests/test_control_registry.py::FilesFrom::test_no_root_no_files_from",
+      "reason": "47: the registry refuses a `files_from` row it cannot resolve to a repository before any run (`control_registry --check`), so a checked tree never reaches the runner's own guard; the unit test names it, and no seed reaches it without a tree built by hand"
+    },
+    {
+      "id": "ctl-owner-count-scan-required",
+      "module": "core/owner_count.py",
+      "owner_step": "S3",
+      "requirement": "LED-6",
+      "codes": [
+        "scan_required"
+      ],
+      "acceptance_test": "core/tests/test_owner_count.py::Codes::test_scan_required_is_the_code_of_a_close_with_no_screener",
+      "reason": "audit-jc6: the node below is proven — the code's own literal replaced, the named node alone `FAILED (failures=1)`; the row stays pending until the module ships an entry point"
+    },
+    {
+      "id": "ctl-owner-count-staging-held",
+      "module": "core/owner_count.py",
+      "owner_step": "S3",
+      "requirement": "LED-6",
+      "codes": [
+        "staging_held"
+      ],
+      "acceptance_test": "core/tests/test_owner_count.py::Codes::test_staging_held_is_the_code_of_a_file_another_close_holds",
+      "reason": "audit-jc6: the node below is proven — the code's own literal replaced, the named node alone `FAILED (failures=1)`; the row stays pending until the module ships an entry point"
+    },
+    {
+      "id": "ctl-owner-count-staging-unreadable",
+      "module": "core/owner_count.py",
+      "owner_step": "S3",
+      "requirement": "LED-6",
+      "codes": [
+        "staging_unreadable"
+      ],
+      "acceptance_test": "core/tests/test_owner_count.py::Codes::test_staging_unreadable_is_the_code_of_a_staged_file_that_changed",
+      "reason": "audit-jc6: the node below is proven — the code's own literal replaced, the named node alone `FAILED (failures=1)`; the row stays pending until the module ships an entry point"
+    },
+    {
+      "id": "ctl-owner-count-staging-unusable",
+      "module": "core/owner_count.py",
+      "owner_step": "S3",
+      "requirement": "LED-6",
+      "codes": [
+        "staging_unusable"
+      ],
+      "acceptance_test": "core/tests/test_owner_count.py::Codes::test_staging_unusable_is_the_code_of_a_root_that_cannot_hold_it",
+      "reason": "audit-jc6: the node below is proven — the code's own literal replaced, the named node alone `FAILED (failures=1)`; the row stays pending until the module ships an entry point"
+    },
+    {
+      "id": "ctl-quarantine-serial-run-other-head",
+      "module": "core/quarantine.py",
+      "owner_step": "S3",
+      "requirement": "CTL-5",
+      "codes": [
+        "serial_run_other_head"
+      ],
+      "acceptance_test": "core/tests/test_quarantine_codes.py::QuarantineCodes::test_serial_run_other_head",
+      "reason": "audit-jc6: the node below is proven — the code's own literal replaced, the named node alone `FAILED (failures=1)`; the row stays pending until the module ships an entry point"
+    },
+    {
+      "id": "ctl-quarantine-serial-run-other-list",
+      "module": "core/quarantine.py",
+      "owner_step": "S3",
+      "requirement": "CTL-5",
+      "codes": [
+        "serial_run_other_list"
+      ],
+      "acceptance_test": "core/tests/test_quarantine_codes.py::QuarantineCodes::test_serial_run_other_list",
+      "reason": "audit-jc6: the node below is proven — the code's own literal replaced, the named node alone `FAILED (failures=1)`; the row stays pending until the module ships an entry point"
+    },
+    {
+      "id": "ctl-quarantine-serial-run-tracked",
+      "module": "core/quarantine.py",
+      "owner_step": "S3",
+      "requirement": "CTL-5",
+      "codes": [
+        "serial_run_tracked"
+      ],
+      "acceptance_test": "core/tests/test_quarantine_codes.py::QuarantineCodes::test_serial_run_tracked",
+      "reason": "audit-jc6: the node below is proven — the code's own literal replaced, the named node alone `FAILED (failures=1)`; the row stays pending until the module ships an entry point"
+    },
+    {
+      "id": "ctl-quarantine-serial-run-unbound",
+      "module": "core/quarantine.py",
+      "owner_step": "S3",
+      "requirement": "CTL-5",
+      "codes": [
+        "serial_run_unbound"
+      ],
+      "acceptance_test": "core/tests/test_quarantine_codes.py::QuarantineCodes::test_serial_run_unbound",
+      "reason": "audit-jc6: the node below is proven — the code's own literal replaced, the named node alone `FAILED (failures=1)`; the row stays pending until the module ships an entry point"
+    },
+    {
+      "id": "ctl-quarantine-serial-run-undecided",
+      "module": "core/quarantine.py",
+      "owner_step": "S3",
+      "requirement": "CTL-5",
+      "codes": [
+        "serial_run_undecided"
+      ],
+      "acceptance_test": "core/tests/test_quarantine_codes.py::QuarantineCodes::test_serial_run_undecided",
+      "reason": "audit-jc6: the node below is proven — the code's own literal replaced, the named node alone `FAILED (failures=1)`; the row stays pending until the module ships an entry point"
+    },
+    {
+      "id": "ctl-quarantine-serial-run-unreadable",
+      "module": "core/quarantine.py",
+      "owner_step": "S3",
+      "requirement": "CTL-5",
+      "codes": [
+        "serial_run_unreadable"
+      ],
+      "acceptance_test": "core/tests/test_quarantine_codes.py::QuarantineCodes::test_serial_run_unreadable",
+      "reason": "audit-jc6: the node below is proven — the code's own literal replaced, the named node alone `FAILED (failures=1)`; the row stays pending until the module ships an entry point"
+    },
+    {
+      "id": "ctl-serial-run-serial-archive-failed",
+      "module": "core/serial_run.py",
+      "owner_step": "S3",
+      "requirement": "CTL-5",
+      "codes": [
+        "serial_archive_failed"
+      ],
+      "acceptance_test": "core/tests/test_quarantine_codes.py::SerialRunCodes::test_serial_archive_failed",
+      "reason": "audit-jc6: the node below is proven — the code's own literal replaced, the named node alone `FAILED (failures=1)`; the row stays pending until the module ships an entry point"
+    },
+    {
+      "id": "ctl-serial-run-serial-command-failed",
+      "module": "core/serial_run.py",
+      "owner_step": "S3",
+      "requirement": "CTL-5",
+      "codes": [
+        "serial_command_failed"
+      ],
+      "acceptance_test": "core/tests/test_quarantine_codes.py::SerialRunCodes::test_serial_command_failed",
+      "reason": "audit-jc6: the node below is proven — the code's own literal replaced, the named node alone `FAILED (failures=1)`; the row stays pending until the module ships an entry point"
+    },
+    {
+      "id": "ctl-serial-run-serial-command-invalid",
+      "module": "core/serial_run.py",
+      "owner_step": "S3",
+      "requirement": "CTL-5",
+      "codes": [
+        "serial_command_invalid"
+      ],
+      "acceptance_test": "core/tests/test_quarantine_codes.py::SerialRunCodes::test_serial_command_invalid",
+      "reason": "audit-jc6: the node below is proven — the code's own literal replaced, the named node alone `FAILED (failures=1)`; the row stays pending until the module ships an entry point"
+    },
+    {
+      "id": "ctl-serial-run-serial-commit-missing",
+      "module": "core/serial_run.py",
+      "owner_step": "S3",
+      "requirement": "CTL-5",
+      "codes": [
+        "serial_commit_missing"
+      ],
+      "acceptance_test": "core/tests/test_quarantine_codes.py::SerialRunCodes::test_serial_commit_missing",
+      "reason": "audit-jc6: the node below is proven — the code's own literal replaced, the named node alone `FAILED (failures=1)`; the row stays pending until the module ships an entry point"
+    },
+    {
+      "id": "ctl-serial-run-serial-entry-not-under-head",
+      "module": "core/serial_run.py",
+      "owner_step": "S3",
+      "requirement": "CTL-5",
+      "codes": [
+        "serial_entry_not_under_head"
+      ],
+      "acceptance_test": "core/tests/test_quarantine_codes.py::SerialRunCodes::test_serial_entry_not_under_head",
+      "reason": "audit-jc6: the node below is proven — the code's own literal replaced, the named node alone `FAILED (failures=1)`; the row stays pending until the module ships an entry point"
+    },
+    {
+      "id": "ctl-serial-run-serial-record-unwritable",
+      "module": "core/serial_run.py",
+      "owner_step": "S3",
+      "requirement": "CTL-5",
+      "codes": [
+        "serial_record_unwritable"
+      ],
+      "acceptance_test": "core/tests/test_quarantine_codes.py::SerialRunCodes::test_serial_record_unwritable",
+      "reason": "audit-jc6: the node below is proven — the code's own literal replaced, the named node alone `FAILED (failures=1)`; the row stays pending until the module ships an entry point"
+    },
+    {
+      "id": "ctl-serial-run-serial-repo-unreadable",
+      "module": "core/serial_run.py",
+      "owner_step": "S3",
+      "requirement": "CTL-5",
+      "codes": [
+        "serial_repo_unreadable"
+      ],
+      "acceptance_test": "core/tests/test_quarantine_codes.py::SerialRunCodes::test_serial_repo_unreadable",
+      "reason": "audit-jc6: the node below is proven — the code's own literal replaced, the named node alone `FAILED (failures=1)`; the row stays pending until the module ships an entry point"
+    },
+    {
+      "id": "ctl-serial-run-serial-run-timeout",
+      "module": "core/serial_run.py",
+      "owner_step": "S3",
+      "requirement": "CTL-5",
+      "codes": [
+        "serial_run_timeout"
+      ],
+      "acceptance_test": "core/tests/test_quarantine_codes.py::SerialRunCodes::test_serial_run_timeout",
+      "reason": "audit-jc6: the node below is proven — the code's own literal replaced, the named node alone `FAILED (failures=1)`; the row stays pending until the module ships an entry point"
     }
   ]
 }

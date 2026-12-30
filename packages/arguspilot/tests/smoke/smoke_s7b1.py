@@ -312,8 +312,12 @@ def child_env(tmp, clock_offset=None, extra=()):
 
 
 def command(config_path, once=True):
-    return [sys.executable, "-B", str(TICK), "--config", str(config_path)] + \
-        (["--once"] if once else ["--interval", "3600"])
+    """The governor's own start, as shipped: `py_start`'s flags, then the tick."""
+    import py_start
+    return py_start.start(sys.executable, TICK,
+                          ["--config", str(config_path)]
+                          + (["--once"] if once else
+                             ["--interval", "3600"]))
 
 
 def run(config_path, tmp, timeout=180, clock_offset=None, extra=()):
@@ -669,6 +673,63 @@ def _queue(case, count, tag="a0"):
 
 
 # -- the hang: one suspended governor, one second governor ------------------
+# -- the remote-write kinds a tick writes, measured or named ----------------
+#: The kinds a governor *tick* writes (the stages that call the writer). Only the
+#: ones this process world can be made to write are measured here; a kind whose
+#: stage needs a world fact the scripted smoke has not got is named with the
+#: fact, and a kind no tick writes at all is named with its owner.
+TICK_WRITE_KINDS = ("page", "comment", "field_write", "approval",
+                    "status_write")
+#: What this world writes, per kind, and why (None: named, not simulated).
+MEASURED = {"page": "a release change: the tick's own page path"}
+NOT_REACHED_HERE = {
+    "comment": "the done ask is written when a landed run has its receipt; the "
+               "scripted lane never lands, so no tick here reaches it",
+    "field_write": "the closure record is written for a landed run; the scripted "
+                   "lane never lands",
+    "approval": "the kill is shown on the file-backed double "
+                "(`test_e2eb_writer_kills`): one `governor-bar` check, one row, "
+                "and the row can never end CONFIRMED -- `_approval_found` states "
+                "no content hash and the writer confirms only on one; the repair "
+                "is the lead's to rule",
+    "status_write": "a tick's status write is the bar's findings check, on the "
+                    "same stage as `approval`; the file-backed world writes no "
+                    "findings check (the bar's decide answers no finding here)",
+}
+#: Kinds of the writer's table no tick writes: each one's owner is named.
+NO_TICK_KIND = {
+    "push": "the train's own push (MRG-3's accepted exception), not a tick",
+    "pr_open": "the train opens the batch PR, not a tick",
+    "pr_merge": "the train merges a batch, not a tick",
+    "plan_publish": "the planner publishes a plan (PLN-3), not this tick's stage",
+    "prompt": "a prompt belongs to the session host, not to a tracker write of "
+              "the tick",
+    "anchor_post": "the anchor has its own command; no stage of the tick posts it",
+    "custody_export": "the custody export runs when a session ends, not from a "
+                      "tick",
+}
+
+
+def kill_kind(kind, args):
+    """One remote-write kind, killed as a governor *process*: measured or named.
+
+    `page` is measured with the `remote` case (the process killed after the
+    comment lands and before its reply is read; the restart settles the key by
+    the one lookup, leaving one object and one completed row). Every other kind
+    of the tick's five is named with the world fact this smoke has not got, and
+    every kind no tick writes is named with its owner — never simulated.
+    """
+    if kind in MEASURED:
+        case, measured = run_case(1, "remote", args.seed, args)
+        return dict(measured, kind=kind, state="measured",
+                    how=MEASURED[kind], faults=list(case.faults))
+    if kind in NOT_REACHED_HERE:
+        return {"kind": kind, "state": "named", "why": NOT_REACHED_HERE[kind]}
+    if kind in NO_TICK_KIND:
+        return {"kind": kind, "state": "no_tick", "why": NO_TICK_KIND[kind]}
+    raise LookupError("%r is not in the writer's table this leg covers" % (kind,))
+
+
 def run_hang(args):
     case = Case(9000, "hang", args.seed, machine=getattr(args, "machine", False))
     measured = {"kind": "hang"}

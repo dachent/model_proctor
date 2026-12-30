@@ -16,18 +16,24 @@ word, so one sentence cannot pass on another's evidence:
     environment **before** the seat's profile was read (a leg authenticates with
     what its profile says, never with what the launcher happened to inherit);
   * ``switch_refused`` -- an in-place model change under a profile that is
-    itself model-scoped: detected from the wire, recorded, and refused;
+    itself model-scoped: seen at the seat's next start, recorded, and refused
+    (the lane is resumed from the ledger);
   * ``switch_detected`` / ``UNPROVEN`` -- the same change under a profile that
-    is not model-scoped: detected and recorded, not prevented (R9/R20), and
-    recorded ``UNPROVEN`` while no replayed comparison justifies it.
+    is not model-scoped: recorded, not prevented (R9/R20), and recorded
+    ``UNPROVEN`` while no replayed comparison justifies it.
 
 The model roster is **supplied** by the caller: the live catalog is read through
 the shipped catalog reader by the process that dispatches, not imported here.
 The governor loads nothing outside its own release (STO-1 R9), and a leg with no
 roster to check it against is refused, never assumed alive.
 
-The wire is read through ``scripts/extract_log.py`` -- the one wire parser
-(wirewatch's own rule: never a second one).
+**An in-place change** (finding 36: this control had no caller) is seen where the
+product really sees a seat's model: at the seat's next start, against the ledger's
+own record of the model that last ran there. The preflight's answer is the model
+that will run; a `model_recorded` row is the model that ran; a detected change's
+`observed` is what ran after it; a refused change leaves the recorded model
+standing. The same change seen on two starts is one record: the first refused row
+is read back as the standing model, and the first detected row's `observed` is.
 
 Stdlib only, Python 3.10.
 """
@@ -46,7 +52,6 @@ import interfaces as ifc  # noqa: E402
 INTERFACE = "Seats"
 ORCHESTRATOR = "orchestrator"
 UNPROVEN = "UNPROVEN"
-REPLAYED = "REPLAYED"
 #: The order the preflight does its three steps in, recorded so a swapped order
 #: is visible in the record and not only in a reader of the code (AC7).
 ORDER = ("clear_inherited", "profile", "legs")
@@ -431,92 +436,100 @@ def _gate_state(lock):
     return "not_supplied" if lock is None else "checked"
 
 
-def observe_model(wire_paths, extractor=None):
-    """(the model the wire last names, its source, the rows read).
-
-    One parser: `scripts/extract_log.extract_file`, the wirewatch extractor.
-    A wire that names no model is reported as such, never guessed.
-    """
-    read = extractor or _extractor()
-    if isinstance(wire_paths, (str, bytes)) or not isinstance(
-            wire_paths, (list, tuple)):
-        raise SeatRefused("observe_model", ifc.ARGUMENT_MISSING,
-                          "the wires are a list of paths, not %r"
-                          % (type(wire_paths).__name__,))
-    paths = [str(path) for path in wire_paths]
-    if not paths:
-        raise SeatRefused("observe_model", ifc.ARGUMENT_MISSING,
-                          "no wire to read")
-    last, rows, sources = None, 0, []
-    for path in sorted(paths):
+def seat_rows(conn, seat):
+    """The seat's rows, newest first: what the ledger says happened to it."""
+    import json
+    try:
+        rows = conn.execute("SELECT payload FROM events WHERE "
+                            "entity_type='seat' AND entity_id=? ORDER BY seq DESC",
+                            (str(seat),)).fetchall()
+    except Exception:                      # noqa: BLE001 - no store, no record
+        return []
+    out = []
+    for row in rows:
         try:
-            facts, _coverage = read(path)
-        except (OSError, ValueError) as exc:
-            raise SeatRefused(
-                "observe_model", ifc.CHECK_REFUSED,
-                "%s cannot be read (%s)" % (path, type(exc).__name__)) from None
-        sources.append(str(facts.get("source") or path))
-        for row in facts.get("model_aliases") or ():
-            rows += 1
-            last = row
-    model = None
-    if isinstance(last, dict):
-        model = (last.get("alias") or last.get("model") or None)
-    return model, (sources[-1] if sources else ""), rows
+            body = json.loads(row["payload"] or "{}")
+        except (TypeError, ValueError):
+            continue
+        if isinstance(body, dict):
+            out.append(body)
+    return out
 
 
-def _extractor():
-    """The repository's one wire parser, loaded by path (scripts/ is not a package)."""
-    import importlib.util
-    path = os.path.join(_REPO, "scripts", "extract_log.py")
-    if not os.path.isfile(path):
-        raise SeatRefused("observe_model", ifc.CHECK_REFUSED,
-                          "the wire extractor is not beside this module: %s"
-                          % (path,))
-    spec = importlib.util.spec_from_file_location("_seats_extract_log", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module.extract_file
+def recorded_model(conn, seat):
+    """The model the ledger records for this seat: the one that ran.
 
-
-def switch(name, *, table, expected, wire_paths, replay=None, extractor=None,
-           at=None):
-    """An in-place seat change: detected from the wire, recorded, and scoped.
-
-    Refused only where the seat's own profile is model-scoped (R9/R20): a
-    profile that pins one model cannot be changed in place, a shared one can --
-    and either way it is recorded, because nothing else would show it. Without a
-    replayed comparison the record's verdict is `UNPROVEN`.
+    A `model_recorded` row names the model that ran; a detected change's
+    `observed` is what ran after it; a refused change leaves the recorded model
+    standing (`expected`). Nothing else in a seat row names a model that ran.
     """
-    if not isinstance(table, Table):
-        raise SeatRefused("switch", ifc.ARGUMENT_MISSING,
-                          "the seat table of this governor")
-    seat = table.seat(name)
-    expected = _text(expected, "switch", "the recorded model")
-    observed, source, rows = observe_model(wire_paths, extractor=extractor)
-    if not observed:
-        raise SeatRefused(
-            "switch", ifc.CHECK_REFUSED,
-            "the wire names no model, so a change in place cannot be shown: "
-            "an absent reading is not 'unchanged'")
-    scope = "model_scoped" if seat.model_scoped else "shared"
-    if observed == expected:
-        state, refused, outcomes = "switch_unchanged", False, ["switch_unchanged"]
-        detail = "the wire's model is the seat's recorded model"
-    elif seat.model_scoped:
-        state, refused, outcomes = "switch_refused", True, ["switch_refused"]
-        detail = ("the profile is model-scoped: the change in place is refused "
-                  "and the lane is resumed from the ledger")
-    else:
-        state, refused, outcomes = "switch_detected", False, ["switch_detected"]
-        detail = ("the profile is not model-scoped: the change is recorded as "
-                  "detection, not prevented")
-    verdict = REPLAYED if replay else UNPROVEN
-    return {"seat": name, "at": _stamp(at), "state": state, "refused": refused,
-            "expected": expected, "observed": observed, "source": source,
-            "rows": rows, "profile_scope": scope, "verdict": verdict,
-            "replay": replay if replay else "none", "outcomes": outcomes,
-            "detail": detail}
+    for body in seat_rows(conn, seat):
+        state = str(body.get("state") or "")
+        if state == "model_recorded":
+            return body.get("model") or None
+        if state == "switch_detected":
+            return body.get("observed") or None
+        if state == "switch_refused":
+            return body.get("expected") or None
+        if body.get("model"):
+            return body["model"]
+    return None
+
+
+def change(seat_name, seat, expected, observed, at=None):
+    """The record for a change in place, or None when the seat's model did not move.
+
+    R9/R20: refused only where the seat's configured profile is itself scoped to
+    its recorded model; under a shared profile the change is recorded as
+    detection, not prevented. No replayed comparison exists here, so the change
+    is `UNPROVEN` (AC9) -- a proper seat change is the session ended and resumed
+    from the ledger, which is another act with another record.
+    """
+    if not expected or not observed or str(expected) == str(observed):
+        return None
+    scoped = bool(getattr(seat, "model_scoped", False))
+    state = "switch_refused" if scoped else "switch_detected"
+    return {"seat": seat_name, "at": _stamp(at), "state": state,
+            "refused": scoped, "expected": str(expected),
+            "observed": str(observed),
+            "profile_scope": "model_scoped" if scoped else "shared",
+            "verdict": UNPROVEN, "replay": "none", "outcomes": [state],
+            "detail": ("the profile is model-scoped: the change in place is "
+                       "refused and the lane is resumed from the ledger"
+                       if scoped else
+                       "the profile is not model-scoped: the change is recorded "
+                       "as detection, not prevented"),
+            "page": None}
+
+
+def _same_change(body, record):
+    """Is this newest row the same change, already recorded?"""
+    if not isinstance(body, dict):
+        return False
+    return (str(body.get("state")) == record["state"]
+            and str(body.get("expected")) == record["expected"]
+            and str(body.get("observed")) == record["observed"])
+
+
+def record_change(conn, store, governor, seat_name, seat, observed, *,
+                  ticket=None, at=None):
+    """One record for one change in place; the answer is the record or None.
+
+    The same change seen at the next start is the same row: a refused change is
+    still the standing model's refusal, and a detected one's `observed` is the
+    model now recorded, so neither is written twice.
+    """
+    record = change(seat_name, seat, recorded_model(conn, seat_name), observed,
+                    at=at)
+    if record is None:
+        return None
+    newest = (seat_rows(conn, seat_name) or [None])[0]
+    if _same_change(newest, record):
+        return record
+    if record["refused"]:
+        record["page"] = page_or_record(governor, record)
+    write(conn, store, record, ticket=ticket)
+    return record
 
 
 def outcomes_of(record):
@@ -579,6 +592,12 @@ def verdict_for(table, *, models=None, environ=None, lock=None, observed=None,
         not the tick (S7a-C's own cases); the lock and the readings are the
         caller's, and the ones given at install are used only when it gives
         none — the tick always gives both, once a tick.
+
+        The seat's model is recorded here, and so is a change in place: the
+        preflight's answer against the ledger's record of the model that ran
+        (`record_change`). A model-scoped profile refuses the start; a shared one
+        records the change and goes on. A caller with no governor writes no row
+        and sees no change — a seat whose history nobody keeps has none.
         """
         if models is None:
             # absent falls back to the roster given at install; an EMPTY list is
@@ -611,7 +630,15 @@ def verdict_for(table, *, models=None, environ=None, lock=None, observed=None,
             raise
         if parent is not None:
             store = parent._store()
-            write(store.connection(), store, verdict.record, ticket=key)
+            conn = store.connection()
+            # R9/R20: a seat whose model moved in place is recorded here, once,
+            # and refused before the start when its profile is model-scoped
+            moved = record_change(conn, store, parent, name, table.seat(name),
+                                  verdict.model, ticket=key, at=at)
+            if moved is not None and moved["refused"]:
+                raise SeatRefused("switch", ifc.POLICY_REFUSED,
+                                  moved["detail"], record=None)
+            write(conn, store, verdict.record, ticket=key)
         return verdict.as_dict()
     return bound
 

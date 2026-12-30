@@ -41,6 +41,7 @@ import hashlib
 import json
 import re
 import sys
+import unicodedata
 from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -179,6 +180,105 @@ def _own_comments(governor):
 
 
 NL = chr(10)
+#: What a page shows of a **foreign side** text (a council's row, a lane name, a
+#: reason): bounded, and the cut is stated (r37). Owner-approved text is never
+#: bounded: an owner must not answer a question whose words were cut.
+TEXT_LIMIT = 200
+#: What the tracker takes in one comment: Jira's documented maximum, 32,767
+#: characters (support.atlassian.com, the `comment` field). A page over it is no
+#: page: the Done ask is refused by name and an incident is recorded instead.
+PAGE_LIMIT = 32767
+#: The line breaks and control characters a one-line page never carries, beside
+#: the Cc class: U+2028/U+2029 are line/paragraph separators and U+0085 a next
+#: line, each of which a terminal and a tracker render as a new line.
+BREAKS = ("\n", "\r", "\t", chr(0x2028), chr(0x2029), chr(0x85))
+#: What a masked span reads as; the page says so once when it stands in the text.
+MASK = "[masked]"
+
+
+def safe_text(value, limit=None):
+    """One line of a text: control characters become spaces, secrets are masked,
+    and **only when a limit is given** the text is cut, with the cut stated.
+
+    The one function every page uses for text someone else wrote (r35), and the
+    one that carries r37's rule: the text the **owner approves** -- an item's
+    words, a proof, a receipt, the acceptance text, the commit -- is passed with
+    no limit and goes out whole; only a **foreign side** text (a council's
+    summary, its reason, an actor, a lane name) is bounded, and then the page
+    says `(cut, N characters)` instead of silently shortening it. A secret is
+    replaced with `[masked]`, never left to refuse the page, and the page states
+    that the mask stands in for the text (the hash the owner answers with is the
+    record's own, over the unmasked text: `done_page`).
+    """
+    text = "" if value is None else str(value)
+    kept = []
+    for char in text:
+        if char in BREAKS or unicodedata.category(char) in ("Cc", "Cf", "Zl",
+                                                            "Zp"):
+            kept.append(" ")
+        else:
+            kept.append(char)
+    text = " ".join("".join(kept).split())
+    text = _masked(text)
+    return _bounded(text, limit)
+
+
+def safe_block(value, limit=None):
+    """A quoted block (the acceptance text): its own lines stay, every other
+    control character becomes a space, secrets are masked, and only a given
+    `limit` cuts it (with the cut stated). With no limit it goes out whole."""
+    text = "" if value is None else str(value)
+    kept = []
+    for char in text:
+        if char in ("\n",):
+            kept.append(char)
+        elif char in ("\r", "\t") or unicodedata.category(char) in (
+                "Cc", "Cf", "Zl", "Zp"):
+            kept.append(" ")
+        else:
+            kept.append(char)
+    text = "\n".join(" ".join(line.split()) for line in "".join(kept).split("\n"))
+    text = _masked(text)
+    return _bounded(text, limit)
+
+
+def _bounded(text, limit):
+    """`text` whole, or cut to `limit` with "(cut, N characters)" (r37)."""
+    if limit is None or len(text) <= limit:
+        return text
+    dropped = len(text) - limit
+    return (text[:limit].rstrip()
+            + " (cut, %d characters)" % dropped)
+
+
+def _masked(text):
+    """The text with every span the outbound scanner finds replaced (r35)."""
+    if not text:
+        return text
+    try:
+        import scan_engine
+        answer = scan_engine.scan_text(text)
+    except Exception:                          # noqa: BLE001 - the gate scans it
+        return text
+    findings = list(getattr(answer, "findings", ()) or ())
+    if not findings:
+        return text
+    starts = [0]
+    for index, char in enumerate(text):
+        if char == "\n":
+            starts.append(index + 1)
+    spans = []
+    for one in findings:
+        line = int(getattr(one, "line", 0) or 1)
+        line = min(max(1, line), len(starts))
+        start = starts[line - 1] + max(0, int(getattr(one, "column", 0) or 1) - 1)
+        length = max(1, int(getattr(one, "length", 0) or 1))
+        spans.append((start, min(len(text), start + length)))
+    for start, end in sorted(spans, reverse=True):
+        text = text[:start] + MASK + text[end:]
+    return text
+
+
 MARKER = "bvh:"
 
 
@@ -484,15 +584,30 @@ def record_hash_of(governor, ticket):
 
 
 def done_page(governor, ticket, record):
-    """The one question to the owner about `ticket`, or "" when none may be asked.
+    """The one question to the owner about `ticket`, or "" when none may be asked."""
+    return done_page_or_why(governor, ticket, record)[0]
+
+
+def done_page_or_why(governor, ticket, record):
+    """(text, code): the one question, or ("", why) when no page may be asked.
+
+    r37: the text the **owner approves** goes out whole -- the acceptance text,
+    each item's words, its proofs, its receipts and the commit -- with control
+    characters replaced and a secret masked (and the page says so). Only a
+    foreign side text (a council finding's summary, actor and reason) is bounded,
+    and the bound is stated as `(cut, N characters)`. The page is never shortened
+    to fit: over `PAGE_LIMIT` there is no page at all and the code is
+    `page_too_long`, which the caller records as an incident and pages.
 
     Pure: it reads and returns text, and writes nothing. The acceptance text is
     `closure_record.acceptance_text` over the ticket's own section, checked with
     `closure_record.is_current` — never a second hash — and every item is
     `item_receipts.items_for`, so a line names the item's words, the test that
-    proves it (`proof`) and its receipt id. An item with no proof or no receipt
-    means no page at all: a question whose evidence is missing is not asked.
-    Silence is stated: the ask stays open and nothing is marked done.
+    proves it (`proof`) and its receipt id. The ticket's council findings are
+    listed too, open or closed with the lead's reason: they never hold, and
+    CLO-3 R24 says they are shown in this ask (r33). An item with no proof or no
+    receipt means no page at all: a question whose evidence is missing is not
+    asked. Silence is stated: the ask stays open and nothing is marked done.
     """
     import closure_record
     import closure_verdict
@@ -501,19 +616,19 @@ def done_page(governor, ticket, record):
     import owner_rule
     ticket = str(ticket)
     if record is None:
-        return ""
+        return "", None
     try:
         body = governor.tracker.read_ticket(ticket).body or ""
     except Exception:                          # noqa: BLE001 - unreadable
-        return ""
+        return "", None
     try:
         parsed = closure_record.parse_acceptance(body)
         answer = owner_rule.for_ticket(governor, ticket,
                                        list(parsed.get("items") or ()))
     except Exception:                          # noqa: BLE001 - unreadable
-        return ""
+        return "", None
     if answer.get("state") in ("unreadable", "ambiguous"):
-        return ""
+        return "", None
     rule = ""
     if answer.get("state") == "found":
         try:
@@ -521,51 +636,103 @@ def done_page(governor, ticket, record):
                 governor.store(), governor.tracker, governor.register()
             ).verbatim_rule(answer["ruling_id"])[0]
         except Exception:                      # noqa: BLE001 - no rule
-            return ""
+            return "", None
     try:
         verdict = closure_verdict.assess(governor.store().connection(),
                                          record.verdict_id)
         latest = closure_verdict.latest_verdict(governor.store().connection(),
                                                 verdict.sprint)
     except Exception:                          # noqa: BLE001 - not read
-        return ""
+        return "", None
     if not verdict.usable or latest is None or latest["id"] != record.verdict_id:
-        return ""
+        return "", None
     try:
         fresh, _why = closure_record.is_current(record, body, verdict, rule=rule,
                                                 conn=governor.store().connection())
     except Exception:                          # noqa: BLE001 - unreadable
-        return ""
+        return "", None
     if not fresh:
-        return ""
+        return "", None
     items, why = item_receipts.items_for(governor, ticket, rule=rule)
     if why is not None or not items or not items.get("items"):
-        return ""
+        return "", None
     for one in items["items"]:
         if not one.get("proof") or not one.get("receipt"):
-            return ""                     # an item nobody proved is not asked
+            return "", None          # an item nobody proved is not asked
     try:
         text = closure_record.acceptance_text(body, rule)
     except Exception:                          # noqa: BLE001 - no text
-        return ""
-    rows = ["May %s be marked done?" % ticket, ""]
+        return "", None
+    # r37: everything the owner approves goes out whole -- no limit is passed
+    # for the acceptance text, an item's words, its proofs, its receipts or the
+    # commit; only the council's own text (a foreign side text) is bounded.
+    rows = ["May %s be marked done?" % safe_text(ticket), ""]
     rows += ["The acceptance this record was issued for, in full:", "",
-             text, ""]
+             safe_block(text), ""]
     rows.append("What proves it:")
     for one in items["items"]:
-        rows.append("- %s" % one["text"])
-        rows.append("  proven by: %s" % ", ".join(one["proof"]))
-        rows.append("  receipt: %s" % one["receipt"])
+        rows.append("- %s" % safe_text(one["text"]))
+        rows.append("  proven by: %s" % safe_text(", ".join(one["proof"])))
+        rows.append("  receipt: %s" % safe_text(one["receipt"]))
     rows.append("")
-    rows.append("Landed commit: %s" % (record.landed_commit or "unknown"))
+    council, unread = _council_findings(governor, ticket)
+    if unread is not None:
+        return "", None            # a findings store that cannot be read is no list
+    if council:
+        rows.append("Council findings on this ticket (they neither hold nor "
+                    "block; CLO-3 R24):")
+        for one in council:
+            if one.open:
+                rows.append("- %s: %s (open)"
+                            % (safe_text(one.finding_id),
+                               safe_text(one.summary, limit=TEXT_LIMIT)))
+            else:
+                rows.append("- %s: %s (closed, stated by %s: %s)"
+                            % (safe_text(one.finding_id),
+                               safe_text(one.summary, limit=TEXT_LIMIT),
+                               safe_text(one.closed_by, limit=TEXT_LIMIT),
+                               safe_text(one.close_reason, limit=TEXT_LIMIT)))
+        rows.append("")
+    rows.append("Landed commit: %s" % (safe_text(record.landed_commit)
+                                       or "unknown"))
     pr = _ask_pr(governor, ticket)
     if pr:
-        rows.append("Pull request: %s" % pr)
-    rows += ["", "To accept, answer with exactly one line:",
+        rows.append("Pull request: %s" % safe_text(pr))
+    rows.append("")
+    if MASK in NL.join(rows):
+        # the masking is stated, and the hash is the record's own (r37): it was
+        # taken at issuance over the unmasked text, and nothing here recomputes it
+        rows += ["A secret in the text above was replaced with %s. The line "
+                 "below carries the record's own hash, taken over the unmasked "
+                 "text: answer with that line exactly." % MASK, ""]
+    rows += ["To accept, answer with exactly one line:",
              done_ask.done_line(ticket, record.record_hash), "",
              "That line marks the ticket done. Silence means no: the ask "
              "stays open and nothing is marked done."]
-    return NL.join(rows)
+    page = NL.join(rows)
+    if len(page) > PAGE_LIMIT:
+        # r37: no shorter question -- the owner answers the record's own words
+        return "", "page_too_long"
+    return page, None
+
+
+def _council_findings(governor, ticket):
+    """(rows, None) or ((), why): the ticket's council findings, both states.
+
+    CLO-3 R24 (r33): a council finding never holds and is **listed in your Done
+    ask** -- open, or closed with the lead's reason. Exactly the source
+    `council`; a spelling this store did not write is another source.
+    """
+    import closure_store
+    try:
+        store = closure_store.ClosureStore(governor.store())
+        reading = store.findings(governor.store().connection(), ticket)
+    except Exception as exc:                      # noqa: BLE001 - unreadable
+        return (), "%s: %s" % (type(exc).__name__, exc)
+    if not reading.ok:
+        return (), reading.code or "unreadable"
+    return tuple(one for one in reading.rows
+                 if isinstance(one.source, str) and one.source == "council"), None
 
 
 def _ask_pr(governor, ticket):
@@ -585,11 +752,11 @@ def _ask_pr(governor, ticket):
 def _ask_text(item):
     """What the page tells the owner: the one line, and what saying no is."""
     import done_ask
-    ticket = item["subject"]
-    evidence = ", ".join("%s %s" % (one, item["evidence"].get(one))
+    ticket = safe_text(item["subject"])
+    evidence = ", ".join("%s %s" % (one, safe_text(item["evidence"].get(one)))
                          for one in ("pr", "landed", "branch")
                          if item["evidence"].get(one)) or "none stated"
-    record = item.get("record_hash") or ""
+    record = safe_text(item.get("record_hash") or "")
     if not record:
         return ("May %s be marked done? The evidence: %s.\n\n"
                 "No closure record is issued for this ticket yet, so no line "
@@ -673,7 +840,7 @@ def items_of(governor):
                     "page_text": ("The lane waits on a hold. To let it go, "
                                   "answer with exactly one line: GO %s. "
                                   "To keep waiting, write nothing; the "
-                                  "hold stays." % (answer,)),
+                                  "hold stays." % (safe_text(answer),)),
                     "channel": "tracker", "code": "hold"})
     try:
         open_rows = incidents_store.open_incidents(

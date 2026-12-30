@@ -82,6 +82,8 @@ class FakeCodeHost:
         self.keys = {}
         self.checks = []
         self.approvals = {}
+        #: every write the host was asked for, in order: (call, number, ...)
+        self.writes = []
         self.runs = {
             "run-1": ifc.RunView("run-1", BASE_SHA, "success",
                                  jobs=("suites", "registry"),
@@ -339,6 +341,7 @@ class FakeCodeHost:
             raise ifc.InterfaceRefused("CodeHost", "approve", ifc.HEAD_MOVED,
                                        f"expected {expected_head}, "
                                        f"found {view.head_sha}")
+        self.writes.append(("approve", int(number), intent_key))
         approved = self.approvals.setdefault(number, {}).setdefault(
             expected_head, [])
         if "governor" not in approved:
@@ -355,8 +358,16 @@ class FakeCodeHost:
         if not intent_key:
             raise ifc.InterfaceRefused("CodeHost", "revoke_approval",
                                        ifc.INTENT_KEY_REQUIRED)
-        self.pr_state(number)
+        view = self.pr_state(number)
+        self.writes.append(("revoke", int(number), intent_key))
         self.approvals.pop(number, None)
+        # the real hosts post their withdrawal as the same object the approval
+        # is -- the bar's own verdict at that head -- under the caller's intent
+        # key (hosts.py `revoke_approval`), so the key answers a look-up here
+        # too, in the approval's own kind (r16)
+        self.checks.append((view.head_sha, "bar-withdrawn", "failure"))
+        self.keys[intent_key] = ifc.Found(intent_key, f"check-revoke-{number}",
+                                          "approval")
         return ifc.Delivery("read_back", key=intent_key,
                             remote_id=f"revoke-{number}")
 

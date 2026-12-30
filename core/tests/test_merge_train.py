@@ -80,6 +80,13 @@ def read_base(path):
     out = subprocess.run(["git", "show", "%s:%s" % (BASE_REF, path)],
                          capture_output=True, text=True)
     return out.stdout if out.returncode == 0 else None
+
+
+def base_sha():
+    """The commit the base ref points at in this run's own clone."""
+    out = subprocess.run(["git", "rev-parse", "--verify", BASE_REF],
+                         capture_output=True, text=True)
+    return out.stdout.strip() if out.returncode == 0 else ""
 '''
 
 
@@ -2062,7 +2069,8 @@ class DropTest(TrainCase):
         fx.branch("pr/2", {"base_ref_helper.py": BASE_REF_HELPER,
                            "ci_extra.py": (
                                "import sys\n"
-                               "from base_ref_helper import read_base\n"
+                               "from base_ref_helper import base_sha, read_base\n"
+                               "print('BASE_REF_SHA=%s' % base_sha())\n"
                                "if read_base('feature.txt') is not None:\n"
                                "    print('the base ref already carries feature.txt')\n"
                                "    sys.exit(1)\n"
@@ -2074,11 +2082,35 @@ class DropTest(TrainCase):
         ]
         own = [call for call in runner.calls if call["label"] == "entry"][0]
         self.assertEqual(own["status"], mt.GREEN)
-        report = self.train(fx, runner=self.runner).run(lambda: entries)
+        self.assertEqual(own["base_ref"], BASE_REF)
+        # in its own PR run the base ref is the **frozen base**, not the PR's head
+        # (cut: the host's ref set to `sha` instead of `base_sha`)
+        self.assertIn("BASE_REF_SHA=%s" % base, own["log"],
+                      "the PR run's base ref is not the frozen base")
+        self.assertNotIn("BASE_REF_SHA=%s" % own["sha"], own["log"],
+                         "the PR run's base ref points at the PR's own head")
+        # the stub CI's own default is another ref: the run must take the base the
+        # train names, never the host's default (cut: `base_ref = self.base_ref`)
+        elsewhere = mt.LocalRunHost(fx.remote, self.runs,
+                                    [sys.executable, "ci.py"],
+                                    base_ref="integration/elsewhere")
+        report = self.train(fx, runner=elsewhere).run(lambda: entries)
         batch = self.batch(report)
         red = [attempt for attempt in batch["attempts"] if attempt["status"] == mt.RED]
         self.assertTrue(red, "the composed run must be red on the frozen base")
         self.assertEqual([entry["number"] for entry in batch["ejects"]], [2])
+        # "whose base is the frozen head": the B run's base ref is the composed
+        # head -- the state after the merge, other PRs included -- so the test that
+        # reads it fails there and not in its own PR
+        composed = [call for call in elsewhere.calls if call["label"] != "entry"]
+        self.assertTrue(composed, elsewhere.calls)
+        first = composed[0]
+        attempt = batch["attempts"][0]
+        self.assertEqual(first["base_ref"], BASE_REF,
+                         "the run took another base ref than the train's")
+        self.assertEqual(first["sha"], attempt["composed_sha"])
+        self.assertIn("BASE_REF_SHA=%s" % attempt["composed_sha"], first["log"],
+                      "the B run's base ref is not the frozen (composed) head")
         self.assertIsNotNone(fx.show(fx.head(BASE_REF), "feature.txt"))
         self.assertIsNone(fx.show(fx.head(BASE_REF), "ci_extra.py"))
 

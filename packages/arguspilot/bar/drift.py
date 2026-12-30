@@ -24,6 +24,7 @@ whether or not a read is due — it waits for no settings read.
 """
 import json
 import os
+import re
 import sys
 import time
 from typing import NamedTuple
@@ -109,14 +110,52 @@ def state_of(settings, name, default="unknown"):
     return default
 
 
-def _zero(value):
-    """A stated value that means "no effect": zero approvals, an empty list."""
+#: The words a platform uses for a rule it has switched off. A value naming one
+#: of them states a count of zero; nothing else without a number is a zero.
+OFF_WORDS = ("disabled", "not required", "not_required", "off", "none",
+             "no checks", "no approvals")
+
+
+def stated_count(value):
+    """The number a setting states, or None when this module cannot read it.
+
+    The adapters state `"required: 2"`, `"strict: True; required: 1"`, and a bare
+    count; a plugin may add its own words after the number (`"required: 0
+    (rule 1)"`). So the count is the number that follows `required:`, or the
+    whole value when it is one number — never every digit glued together, which
+    read `"(rule 1)"` as a one and "01" as eleven. A word a platform uses for a
+    switched-off rule is zero. Anything else is **None**, which a caller must
+    treat as unknown and never as fine (CTL-1 R11, reviewer's row 3).
+    """
     if value is None:
-        return False
-    digits = "".join(ch for ch in str(value) if ch.isdigit())
-    if not digits:
-        return False
-    return int(digits) == 0
+        return None
+    if isinstance(value, bool):
+        return int(value)
+    if isinstance(value, int):
+        return value
+    text = str(value).strip().lower()
+    if not text:
+        return None
+    match = re.search(r"required\s*[:=]\s*(\d+)", text)
+    if match is not None:
+        return int(match.group(1))
+    match = re.search(r"\b(\d+)\s+required\b", text)
+    if match is not None:
+        return int(match.group(1))            # "0 required": the number first
+    if re.fullmatch(r"\d+", text):
+        return int(text)
+    if text in OFF_WORDS:
+        return 0
+    return None
+
+
+#: The settings whose value is a count (r34): the adapter's own vocabulary
+#: (`bar/hosts.py` read_settings) -- `required_approvals` states
+#: `required: <n>`, `required_checks` states `strict: <b>; required: <n>`. For
+#: these a present value must state a positive count, so an unreadable or
+#: zero-effect value (`required: None`, `0 required`, `disabled`, `bypass
+#: enabled`) is never clean, whatever the project onboarded. No count = refused.
+COUNT_SETTINGS = ("required_approvals", "required_checks")
 
 
 def _wanted(wanted):
@@ -130,6 +169,39 @@ def _wanted(wanted):
     if isinstance(wanted, str) and wanted in SETTING_STATES:
         return wanted, None
     return None, wanted
+
+
+def with_expected(refs, expected):
+    """The refs to read: the caller's, plus every ref the project onboarded.
+
+    MRG-4 (reviewer's row 3, second half): a caller's list that omits an
+    onboarded ref is exactly how a drifted branch went unread, so the two edges
+    that assemble the list — the drift CLI's settings file and the governor's
+    bar config — add every onboarded ref here, and a ref added this way is read
+    like the others (a read that states nothing for it is `setting_absent` per
+    onboarded setting). Compared by `refs.normalise`, so `main` and
+    `refs/heads/main` are one entry; a spelling normalise refuses is kept as it
+    was handed in, and its read refuses it by name.
+    """
+    out = list(refs or ())
+    seen = set()
+    for one in out:
+        seen.add(_same_key(one))
+    for name in sorted(expected or {}):
+        key = _same_key(name)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(name)
+    return tuple(out)
+
+
+def _same_key(ref):
+    try:
+        import refs as refs_module
+        return refs_module.normalise(ref, "with_expected")
+    except Exception:                          # noqa: BLE001 - unreadable, as text
+        return str(ref)
 
 
 class Reader:
@@ -386,11 +458,44 @@ class Reader:
                                         "onboarded %r, now %r"
                                         % (want_state, state)))
                 continue
-            if state == "present" and _zero(value) and want_state == "present":
-                out.append(refusal.make("setting_changed", "%s %s" % (ref, name),
-                                        "stated present, and its value says "
-                                        "no effect: %r" % (value,)))
-                continue
+            if state == "present" and want_state == "present":
+                # CTL-1 R11: the count the value states, never the digits glued
+                # together; where the project onboarded a count, a value this
+                # module cannot read as one is unknown, and an unknown is never
+                # clean. The count is read **first** and the rest of the value is
+                # compared as it was: `strict: True; required: 1` becoming
+                # `strict: False; required: 1` is a change of the rule, though
+                # the count is the same.
+                count = stated_count(value)
+                wanted_count = stated_count(want_value)
+                if name in COUNT_SETTINGS and count is None:
+                    # r34: a count setting that states no count is UNKNOWN, never
+                    # clean -- "required: None", "disabled (bypass enabled)" and
+                    # every other value outside the adapter's vocabulary
+                    out.append(refusal.make(
+                        "setting_unknown", "%s %s" % (ref, name),
+                        "states present and its value states no count: %r -- a "
+                        "count setting that cannot state its count is not clean"
+                        % (value,)))
+                    continue
+                if count == 0:
+                    out.append(refusal.make("setting_changed", "%s %s" % (ref, name),
+                                            "stated present, and its value says "
+                                            "no effect: %r" % (value,)))
+                    continue
+                if wanted_count is not None:
+                    if count is None:
+                        out.append(refusal.make(
+                            "setting_unknown", "%s %s" % (ref, name),
+                            "onboarded a count (%r), and the value now cannot "
+                            "be read as one: %r" % (want_value, value)))
+                        continue
+                    if count != wanted_count:
+                        out.append(refusal.make(
+                            "setting_changed", "%s %s" % (ref, name),
+                            "onboarded %r (%d), now %r (%d)"
+                            % (want_value, wanted_count, value, count)))
+                        continue
             if want_value is not None and state == "present" and value != want_value:
                 out.append(refusal.make("setting_changed", "%s %s" % (ref, name),
                                         "onboarded %r, now %r"

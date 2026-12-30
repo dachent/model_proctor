@@ -238,6 +238,85 @@ class _Helpers(_Base):
 class Restore(_Helpers):
     """The drill: a backup taken, work done, a restore, a resume, an act."""
 
+    def test_a_restored_row_less_lease_is_held_before_its_end_and_free_after(self):
+        """The restored lease has no process row; the writer's two rules decide.
+
+        Before the lease's end the dead-owner rule refuses a lease with no row
+        (`lease_child_unreadable` -> `lease_held`); past its end the ordinary
+        rule reclaims it (the expiry is the evidence), or a restored store could
+        never write again — no shipped command calls `release_overdue`. The
+        restore is accepted first, as the scenario runs; the acceptance is the
+        restore's own act and does not change the lease's evidence.
+        """
+        import remote_writes
+        import time as clock_module
+        lease = self.leases.acquire(
+            "remote_write", "example/repo", "governor/elsewhere",
+            (ifc.ProcessIdentity.current(),), 600)
+        self.drill()
+        self.restore()
+        self.accept()
+        rows = self.conn.execute(
+            "SELECT COUNT(*) FROM lease_processes WHERE lease_id=?",
+            (lease.lease_id,)).fetchone()[0]
+        self.assertEqual(rows, 0, "the source machine's rows came with the copy")
+        clock = {"now": clock_module.time()}
+        # one clock for the writer and the store it asks: the store decides
+        # "expired" by its own, so the two must be the same clock
+        import lease_store
+        store = lease_store.LeaseStore(
+            self.db, clock=lambda: remote_writes._iso(clock["now"]))
+        self.addCleanup(store.close)
+
+        def make():
+            return remote_writes.RemoteWriter(
+                self.db, lane="s1/p03",
+                policy={"scan": "secret-engine/v1", "fail_closed": True},
+                repo="example/repo", clock=lambda: clock["now"],
+                sleep=lambda seconds: None, lease_store=store)
+        writer = make()
+        self.addCleanup(writer.close)
+        with self.assertRaises(remote_writes.RemoteWriteRefused) as caught:
+            with writer.holding():
+                pass
+        self.assertEqual(caught.exception.code, ifc.LEASE_HELD,
+                         caught.exception.detail)
+        clock["now"] += 700
+        with writer.holding() as got:
+            self.assertTrue(got.lease_id, got)
+
+    def test_a_restored_store_forgets_the_source_machines_process_rows(self):
+        """A backup restored here cannot vouch for a lease's owner.
+
+        The rows name the source machine's pids and creation times; a foreign
+        living owner's pid is free (or younger) here, so `dead_owner=True` would
+        read a live owner dead and take its repo. The restore drops the rows, so
+        the held lease is UNREADABLE and stays held until its owner or the
+        lead's release_overdue frees it; the event chain is untouched.
+        """
+        import subprocess
+        import time as clock_module
+        child = subprocess.Popen([sys.executable, "-c",
+                                  "import time; time.sleep(30)"])
+        self.addCleanup(child.kill)
+        created = ifc.process_creation_time(child.pid)
+        self.assertIsNotNone(created, "the child's creation time is unreadable")
+        lease = self.leases.acquire(
+            "remote_write", "example/repo", "governor/elsewhere",
+            (ifc.ProcessIdentity(child.pid, created),), 600)
+        self.drill()
+        self.restore()
+        rows = self.conn.execute(
+            "SELECT COUNT(*) FROM lease_processes").fetchone()[0]
+        self.assertEqual(rows, 0, "a source machine's rows came with the copy")
+        still = [one for one in self.leases.held() if one.lease_id == lease.lease_id]
+        self.assertEqual(len(still), 1, "the restored lease is not held")
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            self.leases.reclaim(lease.lease_id, (), dead_owner=True)
+        self.assertEqual(caught.exception.code, ifc.LEASE_CHILD_UNREADABLE,
+                         caught.exception.detail)
+
+
     def test_a_backup_restores_and_resumes(self):
         import anchor
         import state_service
@@ -655,6 +734,39 @@ class Restore(_Helpers):
         self.assertEqual(again.payload["unaccounted"], [])
         handed = self.ask(commands, self.put(rid="R3", tickets=["P-1"]))
         self.assertTrue(handed.ok, handed.code)
+
+    def test_an_unreadable_identity_is_no_answer_and_holds_no_restore(self):
+        """LED-4#0 (r24): identity-unknown is "not read", never a drift or a hold."""
+        self.post(AT)
+        self.drill()
+        self.write_comment()
+        self.restore()
+        self.accept()
+        # the platform cannot state the account we write as, and the only
+        # object on the witness is keyless: it might be ours, it might be the
+        # owner's, and nothing says which
+        self.tracker.principal_account = lambda: ""
+        self.tracker.comments = [(ISSUE, ifc.Comment(
+            "k-1", "someone", AT, "a question", None))]
+        commands = self.commands(writer=self.writer(), adapter=self.adapter())
+        asked = self.ask(commands, self.put(rid="Q1", verb="reconcile",
+                                            tickets=[ISSUE]))
+        found = [one.get("why") for one in asked.payload["found"]]
+        self.assertIn("comment:identity-unknown", found, asked.payload)
+        self.assertNotIn(ISSUE, asked.payload["read"],
+                         "an identity that cannot be read is not read")
+        # no answer, so the restored act is not spent by it: the apply is not
+        # refused with the set-aside reason
+        handed = self.ask(commands, self.put(rid="R1", tickets=["P-1"]))
+        self.assertNotIn("the tracker answers for it now",
+                         handed.payload.get("detail") or "", handed.payload)
+        # and the resume reading carries it, not as a read
+        import resume
+        since = resume.since_restore(self.conn, 0)
+        self.assertIn("comment:identity-unknown",
+                      [one.get("why") for one in since["found"]])
+        self.assertNotIn(ISSUE, since["read"])
+
 
     def test_complete_needs_every_ticket_of_this_request(self):
         # b7 / rule 4: P-1 read, ISSUE fails in the same request: not complete

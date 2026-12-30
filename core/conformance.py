@@ -43,6 +43,12 @@ import importlib.util
 import json
 import os
 import sys
+
+# 54: a command run inside a project writes nothing into it — set before the
+# first harness module is imported, or the import itself leaves __pycache__.
+if __name__ == "__main__":
+    sys.dont_write_bytecode = True
+
 import unittest
 
 _HERE = os.path.dirname(os.path.abspath(__file__))

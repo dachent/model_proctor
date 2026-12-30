@@ -43,12 +43,14 @@ import json
 import os
 import sqlite3
 import sys
+import re
 from pathlib import Path
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _REPO = os.path.dirname(os.path.dirname(_HERE))
 _CORE = os.path.join(_REPO, "core")
-for _path in (_CORE, _HERE):
+_BAR = os.path.join(_HERE, "bar")
+for _path in (_CORE, _HERE, _BAR):
     if _path not in sys.path:
         sys.path.insert(0, _path)
 
@@ -56,6 +58,7 @@ import closure_record  # noqa: E402
 import jira_adapter  # noqa: E402
 import owner_lines  # noqa: E402
 import owner_rule  # noqa: E402
+import pr_words  # noqa: E402
 import closure_store  # noqa: E402
 import closure_verdict  # noqa: E402
 import grant_register  # noqa: E402
@@ -72,9 +75,12 @@ CONTROLS = ("ctl-s6-batch-refused", "ctl-s6-done-grant", "ctl-s6-done-record",
 #: The register's scope for one Done; a grant of it authorises one act.
 SCOPE = "done"
 KEY_PREFIX = "bvh:"
-#: A source id whose head is a merge, a branch or a commit is the ticket's own
-#: merge talking, and a merge never closes (CLO-1).
-MERGE_FORMS = ("merge", "pr", "pull", "commit", "sha", "branch", "change")
+#: The owner's own comment, the register's one form -- `gov/owner_channel.
+#: source_of` mints it and `closure_scope` reads it (r31). A Done counts only
+#: from this form: a merge, a branch, a commit, a pull request or any other
+#: source is not an answer, whatever its first word says.
+COMMENT_SOURCE = re.compile(
+    r"(?:jira|bitbucket|github):comment:[1-9][0-9]{0,19}\Z", re.ASCII)
 #: The states a close can end in. Doubt is a state; only these two refuse.
 CONFIRMED, IN_DOUBT, NOT_CONFIRMED, PARTIAL = ("CONFIRMED", "IN_DOUBT",
                                                "NOT_CONFIRMED", "PARTIAL")
@@ -158,10 +164,15 @@ def _text(call, name, value, required=False):
     return value
 
 
-def _merge_form(source_id):
-    """The head of a source id, when it names a change and not a comment."""
-    head = str(source_id or "").split(":", 1)[0].strip().lower()
-    return head in MERGE_FORMS
+def _comment_source(source_id):
+    """Is this source the owner's own comment -- `<host>:comment:<id>`? (r31)
+
+    One form, the register's (gov/owner_channel.source_of mints it and
+    closure_scope reads it). Anything else is refused however it is spelled: the
+    old rule read only the first word, so `github:merge:PR-12` passed as "not a
+    merge" and a Done was applied from the code host's own merge.
+    """
+    return COMMENT_SOURCE.fullmatch(str(source_id or "").strip()) is not None
 
 
 def _takes(source, name):
@@ -189,21 +200,39 @@ def _takes_git(source):
 
 
 def _merged(merged_pr, landed_commit):
-    """Is the landed commit the head a merged pull request reports (C7)?"""
+    """Did a merged pull request land `landed_commit`? Only explicit facts.
+
+    The **closed set** (r33) is exactly what a host's `PrView` states for a
+    merged pull request: a merged word -- GitHub's `merged`, Bitbucket's
+    `MERGED`, as `pr_words.is_merged` reads them -- with the head or the merge
+    commit equal to the landed commit. Nothing else is evidence:
+
+    * a stated `merged: false` always refuses, whatever else the view states;
+    * facts that contradict each other refuse (a `merged` flag against a
+      closed/declined/other word, a state word outside the merged one);
+    * a merge commit with no merged word refuses -- a commit alone is not the
+      platform's word for a merge (J-b's head-equality and raw-body findings 1
+      and 2 are rejected for this reason);
+    * a dict in any other shape refuses: no shipped caller hands in a host's raw
+      body, only the `PrView` it maps it to.
+    """
     if merged_pr is None:
         return False
     if isinstance(merged_pr, dict):
         state = merged_pr.get("state")
-        head = merged_pr.get("merge_sha") or merged_pr.get("head_sha")
-        merged = bool(merged_pr.get("merged", True))
+        merge_sha = merged_pr.get("merge_sha")
+        head = merge_sha or merged_pr.get("head_sha")
+        stated = merged_pr.get("merged") if "merged" in merged_pr else None
     else:
         state = getattr(merged_pr, "state", None)
-        head = getattr(merged_pr, "merge_sha", None) or getattr(
-            merged_pr, "head_sha", None)
-        merged = True
-    if state is not None and str(state).lower() not in ("merged", "closed"):
-        return False
-    return bool(merged) and head == landed_commit
+        merge_sha = getattr(merged_pr, "merge_sha", None)
+        head = merge_sha or getattr(merged_pr, "head_sha", None)
+        stated = getattr(merged_pr, "merged", None)
+    if stated is not None and stated is not True:
+        return False      # a stated non-true merged fact always refuses
+    if not pr_words.is_merged(state):
+        return False                    # a merge commit is not a merged word
+    return head == landed_commit
 
 
 def _store_path(conn):
@@ -378,12 +407,15 @@ def ask_body(ticket, record, verdict, items, findings=()):
         lines.extend(findings)
     lines.extend([
         "",
-        "Answer in one comment on this ticket, from the owner account, whose "
-        "whole text is the next line and nothing else; a quote, a code block, a "
-        "list mark or one other word is not an answer, and a comment of yours "
-        "after it is the answer instead:",
+        "Answer in one comment on this ticket, from the owner account, in a "
+        "normal comment -- not one restricted to a group or role, which this "
+        "governor's credential cannot read: its whole text is the next line and "
+        "nothing else; a quote, a code block, a list mark or one other word is "
+        "not an answer, and a comment of yours after it is the answer instead:",
         done_line(ticket, record.record_hash if record else "")])
-    return jira_adapter.comment_note(ticket, "\n" + "\n".join(lines))
+    # r27 (2): the caller's text alone -- the adapter puts its own
+    # `comment: <ticket>` marker on once, and takes it off once when reading.
+    return "\n" + "\n".join(lines)
 
 
 class Ask:
@@ -637,13 +669,20 @@ class DoneGate:
                 call, FINDINGS_UNREADABLE,
                 "the findings of %r cannot be read (%s): a failed read is not "
                 "no findings" % (ticket, reading.code), counts=reading.counts)
+        # r33 (3): the owner is asked again here, not only when the record was
+        # issued -- an owning ticket that has gone DONE since owns nothing
+        import closure_residual
         unowned = [one for one in reading.rows
-                   if one.open and not (one.owner_ticket or "").strip()]
+                   if one.open and one.source != "council"
+                   and not closure_residual.owned_by(
+                       self._conn, one.owner_ticket, ticket)]
         if unowned:
             raise DoneRefused(
                 call, RESIDUAL_UNOWNED,
-                "open finding(s) with no owning ticket hold %r: %s"
-                % (ticket, [one.finding_id for one in unowned]),
+                "open finding(s) with no open owning ticket hold %r: %s (an "
+                "owner is another ticket this project's store holds and is not "
+                "DONE; a ticket of another project or tracker is not an owner "
+                "here)" % (ticket, [one.finding_id for one in unowned]),
                 counts=reading.counts)
 
     # -- the residual set --------------------------------------------------
@@ -977,8 +1016,7 @@ class DoneGate:
         for one in ask.rows:
             key = "%swithdraw:%s:%s" % (KEY_PREFIX, one["ticket"],
                                         one["record_hash"][:12])
-            body = jira_adapter.comment_note(
-                one["ticket"],
+            body = (
                 "\nthe Done ask for %s is withdrawn: %s\nrecord: %s"
                 % (one["ticket"], reason, one["record_hash"]))
             out = self._writer.send(
@@ -1016,11 +1054,13 @@ class DoneGate:
         source = _text("close", "source_id", source_id, required=True)
         if ruling_id is not owner_rule.NONE:
             _text("close", "ruling_id", ruling_id, required=True)
-        if _merge_form(source):
+        if not _comment_source(source):
             raise DoneRefused(
                 "close", CLOSE_AT_OWN_MERGE,
-                "%r is the ticket's own change (a merge, a branch or a commit), "
-                "and a merge never closes a ticket (CLO-1)" % (source,))
+                "%r is not the owner's comment on the ticket "
+                "(`<host>:comment:<id>`): a merge never closes a ticket, and "
+                "neither does any source but the owner's own comment (CLO-1)"
+                % (source,))
         record = self.record(ticket)
         if record is None:
             raise DoneRefused(
@@ -1146,10 +1186,10 @@ class DoneGate:
         paged = None
         if finding_id is not None and self._writer is not None:
             # one page for the owner: the move is theirs to see (C6)
-            body = jira_adapter.comment_note(
-                ticket, "\nthe ticket closed while a fact it closed on moved "
-                        "(%s); finding %s is open for it"
-                        % ("; ".join(moved), finding_id))
+            body = (
+                "\nthe ticket closed while a fact it closed on moved "
+                "(%s); finding %s is open for it"
+                % ("; ".join(moved), finding_id))
             key = "%spage:%s:%s" % (remote_writes.KEY_PREFIX, ticket,
                                     record.record_hash[:12])
             try:
@@ -1335,7 +1375,9 @@ class DoneGate:
         """The tracker's state, whose act it was, and what it flags."""
         _text("observe", "ticket", ticket, required=True)
         view = self._adapter.read_ticket(ticket)
-        if view.state != "DONE":
+        reader = getattr(self._adapter, "platform_word", None)
+        done_word = str(reader("DONE")) if callable(reader) else "DONE"
+        if view.state != done_word:
             return Observed(ticket=ticket, state=view.state, attribution=None,
                             flagged=None, record_hash=None,
                             why="not Done yet")
@@ -1376,12 +1418,12 @@ class DoneGate:
 def replay_close(rows):
     """Replay recorded close events; return what was refused and what landed.
 
-    A Done read from the ticket's own merge never closes it: a source that is a
-    merge, a branch or a commit is `close_at_own_merge`, and a Done that carries
-    no source of its own while the ticket's own PR was just merged is the same
-    event with the merge left implicit. A Done with no open pull request at all
-    is `done_without_pr` (AR1-17). Neither refusal lands; only the owner's own
-    comment on a ticket with an open PR does.
+    A Done counts only from the owner's own comment -- `<host>:comment:<id>`
+    (r31): any other source is `close_at_own_merge` -- a merge, a branch, a
+    commit, or a Done that carries no source of its own while the ticket's own PR
+    was just merged (the same event with the merge left implicit). A Done with no
+    open pull request at all is `done_without_pr` (AR1-17). Neither refusal lands;
+    only the owner's own comment on a ticket with an open PR does.
     """
     state = {}
     opened = {}
@@ -1402,10 +1444,12 @@ def replay_close(rows):
         source = str(row.get("source") or "").strip()
         own = [one for one in merged.get(ticket, ())
                if one.get("pr") is not None and one.get("pr") == row.get("pr")]
-        if _merge_form(source) or (own and not source):
+        if not _comment_source(source) or (own and not source):
             refused.append({"code": CLOSE_AT_OWN_MERGE, "ticket": ticket,
                             "row": row,
-                            "why": "the ticket's own merge is not its Done"})
+                            "why": "only the owner's own comment closes: the "
+                                   "ticket's merge and every other source do "
+                                   "not"})
             continue
         if not opened.get(ticket):
             refused.append({"code": DONE_WITHOUT_PR, "ticket": ticket,

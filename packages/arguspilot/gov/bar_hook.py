@@ -187,7 +187,12 @@ class Hook:
             return None
 
     def drift(self, reader, now=None, webhook=None, revokes=(), expiring=()):
-        return reader.tick(now=now, webhook=webhook, refs=self.refs,
+        # MRG-4: an onboarded ref the bar's own config omits is read all the
+        # same, so a drifted branch cannot go unread behind a short list
+        import drift as drift_module
+        return reader.tick(now=now, webhook=webhook,
+                           refs=drift_module.with_expected(self.refs,
+                                                           self.expected),
                            revokes=revokes, expiring=expiring)
 
     def _read_state(self):
@@ -285,16 +290,35 @@ class Hook:
             # stops being live here, and the drift call below revokes what relied
             # on it.
             out["expiry"] = self._expire_grants()
-            one = self.drift(reader, now=now, webhook=webhook,
-                             revokes=self.pending_revokes)
+            # r20 (2) / r23 (4): the queue is taken here, and it survives a raise
+            # inside drift; its own retries run below, whether the drift names
+            # them again or not -- a withdrawal whose reason has left drift (the
+            # PR closed, the reliance dropped) would otherwise be lost.
+            queued = list(self.pending_revokes)
+            one = self.drift(reader, now=now, webhook=webhook, revokes=queued)
             self._reader = reader
-            self.pending_revokes = []
             out["drift"] = one.as_dict()
+            self.pending_revokes = []
+            tried = set()
+            rest = list(queued)
+            while rest:
+                number, head, code = rest.pop(0)
+                tried.add((int(number), str(head or ""), str(code)))
+                try:
+                    self._revoke(number, code, out, head)
+                except BaseException:
+                    # r24: a raise inside one retry keeps it and every retry
+                    # after it queued -- the queue is the withdrawal's memory
+                    self.pending_revokes.append((int(number), str(head or ""),
+                                                 str(code)))
+                    self.pending_revokes.extend(rest)
+                    raise
             for reason in one.revokes:
-                # the drift's revoke names the PR and its intent key; the head
-                # is the key's own tail
                 hit = KEY_HEAD.search(str(reason.detail or reason.subject or ""))
                 head = hit.group(1) if hit else None
+                if (int(reason.subject), str(head or ""),
+                        str(reason.code)) in tried:
+                    continue
                 self._revoke(reason.subject, reason.code, out, head)
             for base in self.bases:
                 listed, why = self._open(base)
@@ -657,8 +681,10 @@ class Hook:
                     "detail": str(exc)[:300], "grants": []}
 
     #: The states a withdraw is "done" in: the host showed it gone, or the
-    #: failure is queued (`pending_revokes`) and paged for the next call.
-    WITHHELD = ("revoked", "already", "revoke_failed")
+    #: failure is queued (`pending_revokes`) and paged for the next call; and a
+    #: withdrawal that met a later approval of ours (`superseded`, S3-N7) is a
+    #: finished act -- there is nothing left for a later tick to try.
+    WITHHELD = ("revoked", "already", "revoke_failed", "superseded")
 
     @staticmethod
     def _grant_ended(one, register):
@@ -844,7 +870,21 @@ class Hook:
         import approval
         import bar_evaluator as evaluator
         import decision
+        import refs as refs_module
         number = int(getattr(pr, "number", 0))
+        try:
+            # a base this module cannot name is refused by name, never judged
+            # as a step PR (MRG-5, r34/r36): one known prefix, then a declared
+            # name (main, a sprint branch), letter for letter; every argument is
+            # by keyword, so the call's own name can never land in `remotes`
+            refs_module.declared(getattr(pr, "base_ref", ""),
+                                 names=self._declared(), call="bar_hook")
+        except Exception as exc:                   # noqa: BLE001 - named
+            code = getattr(exc, "code", None) or "ref_unknown"
+            return {"number": number, "approved": False,
+                    "codes": [code], "unread": [],
+                    "necessity": "unknown", "override": [],
+                    "attempt": None, "stale_revoked": []}
         stores = decision.Stores(
             diff=getattr(self.host, "changed_paths", None),
             tested_tree=lambda _pr: self.trees(_pr),
@@ -954,9 +994,37 @@ class Hook:
             raise ifc.InterfaceRefused("CodeHost", "pr_text",
                                        ifc.ADAPTER_UNKNOWN, str(exc))
 
+    def _declared(self):
+        """The base names this hook's project declares (r34, r36).
+
+        `main`, the registered sprint branch, and the bar config's bases that are
+        sprint branches (`integration/...`). `build` refuses any other base when
+        it reads the config, so nothing else arrives here.
+        """
+        names = ["main"]
+        if self.registered_branch:
+            names.append(self.registered_branch)
+        for one in self.bases:
+            text = str(one)
+            if text == "main" or text.startswith("integration/"):
+                names.append(text)
+        return tuple(dict.fromkeys(names))
+
     def _expect_tree(self, pr):
-        """Into `main` the tree test; into a sprint branch the compare."""
-        return str(getattr(pr, "base_ref", "")) == "main"
+        """Into `main` the tree test; into a sprint branch the compare.
+
+        The base is read through `refs.declared`, the one place a spelling of a
+        declared base is resolved (MRG-5, r34): `refs/heads/main` and
+        `origin/main` are the admission's base, and the registered sprint branch
+        is a step PR's. A base that names neither is not read here --
+        `_one` refuses that PR by name before it is judged.
+        """
+        import refs
+        try:
+            return refs.declared(getattr(pr, "base_ref", ""),
+                                 names=self._declared(), call="bar_hook") == "main"
+        except Exception:                          # noqa: BLE001 - _one names it
+            return False
 
     def _gated(self):
         return self.gate.gated_code_host(self.host) if self.gate else self.host
@@ -976,20 +1044,48 @@ class Hook:
         import refusal
         try:
             answer = approval.revoke(self._gated(), int(number), str(head),
-                                     reason=refusal.make(code, str(number), ""))
+                                     reason=refusal.make(code, str(number), ""),
+                                     writer=self.writer, settle=self.settle)
         except Exception as exc:                   # noqa: BLE001 - kept
             answer = approval.Attempt(
                 "revoke_failed", "", str(head),
                 (refusal.make(code, str(number), ""),
                  refusal.make("revoke_failed", str(number),
                               getattr(exc, "code", None) or "unknown")))
-        entry["stale_revoked"].append(answer.as_dict())
+        entry.setdefault("stale_revoked", []).append(answer.as_dict())
         if answer.state == "revoke_failed":
-            self.pending_revokes.append((int(number), str(head), code))
+            self._queue_revoke(number, head, code)
             self._page(refusal.make("revoke_failed", str(number),
                                     "the host did not show it gone: retried"),
                        "revoke_failed:%s:%s" % (number, head))
+        else:
+            # it landed (or was moot: a later approval of ours stands): the
+            # queue holds no copy of this withdrawal any more
+            self._dequeue_revoke(number, head)
         return answer
+
+    def _queue_revoke(self, number, head, code):
+        """One entry per withdrawal: the same (number, head) is queued once.
+
+        S3-N7 (finding 4): a failing tick used to append the same tuple again and
+        again -- and a second reason for the same withdrawal made a second entry
+        too -- while a landed withdrawal left a stale copy behind. Two reasons for
+        one (number, head) are one withdrawal: the queue keeps the first, and the
+        tuple carries the code it was queued under. The queue is the withdrawal's
+        memory, not a log.
+        """
+        entry = (int(number), str(head or ""), str(code))
+        if not any(int(one[0]) == entry[0] and str(one[1] or "") == entry[1]
+                   for one in self.pending_revokes):
+            self.pending_revokes.append(entry)
+        return entry
+
+    def _dequeue_revoke(self, number, head):
+        """Drop every queued copy of this withdrawal (whatever reason it carried)."""
+        self.pending_revokes = [
+            one for one in self.pending_revokes
+            if not (int(one[0]) == int(number)
+                    and str(one[1] or "") == str(head or ""))]
 
     def _page(self, reason, key):
         if self.page is None:
@@ -1031,6 +1127,11 @@ def build(config, *, host=None, writer=None, page=None, posted=None,
         raise HookRefused("build", ifc.REQUEST_INVALID,
                           "the bar block is not an object")
     path_classes = _path_classes_reader(body)()
+    # r36 (3): a base this bar judges is `main` or a sprint branch
+    # (`integration/...`). Any other base in the config is refused here, by name:
+    # a project whose main branch has another name is not judged as a step PR --
+    # that is a named limit of this build, and the message says so.
+    bases = _judged_bases(body.get("bases") or (), "build")
     # the governor's own store; a second copy of the path in the bar block is
     # not needed for the A/B verdict to be read
     body = dict(body, db=body.get("db") or config.get("db"))
@@ -1063,7 +1164,7 @@ def build(config, *, host=None, writer=None, page=None, posted=None,
         registered = "integration/%s" % sprint
     hook = Hook(host=host, account=account, writer=writer, gate=gate,
                 refs=body.get("refs") or (), expected=body.get("expected") or {},
-                bases=body.get("bases") or (), accounts=accounts,
+                bases=bases, accounts=accounts,
                 receipts=receipts, rulings=rulings, trees=trees, page=page,
                 posted=posted, state_path=state_path,
                 settle=body.get("settle") or 60, conn=conn, ledger=ledger,
@@ -1074,6 +1175,38 @@ def build(config, *, host=None, writer=None, page=None, posted=None,
                     "repo_checkout"))
     hook._load()
     return hook
+
+
+def _judged_bases(bases, call):
+    """The bases this bar judges: `main` and sprint branches (r36).
+
+    A config base is normalised by the one ref reader and must then be `main` or
+    start with `integration/`. Anything else is `base_unknown`, named where the
+    config is read: a project whose main branch has another name is not judged as
+    a step PR -- this build does not know it, and refusing is the safe side.
+    """
+    import refs
+    out = []
+    for one in bases:
+        if not isinstance(one, str) or not one.strip():
+            raise HookRefused(call, ifc.REQUEST_INVALID,
+                              "a base in the bar config is not text: %r" % (one,))
+        try:
+            name = refs.normalise(one, call)
+        except Exception as exc:                   # noqa: BLE001 - named
+            raise HookRefused(call, getattr(exc, "code", None) or "ref_unknown",
+                              "the bar config's base %r cannot be read (%s)"
+                              % (one, getattr(exc, "detail", "") or "")) from None
+        if name != "main" and not name.startswith("integration/"):
+            raise HookRefused(
+                call, "base_unknown",
+                "the bar config names the base %r; this bar judges `main` and "
+                "sprint branches (`integration/...`) only -- a project whose "
+                "main branch has another name is not judged as a step PR, which "
+                "is a named limit of this build" % (one,))
+        if name not in out:
+            out.append(name)
+    return tuple(out)
 
 
 def _path_classes_reader(body):

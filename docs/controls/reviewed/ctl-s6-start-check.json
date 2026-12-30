@@ -1,0 +1,11 @@
+{
+  "at": "2026-12-28T15:03:00Z",
+  "code": "withdraw_not_given",
+  "control": "ctl-s6-start-check",
+  "ran": "python packages/arguspilot/closure_invalidate.py --scene <scene.json> + closure_invalidate.check() (S11f reviewer run at de4931d4, exit 1)",
+  "refused": true,
+  "reviewer": "outside reader, other model family",
+  "schema": "bvh.controls.reviewed/1",
+  "seed_sha256": "155af829aa8cbde97d01beec553e90169f3f8aa1ae53e2166b24187d6bd1b3cf",
+  "violation": "Tested two unseen mutations after record issuance without a withdrawal gate: (a) appending a second '## Acceptance' section after a '## Notes' section to try to hide an added requirement past the first section boundary, and (b) changing the landed commit SHA from '3333...' to '4444...' while leaving acceptance text untouched; both detected drift and refused with withdraw_not_given (and --scene case='changed' refused with exit 1)."
+}

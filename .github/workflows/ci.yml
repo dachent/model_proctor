@@ -18,7 +18,9 @@ jobs:
     # slowest in core/tests. The timeout is a backstop, not a schedule.
     # 60 (S2, train 6): the suites take about 50 minutes one after another, so
     # they run two at a time (about 30); 45 cancelled a run in core/tests.
-    timeout-minutes: 60
+    # 120 (PR 204): the suites' own matrix took 50.6 minutes before the hook
+    # tests ran, and the seed runner comes after it — still a backstop.
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
         with:
@@ -140,6 +142,13 @@ jobs:
         run: |
           python core/placement.py --check
           if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: "In-repo fixtures carry no tool output (STO-6 R24)"
+        shell: pwsh
+        run: |
+          # The same command the pre-push gate list runs: the header list and the
+          # scan are shipped (core/fixture_scan.py), not a test helper.
+          python core/fixture_scan.py --repo . --json
+          if ($LASTEXITCODE -ne 0) { exit 1 }
       - name: "Seed runner: every seed fails on its violation, its twin passes (CTL-1)"
         shell: pwsh
         run: |
@@ -204,12 +213,73 @@ jobs:
       - name: Keep this run's per-test reports
         # Even a failed run must leave its reports behind: they are the arm's
         # evidence for the sprint compare, and a red suite is the case they matter most.
+        # The replay outputs go with them (S3-O48): the report names the folder,
+        # and the sprint compare reads the four files from a downloaded artifact.
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: test-reports-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             test-reports/
+            evals/replay/out/
             current-counts.json
             report.json
+          if-no-files-found: warn
+
+  smoke:
+    # S-E2Eb (plan 4.3): one detached end-to-end unit on the integrated head —
+    # the fixture mission on both host variants, its three seeded faults, the
+    # CFG-2 pair, the App check and the outbound-scan census (every gated write
+    # method, both hosts) — writing ONE bundle into an empty folder, which the
+    # next step verifies against the unit's own closed leg list.
+    #
+    # One run of each test file here: the unit runs `test_gov_settings_gate.py`
+    # and `test_se2eb_app_check.py` as its own legs (the plan's E2E unit), and
+    # `suites` runs the same files among its matrix on the same head; the
+    # *other* step acceptance tests run in `suites` only, and are not repeated
+    # here. The unused-module leg (`CTL-1[6]`, plan 4.3 S-E2Eb) is named and run
+    # below: it is the cell's own clause.
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # the bundle names the head it ran on; a shallow clone still has it,
+          # but the registered counts and the branch rules read the history
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+      - name: The end-to-end unit, one bundle (S-E2Eb)
+        shell: pwsh
+        run: |
+          # `--out` must be empty: `run` refuses a folder holding an older run
+          python packages/arguspilot/tests/smoke_run.py run --out smoke-bundle 2>&1 | Tee-Object -FilePath smoke-run.txt
+          if ($LASTEXITCODE -ne 0) { Write-Host "the smoke run is RED"; exit 1 }
+      - name: The unused-module clause, named and run (CTL-1[6])
+        # plan 4.3 S-E2Eb: "a module on the production path whose result is
+        # unused shows no declared change and is refused" — the node that holds
+        # the rule, run here as the cell's own leg
+        shell: pwsh
+        run: |
+          python -m unittest core.tests.test_shipped_callers.TheTree.test_a_module_reached_with_its_result_unused_declares_its_delta
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: Recompute the bundle's hashes and head (S-E2Eb)
+        # Also on a red run: a bundle that exists is evidence either way, and a
+        # verifier that passes it is a lie worth stopping the job for.
+        if: always()
+        shell: pwsh
+        run: |
+          if (-not (Test-Path smoke-bundle/bundle.json)) { Write-Host "no bundle"; exit 1 }
+          python packages/arguspilot/tests/smoke_run.py verify --bundle smoke-bundle 2>&1 | Tee-Object -FilePath smoke-verify.json
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: Keep the bundle and its verifier's answer
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: smoke-bundle-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            smoke-bundle/
+            smoke-run.txt
+            smoke-verify.json
           if-no-files-found: warn
