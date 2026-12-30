@@ -1478,9 +1478,19 @@
         {
           "text": "R11: a module reached but with its result unused is refused (no declared delta in the A/B)",
           "test": [
-            "core/tests/test_shipped_callers.py::TheTree.test_a_module_reached_with_its_result_unused_declares_its_delta"
+            "core/tests/test_shipped_callers.py::TheTree.test_a_module_reached_with_its_result_unused_declares_its_delta",
+            "core/tests/test_shipped_callers.py::Walker.test_a_declared_delta_is_the_exception_and_nothing_else"
           ],
-          "note": "n26, the lead's ruling: R11 (a module reached with its result unused) is enforced by the CI suite, which is the plan's place for it; the walker reds under its mutation (audit-2 row 5, Ran 1, FAILED 1) but no product line refuses it. Held, with that limit; re-read after the n63 joins (O24 r17, O23 r18, N8 r31): the Done and closing modules changed in N8, not in this clause's carrier; the named method(s) show the same clause; re-hashed; n80: re-hashed — the O33 join moved a module this test imports and hashes; the named method(s) show the same clause; n105: stays named - the test's source moved since the review recorded its hash, and no hash is renewed without a new reading; a fresh reading is ordered (audit-jb20)"
+          "note": "n26, the lead's ruling: R11 (a module reached with its result unused) is enforced by the CI suite, which is the plan's place for it; the walker reds under its mutation (audit-2 row 5, Ran 1, FAILED 1) but no product line refuses it. Held, with that limit; re-read after the n63 joins (O24 r17, O23 r18, N8 r31): the Done and closing modules changed in N8, not in this clause's carrier; the named method(s) show the same clause; re-hashed; n80: re-hashed — the O33 join moved a module this test imports and hashes; the named method(s) show the same clause; n105: stays named - the test's source moved since the review recorded its hash, and no hash is renewed without a new reading; a fresh reading is ordered (audit-jb20); n106 (audit-jb20): checked - the measurement half reds the named node, and the refusal half, whose cut left that node green, is carried by Walker.test_a_declared_delta_is_the_exception_and_nothing_else, added here; both of the audit's cuts are red on a cited node. The audit's own word for the pair is PARTLY; the part is entered on the lead's instruction, with that sentence",
+          "checked_by": {
+            "review": "docs/traceability/reviews/audit-jb20.md",
+            "row": "the row at audit-jb20.md:13, quoted whole",
+            "words": "| part CTL-1#7 | \"R11: a module reached but with its result unused is refused (no declared delta in the A/B)\" | `core/tests/test_shipped_callers.py::TheTree.test_a_module_reached_with_its_result_unused_declares_its_delta` | (a) `test_shipped_callers.py:421-422` `result_unused`'s return → `[]` (the measurement names nothing); (b) `test_shipped_callers.py:478-481` `refused`'s return → `[]` (nothing is refused for an undeclared unused result) | (a) `Ran 16 … FAILED (failures=4)` — `FAIL: test_a_module_reached_with_its_result_unused_declares_its_delta (test_shipped_callers.TheTree)` (+ three Walker nodes); (b) `Ran 16 … FAILED (failures=1)` — `FAIL: test_a_declared_delta_is_the_exception_and_nothing_else (test_shipped_callers.Walker)`; the **named TheTree node stayed green** | **PARTLY** — see below |",
+            "test_hash": [
+              "e058c4b739a98331c9aebc628c3e9da5903fa331f5e1b081aeeca766f33dae53",
+              "e058c4b739a98331c9aebc628c3e9da5903fa331f5e1b081aeeca766f33dae53"
+            ]
+          }
         },
         {
           "text": "test-only module",
@@ -1757,17 +1767,7 @@
             "core/tests/test_t8c_calibrated_gate.py::GuardIntact",
             "core/tests/test_t8c_calibrated_gate.py::GateRefused.test_the_registry_carries_the_control_that_refuses_them"
           ],
-          "note": "read (reread-J-b2.md, row J-b2 r6 (CTL-6#1)): `pass` (the missed sample is not counted); the reader numbered the ids one off; entered by the plan's words; named again at the S3-O11 merge: the carrier rule or the scene changed -- docs/controls/calibration.json (a row changed in S3-O11; the gate's own calibration table is the carrier); the mutation must be run again (it is in lanes/s1/judge/reread-list.md); train 8 built the wiring; for a second reader; the shipped red is the seed through the registry's own control; require_blocking alone is called by no product code; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged; n105: the words are the reviewer's own row (reread-J-b2.md:31), found by the part's text and its named test, not by the row's number; the file's label for it is in the mapping line at the file's top",
-          "checked_by": {
-            "review": "docs/traceability/reviews/reread-J-b2.md",
-            "row": "the row at reread-J-b2.md:31, quoted whole",
-            "words": "| 6 | CTL-6#1 — R9 (CTL-6, OM1-11): a local validator that passes a platform-rejected fixture is not counted calibrated | `core/gate_calibration.py:132` (`counts[\"missed\"] += 1`) | `pass` (the missed sample is not counted) | `test_a_gate_that_passes_what_the_platform_rejected_is_not_calibrated` `Ran 1 test in 0.018s` `FAILED (failures=1)` | **AGREE** — with `missed` never incremented the gate stays calibrated and the node falls; the counting line is the rule the plan's words name. |",
-            "test_hash": [
-              "30bcd867dbedf5ec92504fa39f480188c02109464ffbf6df735ae4036666c201",
-              "30bcd867dbedf5ec92504fa39f480188c02109464ffbf6df735ae4036666c201",
-              "30bcd867dbedf5ec92504fa39f480188c02109464ffbf6df735ae4036666c201"
-            ]
-          }
+          "note": "read (reread-J-b2.md, row J-b2 r6 (CTL-6#1)): `pass` (the missed sample is not counted); the reader numbered the ids one off; entered by the plan's words; named again at the S3-O11 merge: the carrier rule or the scene changed -- docs/controls/calibration.json (a row changed in S3-O11; the gate's own calibration table is the carrier); the mutation must be run again (it is in lanes/s1/judge/reread-list.md); train 8 built the wiring; for a second reader; the shipped red is the seed through the registry's own control; require_blocking alone is called by no product code; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged; n105: the words are the reviewer's own row (reread-J-b2.md:31), found by the part's text and its named test, not by the row's number; the file's label for it is in the mapping line at the file's top; n106: stays named - the row it quoted (reread-J-b2 row 6) is the next part's clause (a validator that passes a platform-rejected fixture, node Calibration), not this one's; the part is 'uncalibrated blocking gate refused' and has no row of its own, so J-a reads it afresh (audit-ja21)"
         },
         {
           "text": "R9 (CTL-6, OM1-11): a local validator that passes a platform-rejected fixture is not counted calibrated",
@@ -4590,7 +4590,16 @@
             "core/tests/test_traceability_report.py::CommittedData.test_dispositions_cover_the_id_index_exactly_once",
             "core/tests/test_traceability_report.py::Issue121.test_an_id_with_no_disposition_is_reported_and_fails"
           ],
-          "note": "J read it again at 99b0dea5 (reread-J-b.md, row per-id table#1): a) the no-disposition message not appended; b) `out[one] = row` → `pass`; n25 (neon audit-3 hole): the cited node compares two data files and never runs `check`; Issue121.test_an_id_with_no_disposition_is_reported_and_fails is added and the disposition-None guard off reds it (Ran 8, ERROR 1); named until a second reader; already registered before this work; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; n76 (audit-ja7 2.3): that sentence is superseded — the check on `reread-J-b.md` is the later reading it asked for; n76: re-hashed — the file gained the registry-shape test (audit-ja7 2.2/2.4), this clause's named method(s) unchanged; n105: the words are the reviewer's own row (reread-J-b.md:27), found by the part's text and its named test, not by the row's number; the file's label for it is in the mapping line at the file's top; n105: stays named - the hash moved with this commit's added test in the same file (the named methods are unchanged) and no hash is renewed without a new reading; listed for a reader (audit-jb20)"
+          "note": "J read it again at 99b0dea5 (reread-J-b.md, row per-id table#1): a) the no-disposition message not appended; b) `out[one] = row` → `pass`; n25 (neon audit-3 hole): the cited node compares two data files and never runs `check`; Issue121.test_an_id_with_no_disposition_is_reported_and_fails is added and the disposition-None guard off reds it (Ran 8, ERROR 1); named until a second reader; already registered before this work; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; n76 (audit-ja7 2.3): that sentence is superseded — the check on `reread-J-b.md` is the later reading it asked for; n76: re-hashed — the file gained the registry-shape test (audit-ja7 2.2/2.4), this clause's named method(s) unchanged; n106: the registry-wide test moved to test_traceability_reviews.py and this part's file is byte-restored to 1d75f198, so the reading stands again as it was; no hash was refreshed",
+          "checked_by": {
+            "review": "reread-J-b.md",
+            "row": "row per-id table#1",
+            "words": "a) the no-disposition message not appended; b) `out[one] = row` → `pass`",
+            "test_hash": [
+              "89baceb44ebf55cbd459b15a49350d61e04e04e5c4d306c1555a0151ed627059",
+              "89baceb44ebf55cbd459b15a49350d61e04e04e5c4d306c1555a0151ed627059"
+            ]
+          }
         },
         {
           "text": "every #121 id has an AT",
@@ -4599,7 +4608,17 @@
             "core/tests/test_traceability_report.py::CommittedData.test_the_four_former_gaps_are_receipts_void_until_one_is_valid",
             "core/tests/test_traceability_report.py::Issue121.test_a_deferral_drop_or_supersession_needs_its_source"
           ],
-          "note": "J read it again at 99b0dea5 (reread-J-b.md, row per-id table#2): a) the gap row's message not appended; b) `receipt_standing` always `False, \"\"`; n25 (neon audit-3 hole): the cited nodes plant their own gap in a fixture; the node that reads a disposition's kind through `check` (R001 a deferral, its state `deferral`) is added, and the state line made `covered` reds it (Ran 8, FAILED 1); named until a second reader; train 8 made a committed gap named and never coverage, and ran the report over the committed files; for a second reader; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; n76 (audit-ja7 2.3): that sentence is superseded — the check on `reread-J-b.md` is the later reading it asked for; n76: re-hashed — the file gained the registry-shape test (audit-ja7 2.2/2.4), this clause's named method(s) unchanged; n105: the words are the reviewer's own row (reread-J-b.md:28), found by the part's text and its named test, not by the row's number; the file's label for it is in the mapping line at the file's top; n105: stays named - the hash moved with this commit's added test in the same file (the named methods are unchanged) and no hash is renewed without a new reading; listed for a reader (audit-jb20)"
+          "note": "J read it again at 99b0dea5 (reread-J-b.md, row per-id table#2): a) the gap row's message not appended; b) `receipt_standing` always `False, \"\"`; n25 (neon audit-3 hole): the cited nodes plant their own gap in a fixture; the node that reads a disposition's kind through `check` (R001 a deferral, its state `deferral`) is added, and the state line made `covered` reds it (Ran 8, FAILED 1); named until a second reader; train 8 made a committed gap named and never coverage, and ran the report over the committed files; for a second reader; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; n76 (audit-ja7 2.3): that sentence is superseded — the check on `reread-J-b.md` is the later reading it asked for; n76: re-hashed — the file gained the registry-shape test (audit-ja7 2.2/2.4), this clause's named method(s) unchanged; n106: the registry-wide test moved to test_traceability_reviews.py and this part's file is byte-restored to 1d75f198, so the reading stands again as it was; no hash was refreshed",
+          "checked_by": {
+            "review": "reread-J-b.md",
+            "row": "row per-id table#2",
+            "words": "a) the gap row's message not appended; b) `receipt_standing` always `False, \"\"`",
+            "test_hash": [
+              "89baceb44ebf55cbd459b15a49350d61e04e04e5c4d306c1555a0151ed627059",
+              "89baceb44ebf55cbd459b15a49350d61e04e04e5c4d306c1555a0151ed627059",
+              "89baceb44ebf55cbd459b15a49350d61e04e04e5c4d306c1555a0151ed627059"
+            ]
+          }
         },
         {
           "text": "an id with none fails GD",
@@ -4644,8 +4663,20 @@
       "parts": [
         {
           "text": "rows in S-PLN",
-          "remaining": "S-PLN",
-          "note": "n67 (audit-jc3, no node): a row pointer (\"rows in S-PLN\"), not a rule; n103: the forged and stale halves are shown by `packages/arguspilot/tests/test_gov_mint.py::Minted.test_an_assignment_a_lane_signed_itself_is_refused` and `::test_an_old_assignment_is_refused` (and `::test_an_assignment_for_another_ticket_is_refused`); the readings name `core/tests/test_assignment.py`'s Mint/Verify/Use/Unmanaged and `harnesses/kimi-code/runner/tests/test_verify_assignment.py::Managed` as carrying the forged, expired, older and replay refusals (second-abde, reading of PLN-4 in S-PLN, AGREE, with `Minted.test_the_governors_assignment_verifies_through_the_runner` cut by that reader: a dummy digest bound in `gov/mint.py` reds it). No reader's cut is on record for the forged or the stale node itself, so nothing here is checked; the unmanaged golden tests' half is read at the same row. A pointer is not a rule"
+          "note": "n67 (audit-jc3, no node): a row pointer (\"rows in S-PLN\"), not a rule; n103: the forged and stale halves are shown by `packages/arguspilot/tests/test_gov_mint.py::Minted.test_an_assignment_a_lane_signed_itself_is_refused` and `::test_an_old_assignment_is_refused` (and `::test_an_assignment_for_another_ticket_is_refused`); the readings name `core/tests/test_assignment.py`'s Mint/Verify/Use/Unmanaged and `harnesses/kimi-code/runner/tests/test_verify_assignment.py::Managed` as carrying the forged, expired, older and replay refusals (second-abde, reading of PLN-4 in S-PLN, AGREE, with `Minted.test_the_governors_assignment_verifies_through_the_runner` cut by that reader: a dummy digest bound in `gov/mint.py` reds it). No reader's cut is on record for the forged or the stale node itself, so nothing here is checked; the unmanaged golden tests' half is read at the same row. A pointer is not a rule; n106 (audit-jb20): checked - the pointer's clause (a forged or stale assignment is refused) is shown by the two Minted nodes, each red under its own cut at the shipped verifier's root (the HMAC compare, the expiry); the pointer's other rows stay as they were",
+          "test": [
+            "packages/arguspilot/tests/test_gov_mint.py::Minted.test_an_assignment_a_lane_signed_itself_is_refused",
+            "packages/arguspilot/tests/test_gov_mint.py::Minted.test_an_old_assignment_is_refused"
+          ],
+          "checked_by": {
+            "review": "docs/traceability/reviews/audit-jb20.md",
+            "row": "the row at audit-jb20.md:14, quoted whole",
+            "words": "| part PLN-4#1 | \"rows in S-PLN\" (a pointer; its note names the clause \"a forged or stale assignment is refused\" and the two Minted nodes) | `packages/arguspilot/tests/test_gov_mint.py::Minted.test_an_assignment_a_lane_signed_itself_is_refused`; `::Minted.test_an_old_assignment_is_refused` | forged: `core/assignment.py:448` `if not hmac.compare_digest(_sign(key, body), signature):` → `if False:` (any signature parses as the governor's); stale: `core/assignment.py:626` `if moment >= expires:` → `if False:` (an expired assignment is not refused) | forged: `Ran 5 … FAILED (failures=1)` — `FAIL: test_an_assignment_a_lane_signed_itself_is_refused (test_gov_mint.Minted)`; stale: `Ran 5 … FAILED (failures=1)` — `FAIL: test_an_old_assignment_is_refused (test_gov_mint.Minted)` | **PROVEN** |",
+            "test_hash": [
+              "6b705f0cecb7ddda05a85053128373cac28a35f3448f4f649d122569bf36171e",
+              "6b705f0cecb7ddda05a85053128373cac28a35f3448f4f649d122569bf36171e"
+            ]
+          }
         },
         {
           "text": "generated plan challenged and sent back once in S-E2Eb, on recorded council outputs (R17",
