@@ -1,3 +1,5 @@
+Registry numbering (a mapping line added when the registry read this file; no review word is changed): this file labels its rows one lower, so `CTL-2#0` is the registry's `CTL-2#1`; `PLN-1#1` is the registry's `PLN-1#2`.
+
 # audit-ja3 — the last reading: the `named` parts S7b-1 wrote or re-pointed
 
 Tree: my clone, detached at `origin/step/S3-train11` = `f379dc52`, clean before and

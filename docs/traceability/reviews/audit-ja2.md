@@ -1,3 +1,5 @@
+Registry numbering (a mapping line added when the registry read this file; no review word is changed): this file labels its rows one lower, so `MRG-3#4` is the registry's `MRG-3#5`.
+
 # audit-ja2 — the parts nobody had judged (r19)
 
 Tree: my own copy at `origin/step/S3-train10` = `61886585`, `PYTHONPATH`/`PYTHONHOME`

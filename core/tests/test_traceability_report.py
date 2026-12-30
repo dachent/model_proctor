@@ -1326,6 +1326,35 @@ class CommittedData(_Temp):
                     problems.append("%s#%d: checked and still remaining on %r"
                                     % (at_id, index, part.get("remaining")))
         self.assertEqual(problems, [], problems)
+    def test_a_recorded_check_is_one_the_report_accepts(self):
+        """Every `checked_by` in the committed registry is one the report accepts.
+
+        A part that carries `checked_by` but that the shipped report demotes --
+        the review's words not in its own file, the review file not beside the
+        registry, a test source that moved since the hash was recorded -- is a
+        check nobody can see: the report prints it `named` and never counts it.
+        The state is read from the report's own `_part_state`, not from a copy of
+        its rule; on the unrepaired registry of 2026-12-30 this named 43 parts.
+        """
+        entries = tr.load_registry(
+            _ROOT / "docs/traceability/at-registry.json")["entries"]
+        reviews = _ROOT / "docs/traceability/reviews"
+        steps = ["S0", "S-IMP", "V1", "S3", "FS", "S-FX", "S1a", "S1b", "S2",
+                 "S2-IF", "S4", "S5", "S6", "S7a", "S7b", "S8", "S9", "S10",
+                 "S-PLN", "S-E2Ea", "S-E2Eb", "S11-inc", "S11f"]
+        refused = []
+        for at_id, entry in entries.items():
+            for index, part in enumerate(entry.get("parts") or [], 1):
+                if not part.get("checked_by") or part.get("receipt") \
+                        or part.get("remaining"):
+                    continue
+                notes, gaps = [], []
+                state = tr._part_state(part, at_id, index, _ROOT, "", steps, (),
+                                       notes, gaps, reviews=reviews)
+                if state != tr.CHECKED:
+                    refused.append("%s#%d: %s" % (at_id, index,
+                                                  "; ".join(notes + gaps)))
+        self.assertEqual(refused, [], chr(10).join(refused))
 
 
 if __name__ == "__main__":

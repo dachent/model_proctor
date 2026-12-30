@@ -1,3 +1,5 @@
+Registry numbering (a mapping line added when the registry read this file; no review word is changed): this file labels its rows one lower, so `LED-2#1` is the registry's `LED-2#2`.
+
 # audit-ja4 — LED-2#1's promise, and the second half (the AB/CLO parts)
 
 Tree: my clone, detached at `origin/step/S3-train11` = `42df98ac` (the branch as it

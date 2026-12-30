@@ -1,3 +1,5 @@
+Registry numbering (a mapping line added when the registry read this file; no review word is changed): this file labels its rows one lower, so `AUT-7#1` is the registry's `AUT-7#2`; `COU-3#1` is the registry's `COU-3#2`.
+
 # audit-ja5 — the named parts, first half, at 46507ee6
 
 Tree: my clone, detached at `origin/step/S3-train11` = `46507ee6`, clean before and

@@ -1,3 +1,5 @@
+Registry numbering (a mapping line added when the registry read this file; no review word is changed): this file labels its rows one lower, so `AB-1#2` is the registry's `AB-1#3`, `COU-1#0` is the registry's `COU-1#1`; `MRG-4#1` is the registry's `MRG-4#2`; `STO-4#2` is the registry's `STO-4#3`; `STO-6#1` is the registry's `STO-6#2`.
+
 # Sprint 3 Proof List Audit (`at-registry.json`) — Neon (Round 4)
 
 - **Commit:** `76e703dfebb31096e4994cec5433f606aba2e310` (PR #204, base `e47f9aa7`)
