@@ -2,7 +2,7 @@ The labels are the registry's own 1-based ones, as the audit says of itself.
 
 # J-b r21 → r31 — plants for CTL-1#7/#8, and PLN-2#2 again
 
-Base: own detached checkout at `37d15a9d` (`step/S4-train2`); fetch first. I wrote none of these tests. Labels are the registry's 1-based ones. One plant or cut at a time, the named file run **whole**, every plant removed and every file restored, then run green; `git status` empty at the end. Both `PYTHON*` names unset, one process at a time. No commit, no push, no network but the fetch; no machine path or real name below. The Kimi, Claude and Codex skills folders were listed by name before and after the whole run: **identical**. Drivers: `judge/jb22_plants.py`, `jb22_delta_probe.py`, `jb22_pln2.py`, `jb22_pln2b.py`; raw runs in the judge's scratch folder.
+Base: own detached checkout at `37d15a9d` (`step/S4-train2`); fetch first. I wrote none of these tests. Labels are the registry's 1-based ones. One plant or cut at a time, the named file run **whole**, every plant removed and every file restored, then run green; `git status` empty at the end. Both `PYTHON*` names unset, one process at a time. No commit, no push, no network but the fetch; no machine path or real name below. <the three real skills folders> were listed by name before and after the whole run: **identical**. Drivers: `judge/jb22_plants.py`, `jb22_delta_probe.py`, `jb22_pln2.py`, `jb22_pln2b.py`; raw runs in the judge's scratch folder.
 
 ## The plants replace the cut, because the rule is the CI check
 

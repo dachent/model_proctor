@@ -34,7 +34,7 @@ On those words the clause is a **behaviour — the files are unchanged — and t
 
 **PROVEN** for the clause as it is worded in this tree (a behaviour: the target's own agent files are unchanged after onboarding; four plants red the byte comparison, the no-record cut reds the "did something" half, and the node is green after restore with an empty home). The author's PARTLY stays as a note, not a gap: the missing write guard belongs to STO-1's rule and is not asked on this path. The one uncovered documented path is `scripts/install.py --hooks`, which writes a non-agent file into the target.
 
-Skill folders (`~/.kimi-code/skills`, `~/.claude/skills`, `~/.codex/skills`) listed before and after: identical (271 lines), and all three folders' own times predate today's runs.
+Skill folders (<the three real skills folders>) listed before and after: identical (271 lines), and all three folders' own times predate today's runs.
 
 
 c1541669d10263d92f0da4e5e722746e1fb8e9b2

@@ -24,7 +24,7 @@ No cut stayed green, so there is no FINDING under the rule that a green cut is o
 
 ## The skills folders (before / after)
 
-Names listed in `~/.kimi-code/skills`, `~/.claude/skills`, `~/.codex/skills` before the first run and after the last. The before capture was cut short by my own pipe (a SIGPIPE), so its 63 recorded lines were compared as a prefix — they match the after listing exactly, and the truncated tail was never recorded. No entry was added or removed: the three folders' own modification times (`2026-12-29 11:48`, `2026-12-19 16:44`, `2026-12-22 10:02`) all predate today's runs (10:26), and a folder's times move when an entry is added or removed. No file inside them was written by the tests: the global cases only resolve and refuse, the global probe is `os.access` with `write_attempted: False`, and every install the file made went under the runner's own temp folder.
+Names listed in <the three real skills folders> before the first run and after the last. The before capture was cut short by my own pipe (a SIGPIPE), so its 63 recorded lines were compared as a prefix — they match the after listing exactly, and the truncated tail was never recorded. No entry was added or removed: the three folders' own modification times (`2026-12-29 11:48`, `2026-12-19 16:44`, `2026-12-22 10:02`) all predate today's runs (10:26), and a folder's times move when an entry is added or removed. No file inside them was written by the tests: the global cases only resolve and refuse, the global probe is `os.access` with `write_attempted: False`, and every install the file made went under the runner's own temp folder.
 
 
 0ab1077e6f0a0704aaa25f30735410c052ade0db

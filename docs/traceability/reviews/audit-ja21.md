@@ -28,7 +28,7 @@ Detached at `9c5b63143a0ba5516a9bc913177d86650f4dd328`; clean before and after e
 167 test methods and its single eject node takes 37 s, so the whole file did not finish inside a ten-minute wait (the run was stopped, the file restored); the named node was run alone, red under the cut and green before it. That is the one deviation, named here.
 - `core/gate_calibration.require_blocking` has no product caller: its only call
 sites are `core/tests/test_gate_calibration.py` and `core/tests/test_t8c_calibrated_gate.py`. The shipped doors are `evaluate_all` (used by `control_registry --check`, the CLI and `scripts/build_calibration.py`), and no node covers its refusal.
-- Skill folders (`~/.kimi-code/skills`, `~/.claude/skills`, `~/.codex/skills`)
+- Skill folders (<the three real skills folders>)
 listed before and after: identical (271 lines).
 
 9c5b63143a0ba5516a9bc913177d86650f4dd328 DONE

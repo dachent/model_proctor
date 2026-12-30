@@ -4,7 +4,7 @@ The parts in the registry's own numbering: the audit's labels are 0-based, so it
 
 Base: own clone detached at `0ab1077e` (`origin/step/S4-train1`); fetch first; merge-base with `f4f8945f` is **`f4f8945f`**. Reader only: one cut at a time at the rule's root, the named test file run **whole**, restored, run green, `git status` empty after every batch. `PYTHONDONTWRITEBYTECODE` and `PYTHONPYCACHEPREFIX` unset; one test process at a time. No network but the fetch, no `kvget`, no commit, no push; no machine path and no real name below. I wrote none of these tests.
 
-The real skills folders were listed by name before and after the whole run (the Kimi, Claude and Codex skill folders): **identical**, no difference. Driver: `judge/jb20_cuts.py`, `jb20_cuts2.py`, `jb20_cuts3.py`; raw runs in the judge's scratch folder.
+The real skills folders were listed by name before and after the whole run (<the three real skills folders>): **identical**, no difference. Driver: `judge/jb20_cuts.py`, `jb20_cuts2.py`, `jb20_cuts3.py`; raw runs in the judge's scratch folder.
 
 ## Baselines (whole files, before any cut)
 

@@ -2,7 +2,7 @@ The parts are the registry's own 1-based labels, as the audit says of itself; no
 
 # J-b r20 → r30 — two fresh readings at S4-train2
 
-Base: own detached checkout at `1d75f198` (`step/S4-train2`); fetch first. I wrote none of these tests. One cut at a time at the rule's root, the named file run **whole**, restored, run green, `git status` empty after each. Both `PYTHON*` names unset; one test process at a time. No commit, no push, no network but the fetch; no machine path and no real name below. The Kimi, Claude and Codex skills folders were listed by name before and after the whole run: **identical**. Driver: `judge/jb21_cuts.py`; raw runs in the judge's scratch folder.
+Base: own detached checkout at `1d75f198` (`step/S4-train2`); fetch first. I wrote none of these tests. One cut at a time at the rule's root, the named file run **whole**, restored, run green, `git status` empty after each. Both `PYTHON*` names unset; one test process at a time. No commit, no push, no network but the fetch; no machine path and no real name below. <the three real skills folders> were listed by name before and after the whole run: **identical**. Driver: `judge/jb21_cuts.py`; raw runs in the judge's scratch folder.
 
 ## Table
 
