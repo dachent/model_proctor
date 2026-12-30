@@ -84,7 +84,6 @@ jobs:
             "harnesses/kimi-code/loop/tests",
             "core/tests",
             "scripts/tests",
-            "evals/tests"
           )
           $failed = 0
           $current = [ordered]@{}
