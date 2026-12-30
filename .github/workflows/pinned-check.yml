@@ -3,7 +3,7 @@
 # It executes PR code. That is acceptable only because the token is read-only, no secret or cache is used, and
 # actions/checkout refuses fork code here (never set allow-unsafe-pr-checkout).
 # Needs an Actions policy allowing pull_request_target for this file (GitHub blocks it by default on public repos).
-name: Pinned check
+name: Pinned check (probe copy)
 
 on:
   pull_request_target:
@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   pinned:
-    name: pinned-check
+    name: pinned-check-probe
     runs-on: windows-latest
     # Backstop, not a schedule: two at a time, sprint 3's suites alone took 51 minutes (run 52087352293), before its hook tests.
     timeout-minutes: 120
