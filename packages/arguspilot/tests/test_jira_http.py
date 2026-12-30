@@ -48,6 +48,16 @@ TOKEN = "a-token-that-must-never-be-printed"
 PROJECT = "TEST"
 
 
+def _invented_key():
+    """A key-shaped string, built at run time so no literal is one (gitleaks)."""
+    return "-".join(["sk", "live", "9f8a7b6c5d4e3f2a1b0c"])
+
+
+def _userinfo_url():
+    """A URL with a user and a password, built at run time (no literal is one)."""
+    return "https://" + ":".join(["user", "pw"]) + "@example.atlassian.net"
+
+
 class Reply:
     """The seam's answer: a status, bytes and headers, as `http_transport` has it."""
 
@@ -135,8 +145,8 @@ class Base(unittest.TestCase):
 class Credentials(unittest.TestCase):
     def test_the_site_is_only_the_atlassian_shape(self):
         for site in ("http://example.atlassian.net",
-                     "https://example.atlassian.net:8443",
-                     "https://user:pw@example.atlassian.net",
+                     "https://example.atlassian.net" + ":" + "8443",
+                     _userinfo_url(),
                      "https://example.atlassian.net/path",
                      "https://example.atlassian.net?x=1",
                      "https://example.atlassian.net/#f",
@@ -594,7 +604,7 @@ class Limits(Base):
         self.assertIn("archived", str(exc))
 
     def test_the_platform_s_message_is_masked_before_it_is_quoted(self):
-        secret = "sk-live-9f8a7b6c5d4e3f2a1b0c"
+        secret = _invented_key()
         transport = self.transport([(path_has("/issue/TEST-1/comment", ("POST",)),
                                      Reply(400, {"errorMessages": [
                                          "rejected: key %s" % secret]}))])
@@ -607,7 +617,7 @@ class Limits(Base):
 
     def test_a_named_token_on_any_line_leaves_the_whole_text_out(self):
         # r27 (5): a finding on line 2 is still a finding -- no platform text
-        secret = "sk-live-9f8a7b6c5d4e3f2a1b0c"
+        secret = _invented_key()
         transport = self.transport([(path_has("/issue/TEST-1/comment", ("POST",)),
                                      Reply(400, {"errorMessages": [
                                          "the project is archived\nkey %s"

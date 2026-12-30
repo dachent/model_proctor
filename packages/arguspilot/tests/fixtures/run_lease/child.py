@@ -26,10 +26,28 @@ def main(argv=None):
                         help="the brief path the launcher passed")
     args = parser.parse_args(sys.argv[1:] if argv is None else list(argv))
 
+    home = os.environ.get("KIMI_CODE_HOME")
+    skills = None
+    if home:
+        folder = Path(home) / "skills"
+        skills = sorted(one.name for one in folder.iterdir())             if folder.is_dir() else []
+    # RUN-4#1's open half: the launcher sets KIMI_CODE_HOME and nothing else of
+    # the home, so the child's HOME is the caller's. Reported, never judged here
+    caller_home = os.environ.get("HOME") or os.environ.get("USERPROFILE")
+    decoy = (Path(caller_home) / ".kimi-code" / "skills" / "a-decoy-skill"
+             / "SKILL.md") if caller_home else None
     report = {"pid": os.getpid(), "cwd": os.getcwd(), "held": [],
               "brief": args.brief, "error": None,
-              # RUN-4: the launcher gives its child its own home
-              "kimi_code_home": os.environ.get("KIMI_CODE_HOME")}
+              # RUN-4: the launcher gives its child its own home, and this is
+              # what the child itself sees inside it
+              "kimi_code_home": home,
+              "home_skills": skills,
+              "home_entries": (sorted(one.name for one in Path(home).iterdir())
+                               if home and Path(home).is_dir() else []),
+              "env": {name: os.environ.get(name) for name in
+                      ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
+                       "XDG_CONFIG_HOME")},
+              "caller_decoy_seen": bool(decoy and decoy.is_file())}
     try:
         sys.path.insert(0, args.lib)
         import lease_store  # noqa: E402

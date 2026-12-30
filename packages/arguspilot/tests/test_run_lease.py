@@ -506,6 +506,98 @@ class Pins(unittest.TestCase):
             self.assertTrue(same_path(marker.get("kimi_code_home"),
                                       work.root / "out" / "home"), marker)
 
+    def test_the_child_sees_only_its_own_seeded_home(self):
+        """RUN-4#1: a real child in a home the launcher made, from inside.
+
+        What it sees: its own `KIMI_CODE_HOME`, holding exactly the skills the
+        run's pins seed, with the record beside them. What it must not see: a
+        skill of the caller's own Kimi home, which is not this home.
+        """
+        with _temp(prefix="lease-pins-see-") as tmp:
+            work = Harness(tmp)
+            (work.root / "brief.txt").write_text(TEXT, encoding="utf-8")
+            env = work.environ()
+            # the caller's own home is invented here: nothing of the login's is
+            # read or written by a test (it was the real %USERPROFILE% before)
+            caller_home = work.root / "caller-home"
+            env["HOME"] = str(caller_home)
+            env["USERPROFILE"] = str(caller_home)
+            decoy_home = caller_home
+            decoy = decoy_home / ".kimi-code" / "skills" / "a-decoy-skill"
+            decoy.mkdir(parents=True, exist_ok=True)
+            (decoy / "SKILL.md").write_text("# decoy\n", encoding="utf-8")
+            run = work.cli(work.start_args(
+                extra=["--out", "out", "--brief-file", "brief.txt",
+                       "--session-id", "s-1", "--output", "report.json",
+                       "--limit", "timeout_s=60"],
+                child=work.child() + ["{brief}"]), cwd=work.root, environ=env)
+            out, err = run.communicate(timeout=180)
+            self.assertEqual(run.returncode, 0, out + err)
+            payload = json.loads(out)
+            home = payload.get("child_home") or {}
+            self.assertEqual(home.get("state"), "seeded", home)
+            marker = work.marker()
+            path = Path(marker.get("kimi_code_home") or "")
+            self.assertTrue(same_path(path, work.root / "out" / "home"), marker)
+            record = json.loads((path / "skills.pins.json").read_text(
+                encoding="utf-8"))
+            pinned = sorted(record.get("skills") or ())
+            self.assertTrue(pinned, record)
+            # what it sees: exactly the run's pins, and their record beside them
+            self.assertEqual(marker.get("home_skills"), pinned, marker)
+            self.assertIn("skills.pins.json", marker.get("home_entries") or ())
+            # what it must not see: the caller's own skill
+            self.assertNotIn("a-decoy-skill", marker.get("home_skills") or ())
+            self.assertFalse((path / "skills" / "a-decoy-skill").exists())
+            self.assertTrue(same_path(decoy, decoy_home / ".kimi-code"
+                                      / "skills" / "a-decoy-skill"))
+
+    def test_the_caller_home_still_reaches_the_child(self):
+        """RUN-4#1's open half, pinned as it is: HOME is the caller's, not the child's.
+
+        The child's own home is `KIMI_CODE_HOME` — its skills, its record, inside
+        the run's folder. But `run_lease._child_environment` copies the caller's
+        environment and sets only that one name: `HOME` and `USERPROFILE` stay the
+        caller's, so a skill, a config or a credential profile under the caller's
+        `~/.kimi-code` is reachable from the child through the ordinary home.
+        This node states today's truth (the audit's open finding): closing it
+        makes this node red, and the repair comes with it, never silently.
+        """
+        with _temp(prefix="lease-pins-caller-") as tmp:
+            work = Harness(tmp)
+            (work.root / "brief.txt").write_text(TEXT, encoding="utf-8")
+            caller_home = work.root / "caller-home"
+            decoy = caller_home / ".kimi-code" / "skills" / "a-decoy-skill"
+            decoy.mkdir(parents=True, exist_ok=True)
+            (decoy / "SKILL.md").write_text("# decoy\n", encoding="utf-8")
+            env = work.environ()
+            env["HOME"] = str(caller_home)
+            env["USERPROFILE"] = str(caller_home)
+            run = work.cli(work.start_args(
+                extra=["--out", "out", "--brief-file", "brief.txt",
+                       "--session-id", "s-1", "--output", "report.json",
+                       "--limit", "timeout_s=60"],
+                child=work.child() + ["{brief}"]), cwd=work.root, environ=env)
+            out, err = run.communicate(timeout=180)
+            self.assertEqual(run.returncode, 0, out + err)
+            marker = work.marker()
+            self.assertTrue(marker, "the child ran")
+            # what it is given: a home of its own, inside the run's folder
+            self.assertTrue(same_path(marker.get("kimi_code_home"),
+                                      work.root / "out" / "home"), marker)
+            # and what it still sees: the caller's home, verbatim, in HOME
+            self.assertTrue(same_path(marker["env"].get("HOME"), caller_home),
+                            marker["env"])
+            self.assertTrue(same_path(marker["env"].get("USERPROFILE"),
+                                      caller_home), marker["env"])
+            # the rest of the caller's homes are copied verbatim too (the audit's
+            # list): APPDATA, LOCALAPPDATA and XDG_CONFIG_HOME
+            for name in ("APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME"):
+                self.assertEqual(marker["env"].get(name), env.get(name), name)
+            self.assertTrue(marker.get("caller_decoy_seen"),
+                            "the caller's ~/.kimi-code is reachable through "
+                            "HOME (RUN-4#1, open): %r" % (marker,))
+
     def test_a_source_that_is_not_there_refuses_the_run(self):
         """RUN-4 has no exception: no pinned source, no child.
 

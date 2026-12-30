@@ -99,6 +99,9 @@ NAMED = {
     "packages/arguspilot/live_conformance.py": (
         SKILL, "live_conformance.py --live --site <site> "
                "--project <test project>"),
+    "packages/arguspilot/bitbucket_conformance.py": (
+        SKILL, "bitbucket_conformance.py --live --repo "
+               "<workspace>/<repository> --pr <number>"),
 }
 
 #: module -> (lane, the place that lane calls it from); it must be in STEP_DOC.
