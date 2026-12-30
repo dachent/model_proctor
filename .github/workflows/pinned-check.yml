@@ -20,7 +20,8 @@ jobs:
   pinned:
     name: pinned-check
     runs-on: windows-latest
-    timeout-minutes: 45
+    # Backstop, not a schedule: two at a time, sprint 3's suites alone took 51 minutes (run 52087352293), before its hook tests.
+    timeout-minutes: 120
     steps:
       - name: Check out main's gates
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -72,11 +73,16 @@ jobs:
           if (-not $suites) { Write-Host "no suites in main's baseline"; exit 1 }
           $failed = 0
           $current = [ordered]@{}
-          foreach ($s in $suites) {
+          # Two at a time as in ci.yml, the two longest first; each suite is still one whole process.
+          $long = @("core/tests", "packages/arguspilot/tests") | Where-Object { $_ -in $suites }
+          $order = @($long) + @($suites | Where-Object { $_ -notin $long })
+          $order | ForEach-Object -ThrottleLimit 2 -Parallel {
+            $out = python -m unittest discover -s $_ 2>&1
+            [pscustomobject]@{ suite = $_; code = $LASTEXITCODE; text = ($out | Out-String) }
+          } | ForEach-Object {
+            $s = $_.suite; $code = $_.code; $text = $_.text
             Write-Host "=== $s ==="
-            python -m unittest discover -s $s 2>&1 | Tee-Object -Variable out
-            $code = $LASTEXITCODE
-            $text = $out | Out-String
+            Write-Host $text
             $ran = [regex]::Match($text, '(?m)^Ran (\d+) tests? in')
             $skip = [regex]::Match($text, 'skipped=(\d+)')
             $current[$s] = [ordered]@{
