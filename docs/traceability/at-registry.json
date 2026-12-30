@@ -1481,20 +1481,11 @@
             "core/tests/test_shipped_callers.py::TheTree.test_a_module_reached_with_its_result_unused_declares_its_delta",
             "core/tests/test_shipped_callers.py::Walker.test_a_declared_delta_is_the_exception_and_nothing_else"
           ],
-          "note": "n26, the lead's ruling: R11 (a module reached with its result unused) is enforced by the CI suite, which is the plan's place for it; the walker reds under its mutation (audit-2 row 5, Ran 1, FAILED 1) but no product line refuses it. Held, with that limit; re-read after the n63 joins (O24 r17, O23 r18, N8 r31): the Done and closing modules changed in N8, not in this clause's carrier; the named method(s) show the same clause; re-hashed; n80: re-hashed — the O33 join moved a module this test imports and hashes; the named method(s) show the same clause; n105: stays named - the test's source moved since the review recorded its hash, and no hash is renewed without a new reading; a fresh reading is ordered (audit-jb20); n106 (audit-jb20): checked - the measurement half reds the named node, and the refusal half, whose cut left that node green, is carried by Walker.test_a_declared_delta_is_the_exception_and_nothing_else, added here; both of the audit's cuts are red on a cited node. The audit's own word for the pair is PARTLY; the part is entered on the lead's instruction, with that sentence",
-          "checked_by": {
-            "review": "docs/traceability/reviews/audit-jb20.md",
-            "row": "the row at audit-jb20.md:13, quoted whole",
-            "words": "| part CTL-1#7 | \"R11: a module reached but with its result unused is refused (no declared delta in the A/B)\" | `core/tests/test_shipped_callers.py::TheTree.test_a_module_reached_with_its_result_unused_declares_its_delta` | (a) `test_shipped_callers.py:421-422` `result_unused`'s return → `[]` (the measurement names nothing); (b) `test_shipped_callers.py:478-481` `refused`'s return → `[]` (nothing is refused for an undeclared unused result) | (a) `Ran 16 … FAILED (failures=4)` — `FAIL: test_a_module_reached_with_its_result_unused_declares_its_delta (test_shipped_callers.TheTree)` (+ three Walker nodes); (b) `Ran 16 … FAILED (failures=1)` — `FAIL: test_a_declared_delta_is_the_exception_and_nothing_else (test_shipped_callers.Walker)`; the **named TheTree node stayed green** | **PARTLY** — see below |",
-            "test_hash": [
-              "e058c4b739a98331c9aebc628c3e9da5903fa331f5e1b081aeeca766f33dae53",
-              "e058c4b739a98331c9aebc628c3e9da5903fa331f5e1b081aeeca766f33dae53"
-            ]
-          }
+          "note": "n26, the lead's ruling: R11 (a module reached with its result unused) is enforced by the CI suite, which is the plan's place for it; the walker reds under its mutation (audit-2 row 5, Ran 1, FAILED 1) but no product line refuses it. Held, with that limit; re-read after the n63 joins (O24 r17, O23 r18, N8 r31): the Done and closing modules changed in N8, not in this clause's carrier; the named method(s) show the same clause; re-hashed; n80: re-hashed — the O33 join moved a module this test imports and hashes; the named method(s) show the same clause; n105: stays named - the test's source moved since the review recorded its hash, and no hash is renewed without a new reading; a fresh reading is ordered (audit-jb20); n106 (audit-jb20): checked - the measurement half reds the named node, and the refusal half, whose cut left that node green, is carried by Walker.test_a_declared_delta_is_the_exception_and_nothing_else, added here; both of the audit's cuts are red on a cited node. The audit's own word for the pair is PARTLY; the part is entered on the lead's instruction, with that sentence; n107: stays named until audit-jb21 - the lead holds the jb20 entry (the audit's own word for the pair is PARTLY) for the second reader"
         },
         {
           "text": "test-only module",
-          "note": "n26, the lead's ruling: the walker half is the CI suite's guard (the plan's place; no product caller), the entry-point half is a product rule (`control_registry.entry_point_problem`); all three mutations red (audit-2 row 6). Held, with the CI-only limit on the walker half; the reader's limit, recorded: the walker is a test the CI runs, not a product verb (the lead's ruling, WIRE-B); the two entry-point nodes are a facet of the clause, not the reach measurement; named again at the S3-O17 merge (f13ef20b): the registry gate now pins hooks_check.py, scan_engine.py and .githooks/pre-push by digest (`files_from_digest`, and `files_from_changed` until the pin is re-made), and the seed runner has a 300 s limit; this part rests on that gate, so a fresh reading is needed; n76 (audit-ja7 2.3): that sentence is superseded — the check on `docs/traceability/reviews/audit-jc3.md` is the later reading it asked for; n80: re-hashed — the O33 join moved a module this test imports and hashes; the named method(s) show the same clause; n105: the words are the reviewer's own row (audit-jc3.md:22), found by the part's text and its named test, not by the row's number; the file's label for it is in the mapping line at the file's top; n105: stays named - the recorded hash no longer matches the shipped test file (three of its five refs moved) and no hash is renewed without a new reading; listed for a reader (audit-jb20)",
+          "note": "n26, the lead's ruling: the walker half is the CI suite's guard (the plan's place; no product caller), the entry-point half is a product rule (`control_registry.entry_point_problem`); all three mutations red (audit-2 row 6). Held, with the CI-only limit on the walker half; the reader's limit, recorded: the walker is a test the CI runs, not a product verb (the lead's ruling, WIRE-B); the two entry-point nodes are a facet of the clause, not the reach measurement; named again at the S3-O17 merge (f13ef20b): the registry gate now pins hooks_check.py, scan_engine.py and .githooks/pre-push by digest (`files_from_digest`, and `files_from_changed` until the pin is re-made), and the seed runner has a 300 s limit; this part rests on that gate, so a fresh reading is needed; n76 (audit-ja7 2.3): that sentence is superseded — the check on `docs/traceability/reviews/audit-jc3.md` is the later reading it asked for; n80: re-hashed — the O33 join moved a module this test imports and hashes; the named method(s) show the same clause; n105: the words are the reviewer's own row (audit-jc3.md:22), found by the part's text and its named test, not by the row's number; the file's label for it is in the mapping line at the file's top; n105: stays named - the recorded hash no longer matches the shipped test file (three of its five refs moved) and no hash is renewed without a new reading; listed for a reader (audit-jb20); n107 (audit-ja21): NOT PROVEN - the walker that decides 'reached only by tests' is the test file's own scanner; no product module reads it and no shipped path can be cut, so the part stays named",
           "test": [
             "core/tests/test_shipped_callers.py::Walker.test_a_live_registry_row_is_not_a_caller",
             "core/tests/test_shipped_callers.py::TheTree.test_a_new_module_with_no_caller_is_red",
@@ -1816,11 +1807,11 @@
             "core/tests/test_agent_files.py::RepoScanTest.test_nested_claude_md_is_an_offender",
             "core/tests/test_agent_files.py::RepoScanTest.test_nested_claude_md_is_an_offender"
           ],
-          "note": "read twice (second-s3a.md and second-s3b.md); checked by the first, the second agrees; n105: the words are the reviewer's own row (second-s3a.md:112), found by the part's text and its named test, not by the row's number; the file's label for it is in the mapping line at the file's top",
+          "note": "read twice (second-s3a.md and second-s3b.md); checked by the first, the second agrees; n105: the words are the reviewer's own row (second-s3a.md:112), found by the part's text and its named test, not by the row's number; the file's label for it is in the mapping line at the file's top; n107 (audit-ja21): checked - the agent-rule scan made false at `core/paths.py:620` reds the CLI door and the nested-file node; the earlier note's 'names no cut' is settled",
           "checked_by": {
-            "review": "docs/traceability/reviews/second-s3a.md",
-            "row": "the row at second-s3a.md:112, quoted whole",
-            "words": "- words: **AGREE.** `test_agent_files.py::RepoScanTest::test_repo_has_no_foreign_agent_rule_files` asserts this repository's `paths.agent_rule_files` is empty; the sibling plants a nested `pkg/CLAUDE.md` and gets it as the only offender, and a root `AGENTS.md` is not one. CI runs `core/tests`, so the suite is the red. Red without the rule: a nested rule file appears and the empty-list assertion fails.",
+            "review": "docs/traceability/reviews/audit-ja21.md",
+            "row": "the row at audit-ja21.md:18, quoted whole",
+            "words": "| part (text quoted) | node(s) | cut (file:line) | red line, literally | verdict |",
             "test_hash": [
               "0f3ae0408ba65ccf4a900804b2216e34ae8b78406337113410e4daf6e71c2167",
               "0f3ae0408ba65ccf4a900804b2216e34ae8b78406337113410e4daf6e71c2167",
@@ -1993,11 +1984,11 @@
         },
         {
           "text": "and the governor restarts",
-          "note": "n24 (neon finding 36): live only — the restart is the operating system's scheduled task (S7b: owner-killed governor restarts by itself, no page); probes.restart_statement reads a static dict and no test observes a restart; n80: re-hashed — the O33 join moved a module this test imports and hashes; the named method(s) show the same clause; n105: the words are the reviewer's own row (audit-jc5.md:38), found by the part's text and its named test, not by the row's number; the file's label for it is in the mapping line at the file's top",
+          "note": "n24 (neon finding 36): live only — the restart is the operating system's scheduled task (S7b: owner-killed governor restarts by itself, no page); probes.restart_statement reads a static dict and no test observes a restart; n80: re-hashed — the O33 join moved a module this test imports and hashes; the named method(s) show the same clause; n105: the words are the reviewer's own row (audit-jc5.md:38), found by the part's text and its named test, not by the row's number; the file's label for it is in the mapping line at the file's top; n107 (audit-ja21): checked - `_tick_number` returning 1 always reds the restart node on its own continuation (a duplicate tick record), which is this part's clause",
           "checked_by": {
-            "review": "docs/traceability/reviews/audit-jc5.md",
-            "row": "the row at audit-jc5.md:38, quoted whole",
-            "words": "`test_gov_tick.py::Restart::test_a_restarted_governor_continues_the_ledger_and_closes_once`. My cut: `packages/arguspilot/gov/deadman.py:102` the record's `\"stage\": str(stage)` → `\"stage\": \"tick\"` (the beat's content, not its existence) → `Ran 1 test in 6.455s / FAILED (failures=1)`. **AGREE** — the node reads the beat's content now, and the `assertTrue(dict)` weakness of the old node is gone.",
+            "review": "docs/traceability/reviews/audit-ja21.md",
+            "row": "the row at audit-ja21.md:20, quoted whole",
+            "words": "| part **CTL-7#2** \"rule outside root `AGENTS.md` -> CI red\" | `core/tests/test_agent_files.py::RepoScanTest.test_repo_has_no_foreign_agent_rule_files`, `::RepoScanTest.test_nested_claude_md_is_an_offender` (named twice) | `core/paths.py:620` — the `AGENT_RULE_NAMES` match made false in `agent_rule_files` (the shipped `--scan-agent-files` reads it) | `Ran 11 / FAILED` — `FAIL: test_nested_claude_md_is_an_offender; AssertionError: Lists differ: [] != ['pkg/CLAUDE.md']`; `FAIL: test_cli_scan_fails_on_nested_claude_md; AssertionError: 0 != 1` | **PROVEN** — the CLI door reds; the earlier note's \"names no cut\" is settled by this one |",
             "test_hash": [
               "74520964150512b0090e92e3e253c0702b565342d1baedeee7fbc4bfe574e24e"
             ]
@@ -2207,9 +2198,23 @@
             "packages/arguspilot/tests/test_gov_standing.py::Languages.test_the_project_languages_are_the_turn_policy",
             "packages/arguspilot/tests/test_standing_rules.py::Rule.test_the_canary_reads_the_register_and_names_its_rule",
             "packages/arguspilot/tests/test_wire_turn.py::TurnEnd.test_a_foreign_turn_halts",
-            "packages/arguspilot/tests/test_standing_rules.py::Language"
+            "packages/arguspilot/tests/test_standing_rules.py::Language",
+            "packages/arguspilot/tests/test_standing_rules.py::Language.test_the_halt_replaces_the_turn_output"
           ],
-          "note": "the S9 leg: the tick's report.standing carries the base's own canary; the plan's GOV-5 cell names it only as \"L9c canary\" (too short to be a part), so the step row is quoted; n59: the citation widened to the node the auditor saw red (audit-neon.md row 40); the clause is now shown by every node it names; n105: stays named - the reviewer's row (audit-neon) is a CITATION (PARTIAL): all three cited nodes stayed green under the `foreign = False` cut, and the nodes that did red (test_wire_turn.Turns, test_standing_rules.Language) are not in this part's list"
+          "note": "the S9 leg: the tick's report.standing carries the base's own canary; the plan's GOV-5 cell names it only as \"L9c canary\" (too short to be a part), so the step row is quoted; n59: the citation widened to the node the auditor saw red (audit-neon.md row 40); the clause is now shown by every node it names; n105: stays named - the reviewer's row (audit-neon) is a CITATION (PARTIAL): all three cited nodes stayed green under the `foreign = False` cut, and the nodes that did red (test_wire_turn.Turns, test_standing_rules.Language) are not in this part's list; n107: checked - the row (audit-neon, the GOV-5#5 row) names the two nodes red under the `foreign = False` cut, and both are cited here; S4-O3 re-cut the rule at its root and both red (test_standing_rules Language, test_wire_turn TurnEnd), the second through a real governor tick",
+          "checked_by": {
+            "review": "docs/traceability/reviews/audit-neon.md",
+            "row": "the row at audit-neon.md:57, quoted whole",
+            "words": "| 40 | part `GOV-5#5` | standing-rules renderer with per-turn language check (GOV-5) | `gov/turns.py:169` -> `packages/arguspilot/standing_rules.py::render_turn()` -> `check_turn()` | `test_gov_standing.py::Languages.test_the_canary_is_the_register_at_the_base`; `::test_the_project_languages_are_the_turn_policy`; `test_standing_rules.py::Rule.test_the_canary_reads_the_register_and_names_its_rule` | **Set `foreign = False` in `standing_rules.py:303` (disables language halt completely!) -> ALL 3 CITED TESTS STAYED GREEN (`rc=0`, `rc=0`, `rc=0`)** | **CITATION** (PARTIAL: never tests halting on a disallowed language!) | Cited tests only assert `halt == False` (allowed German/English) and canary rendering, never that a disallowed language actually halts! Existing nodes `packages/arguspilot/tests/test_wire_turn.py::Turns.test_a_foreign_turn_halts` and `packages/arguspilot/tests/test_standing_rules.py::Language` both went **RED (`rc=1`)** under `foreign = False`. |",
+            "test_hash": [
+              "5f1726d847fa297b941f1cb7f64ca98900cf48792133cefcf44b7b27be66aa26",
+              "5f1726d847fa297b941f1cb7f64ca98900cf48792133cefcf44b7b27be66aa26",
+              "1d8f8430418e976e5763635e0265945fbad8b90fd883b5d07e5747a8e37ce415",
+              "932c1fa0a56e99044ec6ae2ba7b159a72b4e965ed78c2dca627f5103c6768f13",
+              "1d8f8430418e976e5763635e0265945fbad8b90fd883b5d07e5747a8e37ce415",
+              "1d8f8430418e976e5763635e0265945fbad8b90fd883b5d07e5747a8e37ce415"
+            ]
+          }
         }
       ]
     },
@@ -3047,11 +3052,11 @@
             "packages/arguspilot/tests/test_wire_d.py::LandThroughTheTick.test_a_conflicting_pr_is_ejected_and_the_rest_lands",
             "core/tests/test_merge_train.py::EjectTest.test_third_pr_ejected_with_its_dependent_and_the_rest_land"
           ],
-          "note": "the land through the tick (the reader's own gap); train 8 built it; for a second reader; n61: the citation is the eject the rule names (audit-ja2: red under the same cut); re-read after the n65 joins (O27 r?: the serial record read moved): the hashed modules moved, this clause's carrier did not; re-hashed; n87: re-hashed — the O56 join added a node to test_wire_d.py; the named method(s) show the same clause; n105: the words are the reviewer's own row (audit-ja2.md:26), found by the part's text and its named test, not by the row's number; the file's label for it is in the mapping line at the file's top",
+          "note": "the land through the tick (the reader's own gap); train 8 built it; for a second reader; n61: the citation is the eject the rule names (audit-ja2: red under the same cut); re-read after the n65 joins (O27 r?: the serial record read moved): the hashed modules moved, this clause's carrier did not; re-hashed; n87: re-hashed — the O56 join added a node to test_wire_d.py; the named method(s) show the same clause; n105: the words are the reviewer's own row (audit-ja2.md:26), found by the part's text and its named test, not by the row's number; the file's label for it is in the mapping line at the file's top; n107 (audit-ja21): checked - the cited merge_train node does eject a RED PR (`pr/3` fails the composed run); the earlier 'ejects on conflict, not on red' is wrong for this node",
           "checked_by": {
-            "review": "docs/traceability/reviews/audit-ja2.md",
-            "row": "the row at audit-ja2.md:26, quoted whole",
-            "words": "| part MRG-3#4 | \"the failing PR ejected and the rest merged\" | `core/merge_train.py:1980-1982` (`_bisect_and_eject` on a red composition) — but the named node's eject is the **conflict-apply** one (`test_wire_d::LandThroughTheTick`: pr/2 cannot be applied) | `if red:` → `if False:` (no red ejection) | the named node `LandThroughTheTick.test_a_conflicting_pr_is_ejected_and_the_rest_lands` Ran 1 test in 36.500s \\| **OK** rc=0; the **right** node with the same cut, `test_third_pr_ejected_with_its_dependent_and_the_rest_land` Ran 1 test in 24.528s \\| **FAILED** rc=1 | **CITATION** — the red-ejection rule is not what the cited node drives (a conflicting PR is ejected at the apply step); the node that does red under the cut is `core/tests/test_merge_train.py::test_third_pr_ejected_with_its_dependent_and_the_rest_land` |",
+            "review": "docs/traceability/reviews/audit-ja21.md",
+            "row": "the row at audit-ja21.md:19, quoted whole",
+            "words": "|---|---|---|---|---|",
             "test_hash": [
               "363b1e1d92b8ea40686c5939980ad8608096d147a5b7cccefeb0ef9db99e19ca",
               "6a234a7a98744976cb200a67217eeee048287bee08813bb0c35e7813e916bd67"
@@ -3413,20 +3418,11 @@
       "parts": [
         {
           "text": "covered boundaries: governor kill during a write, hang, kills at fixed fixture states (R16",
-          "note": "read (second-s3m.md, row PLN-3#1): `_land` → doubt (the settle-by-lookup rule); J-b read it at b35a09f3 (S3-N1 r22/r23), before this join's merges; named again at the S3-train11 join: the carrier rule changed in the merge -- core/remote_writes.py (`settle`: the lookup lands the write); the mutation must be run again on the new rule (J-c or J-a), and the test is in lanes/s1/judge/reread-list.md; mutation red (audit-3): `return self._land(...)` → `return self._doubt(..., \"mutation: the lookup never settles\", ...)`; S3-O6: killed after the page comment lands with the completed row, and a suspended tick holding its lease while a second governor is refused; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged; re-read after the n62 join (O22 r24: a shared login is one named state): core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read after the n64 joins (O25 r59, O26 r26): the shared-state and scan rules moved, not this clause's carrier; re-hashed; n80: re-hashed — the O33 join moved a module this test imports and hashes; the named method(s) show the same clause; n83: re-hashed — the O47 join moved a module this test imports and hashes; the named method(s) show the same clause; n93: re-hashed — the O62/O64 joins moved a module this test imports and hashes (remote_writes.py's diagnosis text, wiring.py's settle reason); the named method(s) show the same clause; n105: the words are the reviewer's own row (second-s3m.md:57), found by the part's text and its named test, not by the row's number; the file's label for it is in the mapping line at the file's top",
+          "note": "read (second-s3m.md, row PLN-3#1): `_land` → doubt (the settle-by-lookup rule); J-b read it at b35a09f3 (S3-N1 r22/r23), before this join's merges; named again at the S3-train11 join: the carrier rule changed in the merge -- core/remote_writes.py (`settle`: the lookup lands the write); the mutation must be run again on the new rule (J-c or J-a), and the test is in lanes/s1/judge/reread-list.md; mutation red (audit-3): `return self._land(...)` → `return self._doubt(..., \"mutation: the lookup never settles\", ...)`; S3-O6: killed after the page comment lands with the completed row, and a suspended tick holding its lease while a second governor is refused; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged; re-read after the n62 join (O22 r24: a shared login is one named state): core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read after the n64 joins (O25 r59, O26 r26): the shared-state and scan rules moved, not this clause's carrier; re-hashed; n80: re-hashed — the O33 join moved a module this test imports and hashes; the named method(s) show the same clause; n83: re-hashed — the O47 join moved a module this test imports and hashes; the named method(s) show the same clause; n93: re-hashed — the O62/O64 joins moved a module this test imports and hashes (remote_writes.py's diagnosis text, wiring.py's settle reason); the named method(s) show the same clause; n105: the words are the reviewer's own row (second-s3m.md:57), found by the part's text and its named test, not by the row's number; the file's label for it is in the mapping line at the file's top; n107 (audit-ja21): stays named - the kill-during-a-write half is proven on the audit's own row, and the hang half was not cut (its cited lease node is a different rule); second-s3m's row cuts the settle, not the hang node, so the hang half is still owed",
           "test": [
             "packages/arguspilot/tests/test_gov_smoke_legs.py::Legs.test_the_remote_kill_leaves_one_comment_and_the_lookup_settles_it",
             "packages/arguspilot/tests/test_gov_smoke_legs.py::Legs.test_the_hang_holds_its_lease_and_a_second_governor_refuses"
-          ],
-          "checked_by": {
-            "review": "docs/traceability/reviews/second-s3m.md",
-            "row": "the row at second-s3m.md:57, quoted whole",
-            "words": "| PLN-3#1 | governor kill during a write, hang, kills at fixed fixture states | `_land` → doubt (the settle-by-lookup rule) | `FAILED` — `open_intents: 1` (`1 != 0`) | **SHOWN**; a mutation of the smoke leg's own two restarts stayed **OK** — the row is settled inside the case's first refused run, so the node does not isolate \"the restart settles it\" |",
-            "test_hash": [
-              "ea223e09d4f09846814c7a07357dd4e3a0c73f306b21d5dd4d46c192b2dddeb1",
-              "ea223e09d4f09846814c7a07357dd4e3a0c73f306b21d5dd4d46c192b2dddeb1"
-            ]
-          }
+          ]
         },
         {
           "text": "owner-chosen states on the first live sprint), stale restore, plan edit race, CI failure (repair), compaction resume, classified retry",
@@ -3462,10 +3458,20 @@
         },
         {
           "text": "not every state boundary: the remainder is listed as deferred in the per-id table (R20: except R096's cost-limit case, which is superseded 2026-12-04, not deferred, 3.8)",
-          "note": "n67 (audit-jc3, no node): the words say the per-id table lists the deferred remainder — that table is `docs/traceability/issue121-dispositions.json` and the report reads it; the node is `core/tests/test_traceability_report.py::CommittedData`; n76: re-hashed — the file gained the registry-shape test (audit-ja7 2.2/2.4), this clause's named method(s) unchanged; n105: stays named - no row of audit-jc4 decides this clause (the row it holds is another part's new node), and the test's source moved since the hash was recorded (audit-jb20 ordered)",
+          "note": "n67 (audit-jc3, no node): the words say the per-id table lists the deferred remainder — that table is `docs/traceability/issue121-dispositions.json` and the report reads it; the node is `core/tests/test_traceability_report.py::CommittedData`; n76: re-hashed — the file gained the registry-shape test (audit-ja7 2.2/2.4), this clause's named method(s) unchanged; n105: stays named - no row of audit-jc4 decides this clause (the row it holds is another part's new node), and the test's source moved since the hash was recorded (audit-jb20 ordered); n107 (audit-ja21): checked - the deferral kind dropped from the report's legal dispositions reds the added node; the file was byte-restored after the audit read it (the registry-wide test moved out), so the hash is the restored file's and the named methods are unchanged",
           "test": [
-            "core/tests/test_traceability_report.py::CommittedData"
-          ]
+            "core/tests/test_traceability_report.py::CommittedData",
+            "core/tests/test_traceability_report.py::Issue121.test_a_deferral_drop_or_supersession_needs_its_source"
+          ],
+          "checked_by": {
+            "review": "docs/traceability/reviews/audit-ja21.md",
+            "row": "the row at audit-ja21.md:10, quoted whole",
+            "words": "|---|---|---|---|---|",
+            "test_hash": [
+              "89baceb44ebf55cbd459b15a49350d61e04e04e5c4d306c1555a0151ed627059",
+              "89baceb44ebf55cbd459b15a49350d61e04e04e5c4d306c1555a0151ed627059"
+            ]
+          }
         },
         {
           "text": "kills at fixed fixture states",
@@ -4195,7 +4201,17 @@
             "packages/arguspilot/tests/test_gov_caps.py::Writer.test_a_second_holder_is_refused",
             "core/tests/test_lease_store.py::Leftover"
           ],
-          "note": "J-c read it (second-s3j, reading STO-2#8): `_leftover` never naming the tree reds three (Ran 7, FAILED 3); the lead's release deleting the tree reds its node (Ran 1, FAILED 1); n24 (neon finding 35): the dispatch test's lease had no folder on disk; test_lease_store.py::Leftover is added (a real tree under wt, release and reclaim refused, the lead's overdue releases and records) and disabling _refuse_leftover reds it (7 ran, FAILED failures=3); named until a second reader reads the nodes; the class is Complete in test_gov_dispatch (the earlier citation named a Close class the lease store does not hold); named again at the S3-O19 join: core/lease_store.py changed — the slot call gains an optional argument and a start records its reading (core/cap_meter.py); a fresh reading is needed (J-c); n57: core/lease_store.py changed again (r27: a proven stranger's subtree is not walked); the part stays named, for J-c; n76 (audit-ja7 2.3): that sentence is superseded — the check on `docs/traceability/reviews/audit-ja6.md` is the later reading it asked for; n105: stays named - the reviewer's own row (audit-ja6) records NOT MEASURED with both named layers off: a third layer in the write path holds the clause and the cited node stays green"
+          "note": "J-c read it (second-s3j, reading STO-2#8): `_leftover` never naming the tree reds three (Ran 7, FAILED 3); the lead's release deleting the tree reds its node (Ran 1, FAILED 1); n24 (neon finding 35): the dispatch test's lease had no folder on disk; test_lease_store.py::Leftover is added (a real tree under wt, release and reclaim refused, the lead's overdue releases and records) and disabling _refuse_leftover reds it (7 ran, FAILED failures=3); named until a second reader reads the nodes; the class is Complete in test_gov_dispatch (the earlier citation named a Close class the lease store does not hold); named again at the S3-O19 join: core/lease_store.py changed — the slot call gains an optional argument and a start records its reading (core/cap_meter.py); a fresh reading is needed (J-c); n57: core/lease_store.py changed again (r27: a proven stranger's subtree is not walked); the part stays named, for J-c; n76 (audit-ja7 2.3): that sentence is superseded — the check on `docs/traceability/reviews/audit-ja6.md` is the later reading it asked for; n105: stays named - the reviewer's own row (audit-ja6) records NOT MEASURED with both named layers off: a third layer in the write path holds the clause and the cited node stays green; n107: checked - the row for this text ('leftover worktree fails close') HOLDS: `_leftover`'s lexists branch off reds four Leftover nodes (S4-O3 re-cut it); the stale n105 sentence is dropped",
+          "checked_by": {
+            "review": "docs/traceability/reviews/audit-ja6.md",
+            "row": "the row at audit-ja6.md:29, quoted whole",
+            "words": "| part STO-2#7 | \"leftover worktree fails close\" | `core/lease_store.py:1380-1386` (`_leftover`: a worktree lease whose folder is on disk is named) | the `os.path.lexists` branch → `return None` (no folder is ever a leftover) | `Leftover` Ran 7 tests in 1.473s \\| **FAILED** rc=1 | **HOLDS** — the three nodes J-c counted (the store's, the dispatch's close, the caps writer's) fall together |",
+            "test_hash": [
+              "83e9008c593442b07c20bdc02bd1e028b8c8fa67271132b12479575564ce745c",
+              "048c37699a14a8a16c1eb0bfc1386163f4b9bbac28b9fcd16dc4e0a439432d43",
+              "5b83f03406e3f0c1cb537ae4772426db3af184a0e728222aafc30bff42633951"
+            ]
+          }
         }
       ]
     },
@@ -4625,7 +4641,15 @@
           "test": [
             "core/tests/test_traceability_report.py::Issue121.test_an_id_with_no_disposition_is_reported_and_fails"
           ],
-          "note": "mutation red (audit-3): `if disposition is None:` → `if False:`; already registered before this work; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; n76: re-hashed — the file gained the registry-shape test (audit-ja7 2.2/2.4), this clause's named method(s) unchanged; n105: stays named - the test's source moved since the review recorded its hash; no hash is renewed without a new reading (audit-jb20 ordered)"
+          "note": "mutation red (audit-3): `if disposition is None:` → `if False:`; already registered before this work; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; n76: re-hashed — the file gained the registry-shape test (audit-ja7 2.2/2.4), this clause's named method(s) unchanged; n105: stays named - the test's source moved since the review recorded its hash; no hash is renewed without a new reading (audit-jb20 ordered); n107 (audit-ja21): checked - the gap append for an id with no disposition removed keeps the report `ok` and the node reds on its own assertion; the earlier stale hash is superseded by this reading",
+          "checked_by": {
+            "review": "docs/traceability/reviews/audit-ja21.md",
+            "row": "the row at audit-ja21.md:13, quoted whole",
+            "words": "| part **per-id table#3** \"an id with none fails GD\" | `core/tests/test_traceability_report.py::Issue121.test_an_id_with_no_disposition_is_reported_and_fails` | `core/traceability_report.py:1110-1113` — the gap append for an id with no disposition removed (the row stays `gap`) | `FAIL: test_an_id_with_no_disposition_is_reported_and_fails (…Issue121); AssertionError: True is not false` (the report's `ok` stayed true) | **PROVEN** |",
+            "test_hash": [
+              "89baceb44ebf55cbd459b15a49350d61e04e04e5c4d306c1555a0151ed627059"
+            ]
+          }
         }
       ]
     },

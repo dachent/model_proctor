@@ -1,4 +1,4 @@
-Registry numbering (a mapping line added when the registry read this file; no review word is changed): this file labels its rows one lower, so `GOV-6#1` is the registry's `GOV-6#2`; `GOV-6#4` is the registry's `GOV-6#5`; `STO-2#0` is the registry's `STO-2#1`; `STO-2#2` is the registry's `STO-2#3`.
+Registry numbering (a mapping line added when the registry read this file; no review word is changed): this file labels its rows one lower, so `GOV-6#1` is the registry's `GOV-6#2`; `GOV-6#4` is the registry's `GOV-6#5`; `STO-2#7` is the registry's `STO-2#8`, `STO-2#0` is the registry's `STO-2#1`; `STO-2#2` is the registry's `STO-2#3`.
 
 # audit-ja6 — the three redundancy cases under all layers, and the five uncut parts
 
