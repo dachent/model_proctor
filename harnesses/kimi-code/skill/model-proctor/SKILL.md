@@ -169,6 +169,16 @@ ticket the owner names, never a lane's and never on a ticket that carries work:
 (it refuses without `--live`, without a project and without the credential
 profile; `--transition-to <state>` adds that read-back).
 
+The code host's own read-only run — the shipped `BitbucketHost` over the shipped
+transport, every read the merge bar makes once, one JSON line each, never a body
+or a URL — is the owner's, on the repository and the pull request they name, and
+it writes nothing: any method but GET, or any address outside that repository, is
+refused before the network. It refuses without `--live`, the repository, the pull
+request and the credential's profile; `--account <account-id>` is what lets the
+bar's own approval lookup read "ours" (without it that line is `not_called` and
+the run is not green):
+`python packages/arguspilot/bitbucket_conformance.py --live --repo <workspace>/<repository> --pr <number>`
+
 ## Lane table (live routing policy — flash-first with evidence-driven escalation)
 
 Bounded/spec-complete tasks start on `flash` (`deepseek-v4p1-flash-1017` since the
