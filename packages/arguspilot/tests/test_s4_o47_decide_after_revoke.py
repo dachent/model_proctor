@@ -23,6 +23,9 @@ if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
 
 import test_s4_o33_operator_acts as kit  # noqa: E402
+# bound here too: the count reader follows a class's bases in the module
+# that names the subclass, so `GovCase` must be a name of this file
+from test_s4_o33_operator_acts import GovCase  # noqa: E402,F401
 
 GRANT = "G-held-1"
 REASON = "the restore held it; the owner settles it"
