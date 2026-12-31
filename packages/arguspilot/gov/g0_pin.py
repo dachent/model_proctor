@@ -108,6 +108,20 @@ def pin(ledger, register, host, repo, ref, sha, pusher=None):
         raise PinRefused("pin", ifc.ARGUMENT_MISSING,
                          "no code host to read the manifest from")
     conn = ledger.connection()
+    # M-6 (AUT-2 R21): the pin is the ONE blob at the repo, ref and commit the
+    # host recorded for the owner's push. A second commit -- a rewrite with the
+    # same bytes included -- is not that push, and is refused by name before
+    # anything is written, so the store never holds two rows a reader could
+    # choose between.
+    held = conn.execute("SELECT repo, ref, sha FROM g0_manifest ORDER BY rowid "
+                        "LIMIT 1").fetchone()
+    if held is not None and str(held["sha"]) != sha:
+        raise PinRefused("pin", ifc.SCHEMA_REFUSED,
+                         "the store is already pinned at %s (%s@%s); %s is "
+                         "another commit and a G0 pin is the one blob the code "
+                         "host recorded (AUT-2 R21): a changed scope needs a "
+                         "new push by the owner at G0, never a second pin"
+                         % (held["sha"], held["repo"], held["ref"], sha))
     with _Unit(conn):
         try:
             imported = ledger.import_manifest(conn, host, repo, ref, sha,

@@ -354,5 +354,27 @@ class M5Named(TickCase):
         self.assertEqual(named[0]["subject"], "manifest", named[0])
 
 
+class M6SecondPin(CommandBase):
+    """M-6: a second pin at another commit is refused, and makes no second row."""
+
+    def test_a_rewritten_history_is_not_a_second_pin(self):
+        code, record = self.run_pin()
+        self.assertEqual(code, 0, record)
+        self.assertEqual(self.rows()[0], [(REPO, "main", G0)])
+        # the same bytes at another commit: main rewritten, not the push G0 was
+        state = self.state_doc
+        state.commits[REWRITTEN] = {"tree": "tree-g0",
+                                    "message": "the same bytes again",
+                                    "parents": []}
+        state.branches["main"] = REWRITTEN
+        platform_double.save(state, self.platform)
+        code, record = self.run_pin()
+        self.assertEqual(code, 2, record)
+        self.assertEqual(record.get("code"), ifc.SCHEMA_REFUSED, record)
+        self.assertIn(G0, record.get("detail") or "", record)
+        self.assertEqual(self.rows()[0], [(REPO, "main", G0)])
+        self.assertEqual(self.rows()[2], 1, "a second import event was written")
+
+
 if __name__ == "__main__":
     unittest.main()

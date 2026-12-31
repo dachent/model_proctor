@@ -291,7 +291,8 @@ class Crash(GovCase):
         ledger = ledger_module.Ledger(conn=self.conn)
         register = grant_register.AuthorityRegister(ledger)
         with self.assertRaises(g0_pin.PinRefused):
-            g0_pin.pin(ledger, register, host, REPO, BASE_REF, BASE)
+            g0_pin.pin(ledger, register, host, gov_kit.TARGET["repo"],
+                       BASE_REF, BASE)
         self.assertEqual(self.count("g0_manifest"), 0)
         self.assertEqual(self.count("rulings"), 0)
         report = self.tick(self.build())
@@ -299,8 +300,10 @@ class Crash(GovCase):
         self.assertEqual(len(rows), 1, report.dispatch)
         self.assertEqual(rows[0]["code"], "scope_ruling_missing", rows[0])
         self.assertEqual(report.dispatch["started"], [])
-        record = g0_pin.pin(ledger, register, Reply(self.blobs), REPO, BASE_REF,
-                            BASE)
+        # the pin names the target's own repository: M-3 holds a target that
+        # holds a manifest with no pin for itself, whatever pin is stored
+        record = g0_pin.pin(ledger, register, Reply(self.blobs),
+                            gov_kit.TARGET["repo"], BASE_REF, BASE)
         self.assertEqual(record["rulings"], 9, record)
         report = self.tick(self.build())
         self.assertEqual([one["target"] for one in report.dispatch["started"]],
