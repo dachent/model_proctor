@@ -555,6 +555,11 @@ def _start(argv, *, kind, owner, ttl_seconds, config, db, tree, out, brief_text,
                                          environ=environ)
         made_home = child_home if (report.get("child_home") or {}).get(
             "where") == "state" else None
+        if brief_text is not None:
+            # RUN-2#5 (R24): the child is about to be started on the kept file.
+            # One byte changed between the write and here refuses the start, so
+            # the path in the argv and the digest in the report are one object.
+            brief_mod.verify(str(written.path), written.digest)
         try:
             child = subprocess.Popen(argv_list, cwd=str(tree_path),
                                      stdout=log_handle, stderr=log_handle,
