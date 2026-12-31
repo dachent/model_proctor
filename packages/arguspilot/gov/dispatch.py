@@ -1645,6 +1645,34 @@ def note_prompts_into(trace, conn, sid):
     return copied
 
 
+def lane_of(governor, sid):
+    """The lane a session's own row names — a child's key, a parent's lane.
+
+    A prompt's record names the lane it was sent to; a session's row is where that
+    lane stands (`child_sessions` gives every child its own key).
+    """
+    row = governor.store().connection().execute(
+        "SELECT lane FROM sessions WHERE sid=?", (str(sid),)).fetchone()
+    lane = row["lane"] if row is not None else None
+    return lane if isinstance(lane, str) else ""
+
+
+def touched(governor, sid, prompt_id, kind, text, send, at=None):
+    """One prompt to a session: recorded before the send, marked sent after it.
+
+    `send` is the host call (`host.prompt`); the record is `_note_prompt`'s and
+    `_note_sent`'s, the same functions a lane's start and wake use (G-6).
+    """
+    lane = lane_of(governor, sid)
+    note = _note_prompt(governor, lane, sid, prompt_id, kind, at, text=text)
+    ok, sent = _guarded("prompt %s" % sid, send, sid, text, prompt_id)
+    if not ok:
+        return False, sent
+    if getattr(sent, "state", "unknown") == "done":
+        _note_sent(governor, lane, note, at)
+    return True, sent
+
+
 def _note_prompt(governor, lane, sid, prompt_id, kind, at=None, *,
                  order_digest=None, order_file=None, text=None):
     """One prompt, recorded before the send: it says **about to send**.
