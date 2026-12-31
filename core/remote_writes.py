@@ -810,9 +810,14 @@ class RemoteWriter:
             # exactly as the first send did (review2 W4)
             stand_version = _text(state_before, "begin", "state_before",
                                   allow_empty=True)
+        # a status write's state rule is the **tracker's**: on a code host the
+        # same kind is a check (the bar's findings), whose body is text, not a
+        # state, and its settle must not read a ticket back
+        tracker_status = (kind == "status_write" and isinstance(
+            adapter, outbound_gate.GatedTrackerAdapter))
         stand_value = (intended if intended is not None
                        else (body_hash(body) if kind == "field_write"
-                             else (body if kind == "status_write" else None)))
+                             else (body if tracker_status else None)))
         if not store_intended:
             # D1: a caller whose call checks the platform's own history declares
             # it, and the intent stores no intended state — no state rule applies

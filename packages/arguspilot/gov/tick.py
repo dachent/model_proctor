@@ -838,7 +838,7 @@ class Governor:
                                   gate=self.gate(), page=self._bar_page(),
                                   posted=self._bar_posted(),
                                   conn=self._store().connection(),
-                                  ledger=self._ledger)
+                                  ledger=self._ledger, repository=self.repo)
             if hook is not None:
                 gov.register("bar", hook.tick)
                 call = hook.tick

@@ -212,10 +212,6 @@
    "group": "B",
    "why": "git diff-tree wrapper"
   },
-  "core/owner_count.py::evidence_pass": {
-   "group": "A",
-   "why": ""
-  },
   "core/owner_count.py::settle_rewrite": {
    "group": "A",
    "why": ""
@@ -227,14 +223,6 @@
   "core/owner_input.py::record_prompt": {
    "group": "B",
    "why": "the governor's record write; after S4-O21's trace-as-output change only tests call it"
-  },
-  "core/paths.py::probe_channels": {
-   "group": "A",
-   "why": ""
-  },
-  "core/paths.py::probe_write_file": {
-   "group": "A",
-   "why": ""
   },
   "core/plan_home.py::existing": {
    "group": "B",
@@ -332,9 +320,9 @@
    "group": "B",
    "why": "hash helper mirroring remote_writes.body_hash(fact(...))"
   },
-  "packages/arguspilot/bar/approval.py::post_findings": {
-   "group": "A",
-   "why": ""
+  "packages/arguspilot/bar/bar_evaluator.py::merge_scope": {
+   "group": "B",
+   "why": "a scope query the bar evaluator returns (S4-O34); no product path calls it yet"
   },
   "packages/arguspilot/bar/bar_evaluator.py::reached_tier": {
    "group": "C",
@@ -453,10 +441,6 @@
    "why": "parsing helper"
   },
   "packages/arguspilot/closure_scope.py::membership_from": {
-   "group": "A",
-   "why": ""
-  },
-  "packages/arguspilot/closure_scope.py::run_r3": {
    "group": "A",
    "why": ""
   },

@@ -1439,6 +1439,50 @@ class AuthorityRegister:
                 and one.consumed_at is None
                 and (one.expires_at is None or one.expires_at > when)]
 
+    def named_grants(self, scope: str) -> List[ifc.Grant]:
+        """Every grant of one scope, whatever its state, each row checked.
+
+        `grants` answers the register's **live** grants; the one question an act
+        asks -- was this grant spent by THIS act? -- also needs the spent rows
+        the same scope holds. A row whose ledger events do not say the same
+        thing refuses, as every grant read here does.
+        """
+        if not scope:
+            _refuse("named_grants", ifc.ARGUMENT_MISSING,
+                    "named_grants names its scope")
+        conn = self.connection()
+        rows = _readable(conn, "SELECT * FROM grants WHERE scope=? "
+                               "ORDER BY created_at, rowid", (scope,),
+                         "named_grants")
+        return [_verified_grant(conn, row, "named_grants") for row in rows]
+
+    def unaccepted_restore(self):
+        """The restore this store holds that no acceptance has settled, or None.
+
+        A marker that cannot be read refuses, as every read of it does: "no
+        restore" is a fact, not a default.
+        """
+        return _restored(self.connection(), "unaccepted_restore")
+
+    def spent_after_restore(self, grant) -> bool:
+        """Did this grant's spend come after the store's latest restore?
+
+        A spend the store cannot place after a restore it holds may be one the
+        restored history already replaced, so it carries nothing. An unspent
+        grant is not this question (True); a store with no restore answers True.
+        """
+        conn = self.connection()
+        seq, _drill, _at = _restore_seq(conn, "spent_after_restore")
+        if seq is None:
+            return True
+        row = conn.execute(
+            "SELECT MAX(seq) FROM events WHERE entity_type='grant' AND "
+            "entity_id=? AND json_extract(payload, '$.action')='consume'",
+            (str(getattr(grant, "grant_id", "") or ""),)).fetchone()
+        if row is None or row[0] is None:
+            return True
+        return int(row[0]) > int(seq)
+
     def require_grant(self, scope: str, at: Optional[str] = None) -> ifc.Grant:
         if not scope:
             _refuse("require_grant", ifc.ARGUMENT_MISSING,
@@ -1531,23 +1575,30 @@ class AuthorityRegister:
             conn.execute("UPDATE grants SET state='active' WHERE id=? AND "
                          "state='pending'", (grant_id,))
             # one active grant per scope (READ7-C F1): the owner's later comment
-            # replaces the source, so an earlier live grant on this scope is
+            # replaces the source, so an earlier **live** grant on this scope is
             # spent by the new one — two live grants would let one scope be
-            # answered twice, and a close would read the older source
+            # answered twice, and a close would read the older source. A grant
+            # an act already spent keeps that act's name: a replacement cannot
+            # rewrite which act used it.
             for other in conn.execute(
                     "SELECT id FROM grants WHERE scope=? AND state='active' "
-                    "AND id<>? ORDER BY rowid", (row["scope"], grant_id)):
+                    "AND id<>? AND consumed_at IS NULL ORDER BY rowid",
+                    (row["scope"], grant_id)):
                 other_id = str(other["id"])
                 other_rev = self.ledger.current_revision(conn, "grant", other_id)
                 self.ledger.append(conn, ifc.Event(
                     event_id="grant:%s:replaced:%d" % (other_id, other_rev + 1),
                     kind="grant", entity_type="grant", entity_id=other_id,
-                    at=when, state_from="active", state_to="consumed",
-                    payload={"step": "activate_grant",
+                    at=when, state_from="active", state_to="active",
+                    payload={"step": "activate_grant", "action": "consume",
+                             "action_id": "replaced:%s" % grant_id,
                              "replaced_by": grant_id}), other_rev)
+                # a replaced grant is spent, not moved to a state of its own
+                # (the frozen state table has none): the row keeps its state and
+                # says by consumed_at which act took it
                 conn.execute(
-                    "UPDATE grants SET state='consumed', consumed_at=?, "
-                    "action_id=? WHERE id=? AND state='active'",
+                    "UPDATE grants SET consumed_at=?, action_id=? "
+                    "WHERE id=? AND state='active' AND consumed_at IS NULL",
                     (when, "replaced:%s" % grant_id, other_id))
             return _as_grant(conn.execute("SELECT * FROM grants WHERE id=?",
                                           (grant_id,)).fetchone())

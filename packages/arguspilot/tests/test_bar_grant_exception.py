@@ -82,7 +82,9 @@ class Base(unittest.TestCase):
         suite.seed(store)
         return register_module.AuthorityRegister(store)
 
-    def grant(self, register, scope, expires_at=None):
+    def grant(self, register, scope, expires_at="2099-01-01T00:00:00"):
+        # AUT-1: every grant is typed with an expiry; one with none carries
+        # nothing (the expired case is spelled by the caller)
         return register.record_grant(ifc.Grant(
             grant_id="G-merge", scope=scope, state="active",
             source_id="github:comment:1", source_kind="owner_comment",
@@ -96,7 +98,8 @@ class Base(unittest.TestCase):
     def read(self, number=7, head=HEAD):
         import types
         return types.SimpleNamespace(
-            pr=types.SimpleNamespace(number=number, head_sha=head),
+            pr=types.SimpleNamespace(number=number, head_sha=head,
+                                     base_ref="integration/s1"),
             reasons=(), approvals=(), run=None)
 
     def scope(self, number=7, head=HEAD, repo=REPO):
@@ -116,7 +119,8 @@ class Exception(Base):
         grant = self.grant(register, self.scope())
         answer = evaluator.grant_exception(
             self.read(), {"grant_register": register,
-                          "repository": REPO, "merge_scope": self.scope()},
+                          "repository": REPO, "merge_scope": self.scope(),
+                          "bases": ["integration/s1"]},
             self.reasons("paths_unruled", "scope_outside"))
         self.assertIsNotNone(answer)
         self.assertEqual(answer["grant_id"], grant.grant_id)
@@ -128,7 +132,8 @@ class Exception(Base):
         for pr, head in ((8, HEAD), (7, HEAD_2)):
             answer = evaluator.grant_exception(
                 self.read(pr, head), {"grant_register": register,
-                                      "repository": REPO},
+                                      "repository": REPO,
+                                      "bases": ["integration/s1"]},
                 self.reasons("paths_unruled"))
             self.assertIsNone(answer, (pr, head))
 
@@ -136,7 +141,8 @@ class Exception(Base):
         register = self.register()
         self.grant(register, self.scope(), expires_at=utc(-1))
         answer = evaluator.grant_exception(
-            self.read(), {"grant_register": register, "repository": REPO},
+            self.read(), {"grant_register": register, "repository": REPO,
+                          "bases": ["integration/s1"]},
             self.reasons("paths_unruled"))
         self.assertIsNone(answer)
 
@@ -144,7 +150,8 @@ class Exception(Base):
         register = self.register()
         grant = self.grant(register, self.scope())
         answer = evaluator.grant_exception(
-            self.read(), {"grant_register": register, "repository": REPO},
+            self.read(), {"grant_register": register, "repository": REPO,
+                          "bases": ["integration/s1"]},
             self.reasons("paths_unruled", "run_not_success"))
         self.assertIsNone(answer)
         self.assertIsNone(register.grant(grant.grant_id).consumed_at,
@@ -182,7 +189,8 @@ class Spend(Base):
                  "excepted": ["paths_unruled"]}
         outcome = approval.approve_one(
             bed.gated, read, self.verdict(named), writer=bed.writer,
-            outcome_path=bed.outcome, settle=30, grant_register=register)
+            outcome_path=bed.outcome, settle=30, grant_register=register,
+            bases=["integration/s1"])
         held = register.grant(grant.grant_id)
         self.assertIsNotNone(held.consumed_at, outcome)
         self.assertEqual(held.action_id, outcome.key)
@@ -197,13 +205,15 @@ class Spend(Base):
                  "excepted": ["paths_unruled"]}
         first = approval.approve_one(bed.gated, read, self.verdict(named),
                                      writer=bed.writer, outcome_path=None,
-                                     settle=30, grant_register=register)
+                                     settle=30, grant_register=register,
+                                     bases=["integration/s1"])
         self.assertTrue(first.wrote, first)
         # the crash was after the spend and before the answer: the same act runs
         # again under its own key and the host's look-up settles it
         again = approval.approve_one(bed.gated, read, self.verdict(named),
                                      writer=bed.writer, outcome_path=None,
-                                     settle=30, grant_register=register)
+                                     settle=30, grant_register=register,
+                                     bases=["integration/s1"])
         self.assertEqual(again.state, "already", again)
         self.assertNotIn("grant_consumed", [one.code for one in again.reasons])
         # another merge, at another head, may not: the grant is spent for one act
@@ -211,6 +221,7 @@ class Spend(Base):
         moved = types.SimpleNamespace(
             pr=types.SimpleNamespace(number=read.pr.number,
                                      head_sha="c" * 40,
+                                     base_ref="integration/s1",
                                      state=read.pr.state,
                                      base_sha=read.pr.base_sha,
                                      approvals=read.pr.approvals,
@@ -218,7 +229,8 @@ class Spend(Base):
             reasons=(), approvals=read.approvals, run=read.run)
         other = approval.approve_one(bed.gated, moved, self.verdict(named),
                                      writer=bed.writer, outcome_path=None,
-                                     settle=30, grant_register=register)
+                                     settle=30, grant_register=register,
+                                     bases=["integration/s1"])
         self.assertIn("grant_consumed", [one.code for one in other.reasons])
         self.assertFalse(other.wrote, other)
 
