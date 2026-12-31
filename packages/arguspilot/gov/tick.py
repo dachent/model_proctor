@@ -1587,7 +1587,7 @@ class Governor:
         trace = state_schema.open_trace(trace_path)
         try:
             import dispatch
-            prompts = dispatch.note_prompts_into(trace, conn, sid, log_path)
+            prompts = dispatch.note_prompts_into(trace, conn, sid)
             owner_input.capture(trace, sid, log_path, at=stamp, final=True)
         finally:
             trace.close()
@@ -1619,7 +1619,7 @@ class Governor:
                 "copy": closed.get("copy", {}),
                 "prompts": {key: prompts.get(key) or []
                             for key in ("written", "overwritten", "foreign",
-                                        "skipped")}}
+                                        "skipped", "unhashed")}}
         revision = self._store().current_revision(conn, "session", sid)
         self._store().append(conn, ifc.Event(
             event_id="session_end:%s:%s" % (sid, stamp), kind="state",

@@ -1572,17 +1572,17 @@ def _target_for_lane(governor, lane):
     return None
 
 
-def prompt_events(conn, sid, by_id=None):
+def prompt_events(conn, sid):
     """LED-6: the prompts the governor recorded for one session, by prompt id.
 
     `_note_prompt` writes each prompt into `control.db` **before** its send, and
     that record — never the session's own `trace.db` — is what the count asks.
-    One entry per prompt id, from its newest event; a note that names no hash of
-    its own takes the host log's identity for the message with that id
-    (`by_id`), so a note written from the log's own reading still says what the
-    host's log says.
+    One entry per prompt id, from its newest event. Returns the attributable
+    prompts and the ids whose event names no text hash: a prompt id counts once
+    and only with the recorded hash (R24), and the log's reading of a message
+    never stands in for it — the log is the agent's too.
     """
-    out = {}
+    out, unhashed = {}, []
     for row in conn.execute("SELECT payload FROM events WHERE "
                             "entity_type='prompt' ORDER BY seq"):
         try:
@@ -1594,15 +1594,17 @@ def prompt_events(conn, sid, by_id=None):
         prompt_id = str(body.get("prompt_id") or "")
         if not prompt_id:
             continue
-        digest = body.get("text_sha256") or (by_id or {}).get(prompt_id)
+        digest = body.get("text_sha256")
         if not digest:
+            if prompt_id not in unhashed:
+                unhashed.append(prompt_id)
             continue
         out[prompt_id] = {"prompt_id": prompt_id, "text_sha256": str(digest),
                           "at": body.get("at"), "kind": body.get("kind")}
-    return out
+    return out, sorted(unhashed)
 
 
-def note_prompts_into(trace, conn, sid, log_path):
+def note_prompts_into(trace, conn, sid):
     """LED-6: the governor's own prompts, copied into the session's trace store.
 
     `trace.db` is the agent's; it can never be the source for what the governor
@@ -1610,22 +1612,17 @@ def note_prompts_into(trace, conn, sid, log_path):
     **before** its send, and the trace store's rows are made its output at the
     close, before `owner_input.capture` counts. A row the record does not name is
     foreign and removed, and a row that contradicts it is overwritten — both are
-    named in the answer, and neither refuses the close (R20/R24). The row's hash
-    is the hash the note recorded before the send.
+    named in the answer, and neither refuses the close (R20/R24). A prompt event
+    that names no text hash is not copied: it attributes nothing, and it is
+    named. A prompt whose recorded time cannot be read is named too, never
+    written with a time of its own.
     Returns the names, and the record's own rows for the count to ask.
     """
     import host_log
     import owner_input
-    try:
-        log = host_log.read(log_path, final=True, half_ok=True)
-    except Exception:                          # noqa: BLE001 - no log, no rows
-        log = None
-    by_id = {}
-    for message in (log.messages if log is not None else ()):
-        for one in message.ids or ():
-            by_id[one] = message.hash
+    found, unhashed = prompt_events(conn, sid)
     rows, skipped = [], []
-    for prompt_id, one in sorted(prompt_events(conn, sid, by_id).items()):
+    for prompt_id, one in sorted(found.items()):
         if host_log.parse_time(one.get("at")) is None:
             skipped.append(prompt_id)
             continue
@@ -1635,6 +1632,7 @@ def note_prompts_into(trace, conn, sid, log_path):
                              else "prompt"})
     copied = owner_input.sync_prompts(trace, sid, rows)
     copied["skipped"] = skipped
+    copied["unhashed"] = unhashed
     copied["prompts"] = {one["prompt_id"]: {"text_sha256": one["text_hash"],
                                             "at": one["at"]}
                          for one in rows}
