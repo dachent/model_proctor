@@ -18,6 +18,8 @@ make reachable).
 Run: python -m unittest test_s4_o37_g0_pin_remainders -v
 """
 import contextlib
+import copy
+import hashlib
 import io
 import json
 import shutil
@@ -234,6 +236,104 @@ class A2RefAbsence(unittest.TestCase):
         for host in (self.github, self.bitbucket):
             verdict, why = g0_pin.unpinned(host, BASE_REF)
             self.assertEqual(verdict, "free", why)
+
+
+class CommandBase(unittest.TestCase):
+    """One state folder, one recorded G0 platform, the shipped command's `main`."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="s4-o37-pin-"))
+        self.addCleanup(shutil.rmtree, str(self.tmp), ignore_errors=True)
+        self.state = self.tmp / "state"
+        self.state.mkdir()
+        conn = state_schema.open_control(self.state / "control.db", create=True)
+        conn.close()
+        self.platform = self.tmp / "platform.json"
+        self.state_doc = g0_platform()
+        platform_double.save(self.state_doc, self.platform)
+        self.config_path = self.tmp / "config.json"
+
+    def write_config(self, body):
+        self.config_path.write_text(json.dumps(body), encoding="utf-8")
+
+    def run_pin(self, *extra, config=None):
+        argv = ["--state", str(self.state),
+                "--config", str(config or self.config_path),
+                "--repo", REPO, *extra]
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = pin_g0.main(argv)
+        text = out.getvalue().strip()
+        return code, json.loads(text) if text else {}
+
+    def rows(self):
+        conn = state_schema.open_control(self.state / "control.db", create=False)
+        try:
+            pin = conn.execute("SELECT repo, ref, sha FROM g0_manifest "
+                               "ORDER BY rowid").fetchall()
+            rulings = conn.execute("SELECT COUNT(*) FROM rulings").fetchone()[0]
+            imports = conn.execute(
+                "SELECT COUNT(*) FROM events WHERE entity_type='manifest' AND "
+                "kind='import'").fetchone()[0]
+            return [tuple(one) for one in pin], rulings, imports
+        finally:
+            conn.close()
+
+
+#: The recorded platform a kimi-code config's transport factory answers from.
+TRANSPORT_STATE = {}
+
+
+def code_transport():
+    """The factory a kimi-code config names: the recorded platform's GitHub."""
+    return platform_double.github(TRANSPORT_STATE["state"])
+
+
+def code_credential():
+    """The factory a kimi-code config names: an invented bearer, never a value."""
+    return lambda: "an-invented-bearer"
+
+
+class A3ProjectBlock(CommandBase):
+    """AA-3: the project block is read where the adapters read it.
+
+    The adapters read `project` from the family's block (`config["adapters"]`)
+    with the top-level key as the fallback. The pin command read only the
+    top-level key, so a `default_branch` stated in the block was silently
+    ignored and the pin was taken from `main` anyway.
+    """
+
+    def kimi_config(self, project):
+        sha = hashlib.sha256(
+            json.dumps(project, sort_keys=True).encode("utf-8")).hexdigest()
+        return {"adapters": {"family": "kimi-code", "project": project,
+                             "project_sha256": sha,
+                             "code_transport": __name__ + ":code_transport",
+                             "code_credential": __name__ + ":code_credential"}}
+
+    def project(self, branch):
+        import kimi_fixtures
+        body = copy.deepcopy(kimi_fixtures.PROJECT)
+        body["code"]["repo"] = REPO
+        body["code"]["default_branch"] = branch
+        return body
+
+    def test_the_block_project_names_the_base_the_command_reads(self):
+        self.write_config(self.kimi_config(self.project("feature/forged")))
+        TRANSPORT_STATE["state"] = self.state_doc
+        code, record = self.run_pin()
+        self.assertEqual(code, 2, record)
+        self.assertEqual(record.get("code"), "ref_unknown", record)
+        self.assertEqual(self.rows()[0], [])
+
+    def test_a_valid_block_project_still_pins_the_protected_base(self):
+        self.write_config(self.kimi_config(self.project("main")))
+        TRANSPORT_STATE["state"] = self.state_doc
+        code, record = self.run_pin()
+        self.assertEqual(code, 0, record)
+        self.assertEqual(record["pin"]["sha"], G0, record)
+        self.assertEqual(record["pin"]["ref"], "main", record)
+        self.assertEqual(self.rows()[0], [(REPO, "main", G0)])
 
 
 if __name__ == "__main__":

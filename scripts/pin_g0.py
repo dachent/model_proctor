@@ -55,12 +55,14 @@ def _main_ref(config):
 
     R24 (`design/HARNESS_V3_PLAN.md:162`): "S2 takes the first commit on `main`
     that holds the manifest". The configuration may spell its base in its own
-    project (`code.default_branch`); `refs.declared` is the one place a base
-    spelling is read, so `refs/heads/main` is still `main` and any other branch,
-    tag or commit id is refused by name (`ref_unknown`).
+    project (`code.default_branch`); the project is read where the adapters
+    read it (`adapters.project_source`, AA-3), and `refs.declared` is the one
+    place a base spelling is read, so `refs/heads/main` is still `main` and any
+    other branch, tag or commit id is refused by name (`ref_unknown`).
     """
+    import adapters
     import refs
-    project = config.get("project")
+    project = adapters.project_source(config)
     if isinstance(project, str) and project.strip():
         try:
             project = json.loads(Path(project).read_text(encoding="utf-8-sig"))
