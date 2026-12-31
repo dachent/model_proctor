@@ -244,7 +244,9 @@ class OneRecord(unittest.TestCase):
         files = {one.relative_to(state).as_posix():
                  ab_files.sha256_file(one)
                  for one in sorted(state.rglob("*")) if one.is_file()}
-        forged = {"path": str(state), "files": files, "dirs": [], "taken": "x",
+        dirs = [one.relative_to(state).as_posix()
+                for one in sorted(state.rglob("*")) if one.is_dir()]
+        forged = {"path": str(state), "files": files, "dirs": dirs, "taken": "x",
                   "kept": str(work / "never")}
         Path(str(snapshot) + ".take.json").write_text(
             json.dumps(dict(forged, schema="bvh.ab.shared-state/1")),
