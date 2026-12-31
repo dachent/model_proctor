@@ -1587,7 +1587,7 @@ class Governor:
         trace = state_schema.open_trace(trace_path)
         try:
             import dispatch
-            dispatch.note_prompts_into(trace, conn, sid, log_path, at=stamp)
+            prompts = dispatch.note_prompts_into(trace, conn, sid, log_path)
             owner_input.capture(trace, sid, log_path, at=stamp, final=True)
         finally:
             trace.close()
@@ -1616,13 +1616,17 @@ class Governor:
         body = {"sid": sid, "at": stamp, "log": log_path, "trace": trace_path,
                 "run_id": None if run is None else run["id"],
                 "comparison": closed.get("comparison", {}),
-                "copy": closed.get("copy", {})}
+                "copy": closed.get("copy", {}),
+                "prompts": {key: prompts.get(key) or []
+                            for key in ("written", "overwritten", "foreign",
+                                        "skipped")}}
         revision = self._store().current_revision(conn, "session", sid)
         self._store().append(conn, ifc.Event(
             event_id="session_end:%s:%s" % (sid, stamp), kind="state",
             entity_type="session", entity_id=sid, at=stamp,
             payload={key: body[key] for key in
-                     ("at", "log", "trace", "comparison", "copy", "run_id")}),
+                     ("at", "log", "trace", "comparison", "copy", "run_id",
+                      "prompts")}),
             revision)
         # the row is the pair's own mirror: the frozen schema gives a session no
         # state transition (R-S2-2), so the close is written where the row is,

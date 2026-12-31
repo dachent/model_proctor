@@ -79,7 +79,10 @@ copy **now**. A message captured after the count makes it stale: incomplete, by
 name. A record the reader could not place, a late notice the log does not hold, a
 lost id the store does not hold, and an excused id without coverage or an unread
 reason are all named and make the pass incomplete. Coverage is then built per
-session with that session's prompts only and checked by `owner_coverage` (reused,
+session with that session's prompts only — the governor's own record in
+`control.db`'s prompt events, never the agent's `trace.db`; a session the record
+knows no prompt for is read from its own store, and the note says so — and
+checked by `owner_coverage` (reused,
 not rebuilt); a session with no copy or no user message, an imported session left
 out, a lane input naming a session the pass does not cover, and a lane input
 claiming an id the log does not hold are all named and make the pass incomplete.
@@ -1785,7 +1788,48 @@ def _latest_count(control_conn, session):
     return dict(row) if row is not None else None
 
 
-def _coverage_record(control_conn, session, conn, covered, unread):
+def _control_prompts(control_conn, session):
+    """The governor's own prompts for one session, from its control store (LED-6).
+
+    The session's `trace.db` is the agent's; the record of what the governor sent
+    is here. Returns how many prompt events the record holds for the session and
+    the prompts they name: one entry per prompt id, from its newest event, and an
+    id whose event names no text hash attributes nothing (R24).
+    """
+    try:
+        rows = control_conn.execute(
+            "SELECT payload FROM events WHERE entity_type='prompt' "
+            "ORDER BY seq").fetchall()
+    except sqlite3.Error as exc:
+        raise _store_refusal("evidence_pass", exc) from None
+    events, out = 0, {}
+    for row in rows:
+        try:
+            body = json.loads(row["payload"] or "{}")
+        except ValueError:
+            continue
+        if not isinstance(body, dict) or str(body.get("sid")) != session:
+            continue
+        events += 1
+        prompt_id = str(body.get("prompt_id") or "")
+        digest = body.get("text_sha256")
+        if not prompt_id or not digest:
+            continue
+        out[prompt_id] = {"id": prompt_id, "text_sha256": str(digest),
+                          "session": session, "at": body.get("at")}
+    return events, [out[prompt_id] for prompt_id in sorted(out)]
+
+
+def _trace_prompts(conn, session):
+    """This session's own prompt rows, for a session the record knows nothing of."""
+    return [{"id": row["prompt_id"], "text_sha256": row["text_hash"],
+             "session": session, "at": row["at"]}
+            for row in conn.execute(
+                "SELECT prompt_id, text_hash, at FROM governor_prompts "
+                "WHERE session_id=? ORDER BY prompt_id", (session,))]
+
+
+def _coverage_record(control_conn, session, conn, covered, unread, prompts):
     """One `owner_coverage` entry, with **this** session's prompts only."""
     stored = [row["message_id"] for row in conn.execute(
         "SELECT message_id FROM owner_messages WHERE session_id=? "
@@ -1796,16 +1840,27 @@ def _coverage_record(control_conn, session, conn, covered, unread):
                                   "unread_reason IS NOT NULL", (session,))}
     for key, value in unread.items():
         stored_unread.setdefault(key, value)
-    governor = [{"id": row["prompt_id"], "text_sha256": row["text_hash"],
-                 "session": session, "at": row["at"]}
-                for row in conn.execute(
-                    "SELECT prompt_id, text_hash, at FROM governor_prompts "
-                    "WHERE session_id=?", (session,))]
+    # the trace's own prompt rows are an output, never the count's source: a row
+    # the governor's record does not name, or names with another text, is said
+    # out loud and attributes nothing here (R20/R24)
+    recorded = {one["id"]: one["text_sha256"] for one in prompts}
+    notes = []
+    for row in conn.execute(
+            "SELECT prompt_id, text_hash, session_id FROM governor_prompts "
+            "WHERE session_id=?", (session,)):
+        if row["prompt_id"] not in recorded:
+            notes.append("session %s: the trace names prompt %s the governor's "
+                         "record does not; it attributes nothing"
+                         % (session, row["prompt_id"]))
+        elif recorded[row["prompt_id"]] != row["text_hash"]:
+            notes.append("session %s: the trace's row for prompt %s carries "
+                         "another text; the governor's record's hash is used"
+                         % (session, row["prompt_id"]))
     entry = {"session": session, "captured_ids": stored,
              "covered_ids": sorted(covered),
              "unread": [{"id": key, "reason": value}
                         for key, value in sorted(stored_unread.items())]}
-    return entry, governor
+    return entry, prompts, notes
 
 
 def _copy_rows(control_conn, session):
@@ -2165,8 +2220,18 @@ def evidence_pass(control_conn, sessions, lane_inputs=(), **unexpected):
             unread[str(extra["id"])] = reason
         conn, own = _open_trace(item.get("trace"))
         try:
-            entry, prompts = _coverage_record(control_conn, session, conn,
-                                              covered.get(session, set()), unread)
+            events, prompts = _control_prompts(control_conn, session)
+            if events == 0:
+                # the record says nothing about this session (not a lane the
+                # governor started or woke): its own store's rows are read, and
+                # the pass says so — nothing here was verified against a record
+                prompts = _trace_prompts(conn, session)
+                notes.append("session %s: the governor's record holds no prompt "
+                             "for this session; its own store's rows are read"
+                             % session)
+            entry, prompts, trace_notes = _coverage_record(
+                control_conn, session, conn, covered.get(session, set()),
+                unread, prompts)
             stored = {row["message_id"]: row["text_hash"] for row in conn.execute(
                 "SELECT message_id, text_hash FROM owner_messages")}
         except sqlite3.Error as exc:
@@ -2175,6 +2240,7 @@ def evidence_pass(control_conn, sessions, lane_inputs=(), **unexpected):
             if own:
                 conn.close()
         governor.extend(prompts)
+        notes.extend(trace_notes)
         entries.append(entry)
         counts[session] = _latest_count(control_conn, session)
 

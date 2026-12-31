@@ -53,6 +53,9 @@ read inside the `BEGIN IMMEDIATE` unit, once per capture.
 
 `record_prompt` is the governor's moment *before* it sends; it refuses a time
 without a zone (its callers give UTC, written so) and stores one zoned spelling.
+`sync_prompts` makes the trace's rows an output of that record at the close: a
+row the record does not name is foreign and removed, and a row that contradicts
+it is overwritten — both named, and neither refuses the close.
 `mark_unread` records a pass's reason on a message it did not read. PARTIAL: the
 caller is S7a.
 Python 3.10, standard library only.
@@ -352,6 +355,77 @@ def record_prompt(conn, prompt_id, session_id, text, kind, *, at=None,
 def _stored_rows(conn):
     return {row["message_id"]: dict(row) for row in
             conn.execute("SELECT * FROM owner_messages")}
+
+
+def sync_prompts(conn, session_id, prompts):
+    """The governor's record makes the trace's prompt rows its output (LED-6).
+
+    `prompts` is the governor's own record for one session — one entry per
+    prompt id, `{prompt_id, text_hash, at, kind}` — read from `control.db` and
+    never from the store this writes. A row of this session that the record does
+    not name is **foreign** and removed; a row whose text, session or kind
+    differs from the record's is **overwritten** with it. Both are named in the
+    answer and neither raises: the session's own store never blocks its close
+    (R20/R24).
+    """
+    session = _text(session_id, "sync_prompts", "session_id")
+    wanted = {}
+    for one in prompts or ():
+        if not isinstance(one, dict):
+            raise CaptureRefused(ifc.REQUEST_INVALID, "sync_prompts",
+                                 "a prompt row is an object")
+        prompt = _text(one.get("prompt_id"), "sync_prompts", "prompt_id")
+        kind = one.get("kind")
+        if kind not in PROMPT_KINDS:
+            raise CaptureRefused(ifc.REQUEST_INVALID, "sync_prompts",
+                                 f"kind is one of {PROMPT_KINDS}")
+        wanted[prompt] = {"prompt_id": prompt,
+                          "session_id": session,
+                          "at": _at_stamp(one.get("at"), "sync_prompts"),
+                          "text_hash": _text(one.get("text_hash"),
+                                             "sync_prompts", "text_hash"),
+                          "kind": kind}
+    written, overwritten, foreign = [], [], []
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            existing = {row["prompt_id"]: dict(row) for row in conn.execute(
+                "SELECT prompt_id, session_id, at, text_hash, kind FROM "
+                "governor_prompts")}
+            foreign = sorted(prompt for prompt, row in existing.items()
+                             if row["session_id"] == session
+                             and prompt not in wanted)
+            for prompt in foreign:
+                conn.execute("DELETE FROM governor_prompts WHERE prompt_id=?",
+                             (prompt,))
+                existing.pop(prompt, None)
+            for prompt, row in wanted.items():
+                old = existing.get(prompt)
+                if old is None:
+                    conn.execute(
+                        "INSERT INTO governor_prompts(prompt_id, session_id, "
+                        "at, text_hash, kind) VALUES(?, ?, ?, ?, ?)",
+                        (prompt, session, row["at"], row["text_hash"],
+                         row["kind"]))
+                    written.append(prompt)
+                elif (old["session_id"] != session
+                      or old["text_hash"] != row["text_hash"]
+                      or old["kind"] != row["kind"]
+                      or old["at"] != row["at"]):
+                    conn.execute(
+                        "UPDATE governor_prompts SET session_id=?, at=?, "
+                        "text_hash=?, kind=? WHERE prompt_id=?",
+                        (session, row["at"], row["text_hash"], row["kind"],
+                         prompt))
+                    overwritten.append(prompt)
+            conn.execute("COMMIT")
+        except BaseException:
+            _rollback(conn)
+            raise
+    except sqlite3.Error as exc:
+        raise _store_refusal("sync_prompts", exc) from None
+    return {"written": sorted(written), "overwritten": sorted(overwritten),
+            "foreign": foreign}
 
 
 def _stored_events(conn):
