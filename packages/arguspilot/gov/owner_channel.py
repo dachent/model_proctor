@@ -1080,10 +1080,81 @@ def ask_items(governor):
     return _open_asks(governor)
 
 
+def _lane_tickets(governor):
+    """`step/<lane>` -> the lane's ticket, from the governor's own targets (AK-1).
+
+    The branch a lane is placed on is `lane_workspace.branch_of`'s one spelling;
+    the ticket is the target's. A branch no lane names has no ticket here.
+    """
+    try:
+        import lane_workspace
+    except Exception:                          # noqa: BLE001 - no lane spelling
+        lane_workspace = None
+    out = {}
+    for document in getattr(governor, "targets", ()) or ():
+        if not isinstance(document, dict):
+            continue
+        lane, ticket = document.get("lane"), document.get("tracker_ticket")
+        if not isinstance(lane, str) or not lane.strip():
+            continue
+        if not isinstance(ticket, str) or not ticket.strip():
+            continue
+        branch = ""
+        if lane_workspace is not None:
+            try:
+                branch = str(lane_workspace.branch_of(lane) or "")
+            except Exception:                  # noqa: BLE001 - not a lane
+                branch = ""
+        out[branch or ("step/%s" % lane)] = ticket.strip()
+    return out
+
+
 def pr_items(governor):
-    """The pull requests the lane's completion read-back names: its own floor."""
+    """The pull requests the lanes' own branches stand on: the host's open list.
+
+    AK-1: the list is the code host's **open** list for the bases the project
+    declares -- an open PR is an item before the lane closes and after a fix
+    commit moves its head -- and each PR's ticket is the ticket of the lane whose
+    branch it is (`step/<lane>`). The lane's completion read-back names a ticket
+    for a PR whose branch is no lane yet (the shape older steps knew) and adds a
+    PR the host no longer lists; neither is the list itself.
+    """
+    completions = _open_completions(governor)
+    fallback = {}
+    for ticket, body in sorted(completions.items()):
+        number = str(body.get("pr") or "")
+        if number.isdigit():
+            fallback.setdefault(number, ticket)
     out, seen = [], set()
-    for ticket, body in sorted(_open_completions(governor).items()):
+    host = getattr(governor, "code_host", None)
+    lister = getattr(host, "list_prs", None)
+    if callable(lister):
+        tickets = _lane_tickets(governor)
+        for base in _base_names(governor):
+            try:
+                listed = list(lister(base) or ())
+            except Exception as exc:           # noqa: BLE001 - held, named
+                out.append({"id": "prs:" + str(base), "kind": "unreadable",
+                            "ticket": None, "why":
+                            "the open pull requests of %r were not read (%s)"
+                            % (base, getattr(exc, "code", None)
+                               or type(exc).__name__)})
+                continue
+            for view in listed:
+                number = str(getattr(view, "number", "") or "")
+                if not number.isdigit() or number in seen:
+                    continue
+                head_ref = str(getattr(view, "head_ref", "") or "")
+                ticket = tickets.get(head_ref) or fallback.get(number, "")
+                if not ticket:
+                    continue                  # no lane, no ticket: no item
+                seen.add(number)
+                out.append({"id": "pr:" + number, "kind": "pr",
+                            "ticket": ticket, "subject": ticket,
+                            "scope": ticket, "number": int(number),
+                            "action": "merge", "options": (), "floor": "",
+                            "page_text": None, "channel": "code_host"})
+    for ticket, body in sorted(completions.items()):
         number = str(body.get("pr") or "")
         if not number.isdigit() or number in seen:
             continue
@@ -1196,7 +1267,10 @@ def items_of(governor):
         item["page_text"] = _ask_text(item)
     out.extend(asks)
     out.extend(pr_items(governor))
-    return [item for item in out if item.get("ticket")]
+    # an item that could not be read is kept and named (the stage reports it);
+    # every other item must stand on a ticket to be answerable
+    return [item for item in out
+            if item.get("ticket") or item.get("kind") == "unreadable"]
 
 # -- reading one item --------------------------------------------------
 def _thread(governor, item):

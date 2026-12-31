@@ -1293,6 +1293,14 @@ class GitHubHost(RestHost):
                     "the platform states no account for the caller")
         return account.id
 
+    def identity(self, call="lookup_by_key"):
+        """The account this host writes as (AK-1b): the stated principal, else the
+        platform's own `/user` answer -- the same shape `BitbucketHost` answers,
+        so a pull request's channel can be judged on either host."""
+        if self.principal:
+            return self.principal
+        return self.principal_account()
+
     def _approval_found(self, key, bar):
         """Our verdict at this head, as the platform itself states it (r16).
 
