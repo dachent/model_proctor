@@ -68,8 +68,10 @@ FIGURE = "owner_account"
 STATED = "stated, not proven, under one login"
 #: What each act answers, by item kind. A kind absent here is not an answer.
 ACTS = {
-    "GO": ("hold", "ask", "pr"),
-    "LAND": ("hold", "ask", "pr"),
+    # W-6: a Done ask is answered by `DONE <KEY> <hash>` only, so GO/LAND
+    # answer a hold or a pull request and never an ask.
+    "GO": ("hold", "pr"),
+    "LAND": ("hold", "pr"),
     # AUT-4/AUT-2: the owner's scope word (and its withdrawal) is about the
     # TICKET, so it can answer any item that stands on it -- a hold included,
     # and a ticket the governor watches with no item at all (`scope`)
@@ -1229,12 +1231,24 @@ def _spent_state(comment_id, acts, digest, spent):
     return "new", keys
 
 
-def _acts_to_apply(acts):
-    """Every act of one comment, with only the **last** scope line (J-3)."""
+def _acts_to_apply(acts, kind=""):
+    """Every act of one comment, with only the **last** scope line (J-3) and,
+    on a hold, only the last line that releases it: one comment releases a hold
+    once (W-7), and a scope line beside a GO still writes its ruling.
+    """
     kept = [act for act in acts if act.kind not in ("SCOPE", "WITHDRAW")]
     scopes = [act for act in acts if act.kind in ("SCOPE", "WITHDRAW")]
     if scopes:
         kept.append(scopes[-1])
+    if kind == "hold":
+        releasing = [act for act in kept
+                     if act.kind in ("GO", "LAND", "SCOPE", "WITHDRAW")]
+        if len(releasing) > 1:
+            last = max(releasing, key=lambda act: (int(getattr(act, "line", 0)
+                                                       or 0), str(act.kind)))
+            kept = [act for act in kept if act is not last
+                    and act.kind not in ("GO", "LAND", "SCOPE", "WITHDRAW")]
+            kept.append(last)
     kept.sort(key=lambda act: (getattr(act, "line", 0), act.kind))
     return kept
 
@@ -1837,7 +1851,7 @@ def stage(governor, at=None, report=None):
                 read[comment_id] = digest
                 dirty = True
                 continue
-            kept = [act for act in _acts_to_apply(acts)
+            kept = [act for act in _acts_to_apply(acts, item["kind"])
                     if act.kind not in OPERATOR_KINDS]
             # W-3: an act this item cannot take but the ticket's scope reader
             # does (a SCOPE on an incident's page) is left alone, not refused
