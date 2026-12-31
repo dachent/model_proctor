@@ -32,7 +32,8 @@ if _HERE not in sys.path:
 
 import ab_git  # noqa: E402
 from ab_files import (_load, files_under, outputs_folder, plant,  # noqa: E402
-                      restore_state, restored_record, sha256_file, take_state)
+                      record_path, restore_state, restored_record, sha256_file,
+                      take_state)
 from ab_host import attempt_state, results_short  # noqa: E402
 import ab_table  # noqa: E402
 import quarantine  # noqa: E402
@@ -117,14 +118,16 @@ def answer_sha(data) -> str:
 # collect
 
 
-def _shared_restored(shared: Dict[str, Any]) -> Dict[str, Any]:
+def _shared_restored(shared: Dict[str, Any], runs=None) -> Dict[str, Any]:
     """The restore of AB-1#9, read from the two acts' own records.
 
-    `ab_spec --stage before_a` takes the state and leaves a marker inside the
-    snapshot; `--stage before_b` puts it back and leaves the restore's record.
-    The answer here is those two records against the snapshot's own bytes: a
-    spec that claims a restore, a snapshot whose bytes no longer match its
-    marker, or a restore that put back something else is not restored.
+    `ab_spec --stage before_a` takes the state and writes what was taken beside
+    the run record (`ab_files.record_path`: the folder of the reference arm's
+    report), never only inside the snapshot; `--stage before_b` sets the used
+    folder aside whole and copies the snapshot into a new one, and writes the
+    restore's record beside the same place. A spec that claims a restore, a
+    snapshot whose bytes no longer match the take's record, or a restore that put
+    back something else is not restored (S4-O15 B-4).
     """
     path = shared.get("path")
     snapshot = shared.get("snapshot")
@@ -134,11 +137,13 @@ def _shared_restored(shared: Dict[str, Any]) -> Dict[str, Any]:
                 "detail": "no shared state named (path, snapshot); a claim is no "
                           "restore"}
     try:
-        record = restored_record(snapshot, path)
+        record = record_path(shared, runs)
+        answer = restored_record(snapshot, path, record)
     except AbRefused as exc:
         return {"ok": False, "detail": "%s: %s" % (exc.code, exc.detail)}
-    return {"ok": True, "detail": "%d file(s) restored from the snapshot"
-                                  % len(record["files"])}
+    return {"ok": True,
+            "detail": "%d file(s) restored from the snapshot; the used folder is "
+                      "kept at %s" % (len(answer["files"]), answer.get("kept") or "")}
 
 
 def load_report(path, arm: str) -> Dict[str, Any]:
@@ -385,7 +390,7 @@ def collect(spec_source) -> Dict[str, Any]:
             "admission": {"main_tree_sha": facts["main_tree_sha"],
                           "main_ref": facts.get("main_ref"),
                           "main_source": source_sha},
-            "shared_state": _shared_restored(shared),
+            "shared_state": _shared_restored(shared, spec.get("runs")),
             "manifest": manifest,
             "baseline": facts["baseline"],
             "test_files": facts["test_files"],

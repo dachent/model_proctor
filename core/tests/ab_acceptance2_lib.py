@@ -341,10 +341,12 @@ class Scene:
         state.mkdir()
         (state / "ledger.txt").write_text("before A\n", encoding="utf-8")
         snapshot = self.dir / "shared-snapshot"
-        ab_files.take_state(state, snapshot, self.repo.path)
+        record = self.dir / ("ab-shared-state-%s.json" % hashlib.sha256(
+            str(ab_files._plain(snapshot)).encode("utf-8")).hexdigest()[:12])
+        ab_files.take_state(state, snapshot, self.repo.path, record)
         (state / "ledger.txt").write_text("A wrote here\n", encoding="utf-8")
         (state / "cache.bin").write_bytes(b"a run's leftovers")
-        ab_files.restore_state(state, snapshot, self.repo.path)
+        ab_files.restore_state(state, snapshot, self.repo.path, record)
         return {"path": str(state), "snapshot": str(snapshot)}
 
     def write(self):

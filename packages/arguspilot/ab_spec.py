@@ -418,27 +418,34 @@ def _state(spec):
         raise Refused("ab_restore_failed",
                       "no shared state named (path, snapshot): a claim is no restore")
     repo = ((spec.get("repo") or {}).get("path")) if isinstance(spec.get("repo"), dict) else None
-    return path, snapshot, repo
+    # S4-O15 B-4: what was taken is recorded beside the run record -- the folder
+    # that holds the reference arm's report -- never inside the snapshot alone
+    try:
+        record = ab_files.record_path(shared, spec.get("runs"))
+    except sprint_ab.AbRefused as exc:
+        raise Refused("ab_" + exc.code, exc.detail) from None
+    return path, snapshot, repo, record
 
 
 def _records(spec):
     """The two acts' own records, checked after B: a take and a restore (AB-1#9)."""
-    path, snapshot, _repo = _state(spec)
+    path, snapshot, _repo, record = _state(spec)
     try:
-        return ab_files.restored_record(snapshot, path)
+        return ab_files.restored_record(snapshot, path, record)
     except sprint_ab.AbRefused as exc:
         raise Refused("ab_" + exc.code, exc.detail) from None
 
 
 def _act(spec, stage):
     """The act AB-1#9 asks of this stage: take before A, put back before B."""
-    path, snapshot, repo = _state(spec)
+    path, snapshot, repo, record = _state(spec)
     try:
         if stage == "before_a":
-            taken = ab_files.take_state(path, snapshot, repo)
+            taken = ab_files.take_state(path, snapshot, repo, record)
             return "%d file(s) taken to %s" % (len(taken["files"]), snapshot)
-        put_back = ab_files.restore_state(path, snapshot, repo)
-        return "%d file(s) put back" % len(put_back["files"])
+        put_back = ab_files.restore_state(path, snapshot, repo, record)
+        return "%d file(s) put back (the used folder is kept at %s)" % (
+            len(put_back["files"]), put_back.get("kept") or "beside the state")
     except sprint_ab.AbRefused as exc:
         raise Refused("ab_state_unsafe" if exc.code == "state_unsafe" else
                       "ab_" + exc.code, exc.detail) from None
@@ -486,11 +493,7 @@ def check(spec, policy=None, stage="before_compare", history=None,
             raise Refused("ab_not_comparable",
                           "the working tree is not the commit either arm ran on: %s"
                           % ", ".join(dirty[:6]))
-        if stage == "before_b":
-            # the restore is this command's act: put it back, compare by hash,
-            # and only then answer whether B may start
-            decision.taken = _act(spec, stage)
-        else:
+        if stage == "before_compare":
             _records(spec)
 
         try:
@@ -552,6 +555,12 @@ def check(spec, policy=None, stage="before_compare", history=None,
                 decision.named = named
                 raise Refused("ab_last_runs_short" if short else "ab_last_runs_bad",
                               detail)
+        if stage == "before_b":
+            # S4-O15 B-5: the act is the LAST thing this command does. Every
+            # check above has already refused (a refusal writes no record and
+            # touches nothing), and a rename that cannot be made is the
+            # refusal that keeps B from starting.
+            decision.taken = _act(spec, stage)
     except gate_base.InputRefused as exc:
         decision.refusals.append((exc.code, str(exc)))
     except Refused as exc:
