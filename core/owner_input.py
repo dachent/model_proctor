@@ -47,7 +47,10 @@ inside the capture's `BEGIN IMMEDIATE` unit.
 
 **A repeat** compares a stored row on **session and hash**. The attribution may
 move only `unattributed -> owner` and `governor -> unattributed`, each with a
-`host_events` row whose `ref` names the reason; never towards `governor`. A record
+`host_events` row whose `ref` names the reason; towards `governor` only when the
+caller hands the governor's own record (`proven`), never on the store's word — a
+capture run mid-session stored the prompt as someone else's, and the close's
+record proves it. A record
 without a time keeps the stored one. The prompts, stored rows and event keys are
 read inside the `BEGIN IMMEDIATE` unit, once per capture.
 
@@ -188,12 +191,20 @@ def _attribution(msg_id, digest, hashes, kinds, first_time_only, recorded,
     return "unattributed", "no-recorded-id" if first_time_only else None
 
 
-def _move(stored, computed):
-    """A repeat may move a row only these two ways; never towards governor."""
+def _move(stored, computed, proven=False):
+    """A repeat may move a row only these ways; towards governor only on proof.
+
+    `proven` says the prompts are the governor's own record (`control.db`), not
+    the trace's rows: then a later capture may correct `unattributed ->
+    governor`, which is what a capture run mid-session needs when the close's
+    record proves the message (R20). Without the record the move stays refused.
+    """
     if computed == stored:
         return stored
     if stored == "unattributed" and computed == "owner":
         return "owner"
+    if stored == "unattributed" and computed == "governor" and proven:
+        return "governor"
     if stored == "governor" and computed == "unattributed":
         return "unattributed"
     return stored
@@ -444,8 +455,29 @@ def _stored_prompts(conn, session):
     return out
 
 
-def capture(conn, session_id, log_path, *, owners=(), at=None, final=False):
-    """Read the log and write `owner_messages`, `turns` and `host_events`."""
+def _proven_prompts(proven):
+    """The governor's own record as `_stored_prompts`' shape: hash, seconds, readable."""
+    out = {}
+    for prompt_id, one in (proven or {}).items():
+        if not isinstance(one, dict):
+            continue
+        at = one.get("at")
+        seconds = _parse_at(at) if isinstance(at, str) and at else None
+        out[str(prompt_id)] = (one.get("text_sha256"), seconds,
+                               seconds is not None)
+    return out
+
+
+def capture(conn, session_id, log_path, *, owners=(), at=None, final=False,
+            proven=None):
+    """Read the log and write `owner_messages`, `turns` and `host_events`.
+
+    `proven` is the governor's own record for the session (its `control.db`
+    prompt events, `{prompt_id: {text_sha256, at}}`). A caller that holds it
+    passes it, and attribution asks it and not the trace's rows: what a prompt
+    was is the record's, and a later capture may correct an `unattributed` row to
+    `governor` on that proof (R20).
+    """
     session = _text(session_id, "capture", "session_id")
     stamp = _now(at)
     second_source = set()
@@ -481,7 +513,8 @@ def capture(conn, session_id, log_path, *, owners=(), at=None, final=False):
     try:
         conn.execute("BEGIN IMMEDIATE")
         try:
-            recorded = _stored_prompts(conn, session)
+            recorded = _stored_prompts(conn, session) if proven is None \
+                else _proven_prompts(proven)
             stored = _stored_rows(conn)
             known_events = _stored_events(conn)
             seq = conn.execute("SELECT COALESCE(MAX(seq), 0) FROM host_events"
@@ -511,7 +544,8 @@ def capture(conn, session_id, log_path, *, owners=(), at=None, final=False):
                                              "reason": "text-changed",
                                              "line_hash": item.line_hash})
                         moved_from = row["attribution"]
-                        final_who = _move(moved_from, who)
+                        final_who = _move(moved_from, who,
+                                          proven is not None)
                         if final_who != moved_from:
                             conn.execute(
                                 "UPDATE owner_messages SET attribution=? "

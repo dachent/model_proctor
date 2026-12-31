@@ -1588,7 +1588,8 @@ class Governor:
         try:
             import dispatch
             prompts = dispatch.note_prompts_into(trace, conn, sid)
-            owner_input.capture(trace, sid, log_path, at=stamp, final=True)
+            owner_input.capture(trace, sid, log_path, at=stamp, final=True,
+                                proven=prompts["prompts"])
         finally:
             trace.close()
         # STO-4: the scanner runs on the bytes BEFORE custody. `close_session`
