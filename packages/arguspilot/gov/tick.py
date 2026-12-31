@@ -711,7 +711,11 @@ class Governor:
                           self, report, at=self.now())})
         try:
             answers, named = commands.take()
-            held = list(getattr(commands, "held", ()) or ())
+            # R-3: the report is JSON, and the queue's own (sid, request) pairs
+            # become plain lists here, at the report's boundary, so a held act
+            # never kills the tick that names it
+            held = [list(one) for one in
+                    (getattr(commands, "held", ()) or ())]
         finally:
             commands.close()
         # a `child` request is opened after the spool's own transaction: the
