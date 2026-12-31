@@ -1911,7 +1911,13 @@ def _wake(governor, target, view, reason, stamp, model=None):
     else:
         slot_key = "%s/%s" % (target.lane, view.session_id)
     lease_id = lease["id"] if lease is not None else ""
-    prompt_id = reason.get("prompt_id") or prompt_id_for(reason["reason_id"])
+    # the prompt id is the reason's own **ledger identity** — its entity and its
+    # reason id, the row no two reasons share — encoded one to one: never a watch
+    # name cleaned up beside it (BD-1). A reason that carries its own id (the
+    # start's, X1) keeps it, and the encoding is a pure function, so the same
+    # reason after a crash or a restore is the same prompt id.
+    prompt_id = reason.get("prompt_id") or prompt_id_for(
+        "reason:%s:%s" % (target.lane, reason["reason_id"]))
     record = {"target": target.key, "state": "woken", "lane": target.lane,
               "session_id": view.session_id, "reason_id": reason["reason_id"],
               "reason": reason.get("kind"), "prompt_id": prompt_id}
@@ -1985,15 +1991,40 @@ def _wake(governor, target, view, reason, stamp, model=None):
     return record
 
 
-def prompt_id_for(reason_id):
-    """One prompt id per reason, in the host's own safe characters.
+#: The characters a prompt id may carry as they stand: the alphabet of the host's
+#: own path segments, and nothing a URL would quote.
+ID_SAFE = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+                    "abcdefghijklmnopqrstuvwxyz0123456789.-")
 
-    The id is the reason's id made safe for a path segment: the host echoes it
-    back inside the path, so anything a URL would quote is folded to one `-`.
-    The folding is deterministic, so the same reason is always the same id.
+
+def _id_bytes(text):
+    """One identity's bytes, encoded **one to one** into the host's safe characters.
+
+    `_` introduces a byte as two hex digits and is itself encoded, so the map is
+    injective: two identities that differ anywhere are two prompt ids. Folding a
+    run of unsafe characters to one `-` (the old way) made `watch:CI run 1` and
+    `watch:CI-run-1` one prompt id, so the second wake was answered `40927` as
+    "already landed" and its deadline was lost (BD-1).
     """
-    safe = re.sub(r"[^A-Za-z0-9._-]+", "-", str(reason_id or ""))
-    return "gov-%s" % (safe or "reason")
+    out = []
+    for one in str(text or "").encode("utf-8"):
+        char = chr(one)
+        out.append(char if char in ID_SAFE else "_%02x" % one)
+    return "".join(out)
+
+
+def prompt_id_for(identity):
+    """One prompt id per identity — a reason's ledger row, or a session's start.
+
+    The id is derived from the identity the caller names and not from a name
+    cleaned up beside it: the host echoes it back inside a path segment, so every
+    character outside `[A-Za-z0-9.-]` is **encoded, never folded**, and no two
+    identities share a prompt id (`_wake` names the reason's ledger row, BD-1).
+    It is a pure function of that identity, so the same reason after a crash or a
+    restore carries the same id — the host answers 40927 for it and the text is
+    never sent twice.
+    """
+    return "gov-%s" % (_id_bytes(identity) or "reason")
 
 
 def _note_wake(governor, lane, reason, prompt_id, sid, at=None):
