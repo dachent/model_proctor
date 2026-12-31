@@ -1357,6 +1357,11 @@ def stage(governor, at=None, report=None):
                 changed = True
                 continue
             for act in acts:
+                if act.kind == "DIRECTIVE":
+                    # AUT-3#1: a directive is the ticket's own act, recorded
+                    # and written back by `directive_writeback`; it answers no
+                    # item, and it is never refused as one
+                    continue
                 if not _answers(act, item):
                     note = {"item": item["id"], "comment_id": str(comment_id),
                             "code": "act_not_for_this_item",
