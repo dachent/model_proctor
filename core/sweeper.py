@@ -46,15 +46,25 @@ CLASS_CAPS = {
 }
 
 # Plan 3.4 lifetimes, in seconds.
+#: D3 trace: a session's trace db, and the session folder that holds it.
+_TRACE_TTL_S = 14 * 86400
+
 CLASS_TTL_S = {
     "wt": 7 * 86400,
     "cache": 7 * 86400,
-    "session": 7 * 86400,
+    "session": 7 * 86400,        # D4 ephemeral: sessions/<sid>/{tmp,logs,out}
+    "sessions": _TRACE_TTL_S,    # D3: the folder holds its session's trace
     "sandbox": 7 * 86400,
-    "trace": 14 * 86400,
+    "trace": _TRACE_TTL_S,
 }
 
 _SKIP_NAMES = (".bvh-probe-",)
+
+#: The sweep's own staging folder (the store's `TRASH_NAME`): no entry of any
+#: class. It is never planned, kept or counted against a cap -- an entry moved
+#: into it has already left its class, and moving the trash into itself fails
+#: (S4-O32 Q-2).
+TRASH_NAME = ".trash"
 
 # Classes a sweep may touch: the ephemeral roots of plan 3.4, and no others.
 SWEEPABLE_CLASSES = ("wt", "cache", "sessions", "sandbox")
@@ -83,8 +93,25 @@ def extended_path(path):
     return "\\\\?\\" + text
 
 
+def path_key(path):
+    """The one spelling of a path, for every comparison the sweep makes.
+
+    The extended prefix is removed (`\\\\?\\UNC\\` folds back to `\\\\`), the
+    longest existing prefix is resolved to its canonical spelling -- 8.3 names
+    and links included -- and the key is case-folded with the Windows rule. So
+    `C:\\w\\a`, `\\\\?\\C:\\w\\a`, `c:/w/a` and the short `C:\\LONGFO~1\\a` are
+    one key. A string to compare, never one to create.
+    """
+    text = os.path.abspath(str(path))
+    if text.startswith("\\\\?\\"):
+        text = text[4:]
+        if text[:4].upper() == "UNC\\":
+            text = "\\\\" + text[4:]
+    return os.path.normcase(os.path.realpath(text))
+
+
 def _norm(path):
-    return os.path.normcase(os.path.abspath(str(path)))
+    return path_key(path)
 
 
 def is_reparse_point(path):
@@ -188,7 +215,12 @@ def _entry_mtime(path):
 
 def plan(root, ttl_s=None, now=None, cap=None, leases=None, protect=(),
          skip_names=_SKIP_NAMES):
-    """What the sweep would remove from one class root, and why."""
+    """What the sweep would remove from one class root, and why.
+
+    The class root's own staging folder (`.trash`) is no entry: it is neither
+    planned nor kept nor measured against the cap, because what it holds has
+    already left the class (S4-O32 Q-2).
+    """
     root = Path(root)
     now = time.time() if now is None else now
     leases = leases or {}
@@ -199,15 +231,18 @@ def plan(root, ttl_s=None, now=None, cap=None, leases=None, protect=(),
                  "measure_failures": 0, "cap_skipped": None}
     if not root.is_dir():
         return plan_rows
-    usage, measure_failures = usage_bytes(root)
-    plan_rows["usage_before"] = usage
-    plan_rows["measure_failures"] = measure_failures
 
     entries = []
+    usage, measure_failures = 0, 0
     for name in sorted(os.listdir(extended_path(root))):
+        if name == TRASH_NAME:
+            continue
         if any(name.startswith(prefix) for prefix in skip_names):
             continue
         path = root / name
+        size, failed = usage_bytes(path)
+        usage += max(size, 0)
+        measure_failures += failed
         if _protected(path, protect):
             plan_rows["kept"].append(name)
             continue
@@ -216,15 +251,31 @@ def plan(root, ttl_s=None, now=None, cap=None, leases=None, protect=(),
             plan_rows["kept"].append(name)
             continue
         entries.append({"name": name, "path": str(path), "mtime": mtime})
+    plan_rows["usage_before"] = usage
+    plan_rows["measure_failures"] = measure_failures
+
+    def lease_end_of(entry):
+        """The lease end the caller passed for this entry, or None.
+
+        Names are matched the way Windows reads them; a caller that passed
+        the row under its folder's own spelling meets the listing either way.
+        """
+        end = leases.get(entry["name"])
+        if end is None:
+            end = leases.get(os.path.normcase(entry["name"]))
+        return end
 
     planned = []
     reasons = {}
     for entry in entries:
-        lease_end = leases.get(entry["name"])
-        if lease_end is not None and lease_end <= now:
-            planned.append(entry)
-            reasons[entry["path"]] = "lease_expired"
-        elif ttl_s is not None and now - entry["mtime"] > ttl_s:
+        lease_end = lease_end_of(entry)
+        if lease_end is not None:
+            if lease_end <= now:
+                planned.append(entry)
+                reasons[entry["path"]] = "lease_expired"
+            # a live lease keeps the entry, and it is never a cap victim
+            continue
+        if ttl_s is not None and now - entry["mtime"] > ttl_s:
             planned.append(entry)
             reasons[entry["path"]] = "ttl"
 
@@ -237,7 +288,11 @@ def plan(root, ttl_s=None, now=None, cap=None, leases=None, protect=(),
         # make none (the TTL and lease removals above still stand).
         plan_rows["cap_skipped"] = "measure_failures"
     elif cap is not None and projected > cap:
-        remaining = [entry for entry in entries if entry not in planned]
+        # A live lease protects its entry from the cap too: the sweep may not
+        # take work a lease still holds, and the next unleased entry is evicted
+        # instead of leaving the class over its cap (S4-O18 D-6).
+        remaining = [entry for entry in entries
+                     if entry not in planned and lease_end_of(entry) is None]
         remaining.sort(key=lambda item: item["mtime"])
         for entry in remaining:
             if projected <= cap:
@@ -294,38 +349,38 @@ def assert_sweepable(root, environ=None):
     `paths`'s `wt`, `cache`, `sessions`, `sandbox`; a drive root; the user
     profile; a cloud-synced folder; and a folder that *contains* another
     declared root (a class root at C:/Dev would hand the sweeper the
-    governor's folders).
+    governor's folders). Every one of those comparisons uses `path_key`, so an
+    extended-path or short spelling of a root is the root it is (S4-O32 Q-3).
     """
     root = Path(root)
     paths = _paths_module()
     table = paths.roots(environ)
-    canon = Path(os.path.realpath(str(root)))
-    declared = {key: Path(os.path.realpath(str(table[key])))
-                for key in SWEEPABLE_CLASSES}
-    if not any(os.path.normcase(str(canon)) == os.path.normcase(str(place))
-               for place in declared.values()):
+    canon = path_key(root)
+    declared = {key: path_key(table[key]) for key in SWEEPABLE_CLASSES}
+    if not any(canon == place for place in declared.values()):
         raise SweepRefused(root, "not_a_class_root")
-    if os.path.normcase(str(canon)) == os.path.normcase(
-            os.path.realpath(os.path.splitdrive(str(canon))[0] + os.sep)):
+    # A root that is another declared root as well is ambiguous: pointing
+    # `cache` at `custody` would make custody ephemeral (S4-O18 D-4). Exactly
+    # one declared root may name this folder, and it is the class root.
+    aliases = sorted(key for key, place in table.items()
+                     if path_key(place) == canon)
+    if len(aliases) != 1:
+        raise SweepRefused(root, "is_another_root:" + ",".join(aliases))
+    if canon == path_key(os.path.splitdrive(canon)[0] + os.sep):
         raise SweepRefused(root, "drive_root")
-    profile = os.path.realpath(os.path.expanduser("~"))
-    if os.path.normcase(str(canon)) == os.path.normcase(profile):
+    if canon == path_key(os.path.expanduser("~")):
         raise SweepRefused(root, "user_profile")
-    lowered = str(canon).lower()
     for marker in _CLOUD_MARKERS:
-        if marker in lowered:
+        if marker in canon:
             raise SweepRefused(root, "cloud_synced")
     for key, place in table.items():
         if key == "harness_root":
             continue
-        place_real = Path(os.path.realpath(str(place)))
-        if os.path.normcase(str(place_real)) == os.path.normcase(str(canon)):
+        place_key = path_key(place)
+        if place_key == canon:
             continue
-        try:
-            place_real.relative_to(canon)
-        except ValueError:
-            continue
-        raise SweepRefused(root, f"contains_declared_root:{key}")
+        if place_key.startswith(canon.rstrip(os.sep) + os.sep):
+            raise SweepRefused(root, f"contains_declared_root:{key}")
     # The guard compares real paths (so a symlinked root cannot slip past it)
     # but the sweep works on the path it was given: rewriting it to the
     # realpath would also rewrite every report row and 8.3-vs-long names.

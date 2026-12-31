@@ -218,14 +218,20 @@ def _view(gitdir, base):
                         f"{type(exc).__name__}: {exc}") from None
     return view
 
-def _view_env(view, folder):
-    """No inherited GIT_*; system and global config off; replace refs inert."""
+def _clean_env():
+    """The environment git runs in: no inherited GIT_*, no system/global config."""
     env = {name: os.environ[name] for name in KEEP_ENV if name in os.environ}
-    env.update(dict(GIT_DIR=str(view), GIT_WORK_TREE=str(folder),
-                    GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
+    env.update(dict(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
                     GIT_ATTR_NOSYSTEM="1", GIT_NO_REPLACE_OBJECTS="1",
                     GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0",
                     GIT_ALLOW_PROTOCOL="never"))
+    return env
+
+
+def _view_env(view, folder):
+    """A view's own environment: no inherited GIT_*, the view as the git dir."""
+    env = _clean_env()
+    env.update(dict(GIT_DIR=str(view), GIT_WORK_TREE=str(folder)))
     return env
 
 
@@ -453,6 +459,269 @@ class _Unlisted(Exception):
     """A folder that cannot be listed is refused, never read as empty."""
 
 
+def _plain_path(value):
+    """The path without the extended-length prefix, a UNC prefix folded back."""
+    text = str(value)
+    if text.startswith("\\\\?\\"):
+        text = text[4:]
+        if text[:4].upper() == "UNC\\":
+            text = "\\\\" + text[4:]
+    return text
+
+
+def _bare_shape(items):
+    """True when one folder's own entries have the shape of a bare repository."""
+    named = {item.name.lower(): item for item in items}
+    head, objects, refs = named.get("head"), named.get("objects"), named.get("refs")
+    try:
+        return (head is not None and head.is_file(follow_symlinks=False)
+                and objects is not None
+                and objects.is_dir(follow_symlinks=False)
+                and refs is not None and refs.is_dir(follow_symlinks=False))
+    except OSError:
+        return False
+
+
+def _common_of(private):
+    """The common git dir a linked worktree's private dir names."""
+    try:
+        text = (Path(sweeper.extended_path(Path(private) / "commondir"))
+                .read_text(encoding="utf-8", errors="replace")).strip()
+    except OSError as exc:
+        raise _Unlisted(f"{private}: its commondir cannot be read: "
+                        f"{type(exc).__name__}") from None
+    if not text:
+        raise _Unlisted(f"{private}: its commondir is empty")
+    return Path(os.path.abspath(os.path.join(str(private), text)))
+
+
+def _repo_ruling(repo, folder, base, exe, ignored, noted):
+    """One repository root's checks: (kind, detail), and the facts it noted.
+
+    `kind` is "uncommitted", "unpushed", "unreadable", or "" when a move would
+    lose nothing. The words are the close's own: `_ruling` answers a close with
+    them, and the class sweep asks this same function rather than writing a
+    second git check (S4-O32 Q-4).
+    """
+    def loose(path):
+        return os.path.lexists(sweeper.extended_path(path))
+
+    try:
+        shape, gitdir = _shape_of(repo, folder)
+    except _Unlisted as exc:
+        return "unreadable", str(exc)
+    if shape is None:
+        return "unreadable", f"shape not known: {gitdir}"
+    disk = Path(sweeper.extended_path(gitdir))
+    for name in IN_PROGRESS:
+        if loose(disk / name):
+            return "uncommitted", (f"{repo}: "
+                                   f"{name.rstrip('_').replace('-', ' ')} in progress")
+    try:
+        if _present(disk / "reftable"):
+            return "unreadable", f"shape not known: {repo} holds a reftable folder"
+        if _present(Path(sweeper.extended_path(repo)) / ".gitmodules"):
+            return "unreadable", f"shape not known: {repo} holds .gitmodules"
+        view = _view(disk, base)
+    except _Unlisted as exc:
+        return "unreadable", str(exc)
+    for name in ("modules", "worktrees"):
+        try:
+            content = os.listdir(sweeper.extended_path(disk / name))
+        except OSError:
+            content = []
+        if content:
+            return "unreadable", f"shape not known: {repo} holds {name}/ with content"
+    env = _view_env(view, repo)
+    links = _g(exe, view, env, "ls-tree", "-r", "HEAD")
+    if not _ok(links):
+        return "unreadable", f"{repo}: {_why(links, 'HEAD cannot be read')}"
+    if any(line.startswith("160000") for line in links.stdout.splitlines()):
+        return "unreadable", f"shape not known: {repo} has a gitlink (submodule)"
+    clean, sampled, why = _status(view, repo, env, exe)
+    ignored["count"] = ignored["count"] + sampled["count"]
+    ignored["named"] = (ignored["named"] + sampled["named"])[:20]
+    if clean is None or not clean:
+        return "uncommitted", f"{repo}: {why}"
+    staged = _staged(view, env, exe)
+    if staged is not None:
+        return "uncommitted", f"{repo}: staged work is not in HEAD: {staged[:60]}"
+    loss = _lost_refs(view, disk, env, exe, shape == "inside")
+    if loss is not None:
+        return "unpushed", f"{repo}: {loss}"
+    tags = _g(exe, view, env, "for-each-ref", "--format=%(objecttype) %(refname)",
+              "refs/tags")
+    if _ok(tags):
+        for line in tags.stdout.splitlines():
+            kind, _, name = line.partition(" ")
+            if kind == "tag":
+                noted.append(f"{name} is an annotated tag whose object no "
+                             f"remote is known to hold")
+    lfs = disk / "lfs" / "objects"
+    try:
+        here = os.stat(sweeper.extended_path(lfs))
+    except FileNotFoundError:
+        here = None
+    except OSError as exc:
+        return "unreadable", f"its lfs folder cannot be read: {type(exc).__name__}"
+    if here is not None and stat.S_ISDIR(here.st_mode):
+        held = 0
+        for root, _, files in os.walk(sweeper.extended_path(lfs)):
+            held += len(files)
+            if held > 500:
+                break
+        if held:
+            noted.append(f"{lfs} holds {held} file(s) that no remote is "
+                         f"known to hold")
+    return "", ""
+
+
+def _folder_reason(repo, exe):
+    """One ordinary repository root, by the close's own checks."""
+    base = Path(tempfile.mkdtemp(prefix="sweep-view-"))
+    ignored, noted = {"count": 0, "named": []}, []
+    try:
+        kind, detail = _repo_ruling(Path(repo), Path(repo), base, exe,
+                                    ignored, noted)
+    except _Unlisted as exc:
+        return "unreadable", str(exc)
+    finally:
+        shutil.rmtree(str(base), ignore_errors=True)
+    return kind, detail
+
+
+def _linked_reason(repo, private, exe):
+    """A linked worktree: its own HEAD and index over the common repository.
+
+    `--all` is never asked here: the refs it would read are the repository's
+    other worktrees' branches, and a sibling's unpushed commit is not this
+    worktree's loss (S4-O32 Q-4).
+    """
+    private = Path(sweeper.extended_path(private))
+    try:
+        common = _common_of(private)
+    except _Unlisted as exc:
+        return "unreadable", str(exc)
+    base = Path(tempfile.mkdtemp(prefix="sweep-view-"))
+    try:
+        for name in IN_PROGRESS:
+            if os.path.lexists(sweeper.extended_path(private / name)):
+                return "uncommitted", (f"{repo}: "
+                                       f"{name.rstrip('_').replace('-', ' ')} in progress")
+        try:
+            if _present(common / "reftable"):
+                return "unreadable", (f"shape not known: {repo} holds a reftable "
+                                      f"folder")
+            if _present(Path(sweeper.extended_path(repo)) / ".gitmodules"):
+                return "unreadable", f"shape not known: {repo} holds .gitmodules"
+            view = _view(common, base)
+            shutil.copyfile(str(private / "HEAD"), str(view / "HEAD"))
+            index = private / "index"
+            if index.is_file():
+                shutil.copyfile(str(index), str(view / "index.real"))
+            else:
+                (view / "index.real").unlink(missing_ok=True)
+        except _Unlisted as exc:
+            return "unreadable", str(exc)
+        except OSError as exc:
+            return "unreadable", (f"{repo}: its HEAD cannot be read: "
+                                  f"{type(exc).__name__}")
+        env = _view_env(view, repo)
+        links = _g(exe, view, env, "ls-tree", "-r", "HEAD")
+        if not _ok(links):
+            return "unreadable", f"{repo}: {_why(links, 'HEAD cannot be read')}"
+        if any(line.startswith("160000") for line in links.stdout.splitlines()):
+            return "unreadable", f"shape not known: {repo} has a gitlink (submodule)"
+        clean, _sampled, why = _status(view, repo, env, exe)
+        if clean is None or not clean:
+            return "uncommitted", f"{repo}: {why}"
+        staged = _staged(view, env, exe)
+        if staged is not None:
+            return "uncommitted", f"{repo}: staged work is not in HEAD: {staged[:60]}"
+        pushed = _g(exe, view, env, "rev-list", "-n", "1", "HEAD",
+                    "--not", "--remotes")
+        if not _ok(pushed):
+            return "unreadable", (f"{repo}: "
+                                  f"{_why(pushed, 'its own HEAD cannot be read')}")
+        if pushed.stdout.strip():
+            return "unpushed", (f"{repo}: the worktree's HEAD is on no "
+                                f"remote-tracking branch")
+        return "", ""
+    finally:
+        shutil.rmtree(str(base), ignore_errors=True)
+
+
+def _bare_reason(repo, exe):
+    """A bare repository: no work tree, so only its refs can be lost."""
+    base = Path(tempfile.mkdtemp(prefix="sweep-view-"))
+    try:
+        try:
+            if _present(Path(repo) / "reftable"):
+                return "unreadable", (f"shape not known: {repo} holds a reftable "
+                                      f"folder")
+            view = _view(Path(repo), base)
+        except _Unlisted as exc:
+            return "unreadable", str(exc)
+        env = _view_env(view, repo)
+        pushed = _g(exe, view, env, "rev-list", "-n", "1", "--all",
+                    "--not", "--remotes")
+        if not _ok(pushed):
+            return "unreadable", f"{repo}: {_why(pushed, 'its refs cannot be read')}"
+        if pushed.stdout.strip():
+            return "unpushed", f"{repo}: a ref is on no remote-tracking branch"
+        return "", ""
+    finally:
+        shutil.rmtree(str(base), ignore_errors=True)
+
+
+def sweep_reason(repo, exe=None):
+    """Why one repository a class sweep found still holds work: (kind, detail).
+
+    `kind` is "uncommitted", "unpushed", "unreadable", or "" when the folder
+    holds nothing a move would lose. A sweep entry may hold several
+    repositories; each is judged here by the close's own checks -- `_status`
+    sees a skip-worktree or assume-unchanged edit, `_staged` staged work,
+    `_lost_refs` a stash below the top -- over a view with a cleaned
+    environment (no inherited `GIT_*`). A linked worktree is read by its own
+    HEAD; a bare repository by its refs (S4-O32 Q-4).
+    """
+    exe = exe or _git_exe()
+    if exe is None:
+        return "unreadable", "git is not on PATH, so the folder cannot be read"
+    repo = Path(_plain_path(repo))
+    try:
+        with os.scandir(sweeper.extended_path(repo)) as listed:
+            own = list(listed)
+    except OSError as exc:
+        return "unreadable", f"{repo} cannot be listed: {type(exc).__name__}"
+    marker = next((item for item in own if item.name.lower() == ".git"), None)
+    if marker is None:
+        if _bare_shape(own):
+            return _bare_reason(repo, exe)
+        return "unreadable", (f"{repo}: no .git, though it was found as a "
+                              f"repository")
+    try:
+        if marker.is_dir(follow_symlinks=False):
+            return _folder_reason(repo, exe)
+        text = Path(sweeper.extended_path(marker.path)).read_text(
+            encoding="utf-8", errors="replace").strip()
+    except OSError as exc:
+        return "unreadable", (f"{repo}: its .git cannot be read: "
+                              f"{type(exc).__name__}")
+    if not text.lower().startswith("gitdir:"):
+        return "unreadable", f"{repo}: a .git file that does not name a git dir"
+    target = text.split(":", 1)[1].strip()
+    target = Path(os.path.abspath(target if os.path.isabs(target)
+                                 else os.path.join(str(repo), target)))
+    parts = [part.lower() for part in target.parts]
+    if "worktrees" in parts:
+        return _linked_reason(repo, target, exe)
+    if "modules" in parts:
+        return "unreadable", (f"{repo}: a gitlink (submodule), not a shape the "
+                              f"sweep removes")
+    return _folder_reason(repo, exe)
+
+
 def _ruling(folder, exe=None):
     """The refusal a close that is not a discard faces: (kind, detail, facts)."""
     exe = exe or _git_exe()
@@ -470,9 +739,6 @@ def _ruling(folder, exe=None):
     def no(text):
         return ("unsaved", text, {"ignored": ignored, "noted": noted})
 
-    def loose(path):
-        return os.path.lexists(sweeper.extended_path(path))
-
     try:
         for path, kind in entries:
             if kind == "link":
@@ -488,72 +754,9 @@ def _ruling(folder, exe=None):
                 return no(f"{path} belongs to no repository; a close without a "
                           f"discard does not move it")
         for repo in repos:
-            try:
-                shape, gitdir = _shape_of(repo, folder)
-            except _Unlisted as exc:
-                return no(str(exc))
-            if shape is None:
-                return no(f"shape not known: {gitdir}")
-            disk = Path(sweeper.extended_path(gitdir))
-            for name in IN_PROGRESS:
-                if loose(disk / name):
-                    return no(f"{repo}: {name.rstrip('_').replace('-', ' ')} in progress")
-            try:
-                if _present(disk / "reftable"):
-                    return no(f"shape not known: {repo} holds a reftable folder")
-                if _present(Path(sweeper.extended_path(repo)) / ".gitmodules"):
-                    return no(f"shape not known: {repo} holds .gitmodules")
-                view = _view(disk, base)
-            except _Unlisted as exc:
-                return no(str(exc))
-            for name in ("modules", "worktrees"):
-                try:
-                    content = os.listdir(sweeper.extended_path(disk / name))
-                except OSError:
-                    content = []
-                if content:
-                    return no(f"shape not known: {repo} holds {name}/ with content")
-            env = _view_env(view, repo)
-            links = _g(exe, view, env, "ls-tree", "-r", "HEAD")
-            if not _ok(links):
-                return no(f"{repo}: {_why(links, 'HEAD cannot be read')}")
-            if any(line.startswith("160000") for line in links.stdout.splitlines()):
-                return no(f"shape not known: {repo} has a gitlink (submodule)")
-            clean, sampled, why = _status(view, repo, env, exe)
-            ignored = {"count": ignored["count"] + sampled["count"],
-                       "named": (ignored["named"] + sampled["named"])[:20]}
-            if clean is None or not clean:
-                return no(f"{repo}: {why}")
-            staged = _staged(view, env, exe)
-            if staged is not None:
-                return no(f"{repo}: staged work is not in HEAD: {staged[:60]}")
-            loss = _lost_refs(view, disk, env, exe, shape == "inside")
-            if loss is not None:
-                return no(f"{repo}: {loss}")
-            tags = _g(exe, view, env, "for-each-ref", "--format=%(objecttype) %(refname)",
-                      "refs/tags")
-            if _ok(tags):
-                for line in tags.stdout.splitlines():
-                    kind, _, name = line.partition(" ")
-                    if kind == "tag":
-                        noted.append(f"{name} is an annotated tag whose object no "
-                                     f"remote is known to hold")
-            lfs = disk / "lfs" / "objects"
-            try:
-                here = os.stat(sweeper.extended_path(lfs))
-            except FileNotFoundError:
-                here = None
-            except OSError as exc:
-                return no(f"its lfs folder cannot be read: {type(exc).__name__}")
-            if here is not None and stat.S_ISDIR(here.st_mode):
-                held = 0
-                for root, _, files in os.walk(sweeper.extended_path(lfs)):
-                    held += len(files)
-                    if held > 500:
-                        break
-                if held:
-                    noted.append(f"{lfs} holds {held} file(s) that no remote is "
-                                 f"known to hold")
+            kind, detail = _repo_ruling(repo, folder, base, exe, ignored, noted)
+            if kind:
+                return no(detail)
     finally:
         shutil.rmtree(str(base), ignore_errors=True)
     return (None, None, {"ignored": ignored, "noted": noted})
@@ -744,6 +947,36 @@ def _repo_scope(value, call):
             f"{value!r} is not owner/name; a repo key is that shape, lower case,"
             f" without a URL, a trailing slash or .git")
     return text
+
+
+def lease_folders(kind, scope, tmp_dir, environ=None):
+    """The folders one lease names, by its class and its scope (S4-O18 D-3).
+
+    A recorded `tmp_dir` names its folder, and so does a scope that is a path.
+    A **session** lease whose scope is a name (not a path) names the session's
+    own folder under the sessions class root -- `sessions/<sid>` -- so a class
+    sweep reads a held session lease as holding that folder. The class sweep
+    and the store's locked move call this one function, so they cannot disagree
+    about which folder a lease protects. A session scope with a dot component
+    names no folder and is refused: `sessions/..\\wt\\escape` would otherwise
+    protect an arbitrary sibling under `wt/` (S4-O32 Q-6).
+    """
+    found = []
+    for value in (tmp_dir, scope):
+        if isinstance(value, str) and value.strip() and _looks_like_path(value):
+            found.append(value.strip())
+    if kind == "session" and isinstance(scope, str) and scope.strip() \
+            and not _looks_like_path(scope):
+        root = paths.get("sessions", environ)
+        text = scope.strip().replace("/", os.sep).replace("\\", os.sep)
+        if text and not os.path.isabs(text):
+            if any(part in (".", "..") for part in text.split(os.sep)):
+                raise ifc.InterfaceRefused(
+                    INTERFACE, "lease_folders", ifc.LEASE_INVALID,
+                    f"a session scope with a dot component names no folder: "
+                    f"{scope!r}")
+            found.append(str(Path(root) / text))
+    return found
 
 
 # ---------------------------------------------------------------------------
@@ -2102,6 +2335,80 @@ class LeaseStore:
                  else "worktree moved to the trash", lease_id))
         return self._lease(lease_id)
 
+    def move_unleased(self, entry, target, move=None):
+        """Move one class-sweep entry into `.trash` under the write lock.
+
+        `lease_held` when a held lease names the entry, contains it, or lies
+        inside it; `lease_invalid` when the entry is a link or a junction, or
+        is not the entry that was checked; `lock_held` when the store is busy.
+        The lease read, the second link and identity check and the rename share
+        one short `BEGIN IMMEDIATE`, as `close_worktree` does, so no lease can
+        be taken between the check and the move (S4-O18 D-5). A failed commit
+        renames the entry back; `move` is the rename itself (the class sweep
+        passes its own seam, so its kill test still stops between two moves).
+        """
+        if not entry or not target:
+            raise ifc.InterfaceRefused(INTERFACE, "move_unleased",
+                                       ifc.ARGUMENT_MISSING)
+        source, destination = Path(entry), Path(target)
+        key = _path_key(source, "move_unleased")
+        if sweeper.is_reparse_point(source):
+            raise ifc.InterfaceRefused(
+                INTERFACE, "move_unleased", ifc.LEASE_INVALID,
+                f"{source} is a link or a junction; a sweep never moves one")
+        ident = _file_id(source)
+        if ident is None:
+            raise ifc.InterfaceRefused(
+                INTERFACE, "move_unleased", ifc.LEASE_INVALID,
+                f"{source} cannot be read; nothing was moved")
+        moved = False
+        try:
+            with self._writing("move_unleased") as conn:
+                for row in conn.execute(
+                        "SELECT * FROM leases WHERE state='held'").fetchall():
+                    try:
+                        folders = lease_folders(row["kind"], row["scope"],
+                                                row["tmp_dir"], self._environ)
+                    except ifc.InterfaceRefused:
+                        # a scope that names no folder (a dot component in a
+                        # session scope) protects nothing (S4-O32 Q-6)
+                        continue
+                    for folder in folders:
+                        try:
+                            folder_key = _path_key(folder, "move_unleased")
+                        except ifc.InterfaceRefused:
+                            raise ifc.InterfaceRefused(
+                                INTERFACE, "move_unleased", ifc.LEASE_HELD,
+                                f"a held lease ({row['id']}) names a folder that "
+                                f"cannot be read: {folder!r}") from None
+                        if _under(key, folder_key):
+                            raise ifc.InterfaceRefused(
+                                INTERFACE, "move_unleased", ifc.LEASE_HELD,
+                                f"a held lease names {folder} ({row['id']})")
+                if sweeper.is_reparse_point(source) \
+                        or _file_id(source) != ident:
+                    raise ifc.InterfaceRefused(
+                        INTERFACE, "move_unleased", ifc.LEASE_INVALID,
+                        f"{source} is not the entry that was checked; nothing "
+                        f"was moved")
+                moved = True
+                try:
+                    (move or os.rename)(
+                        sweeper.extended_path(source),
+                        sweeper.extended_path(destination))
+                except OSError:
+                    moved = False
+                    raise
+        except BaseException:
+            if moved and os.path.lexists(sweeper.extended_path(destination)) \
+                    and not os.path.lexists(sweeper.extended_path(source)):
+                try:
+                    os.rename(sweeper.extended_path(destination),
+                              sweeper.extended_path(source))
+                except OSError:
+                    pass
+            raise
+
     def sweep_trash(self, older_than_days=14):
         """Delete only what `.trash` holds with a sidecar, after its limit (B).
 
@@ -2197,6 +2504,11 @@ class LeaseStore:
         side = self._sidecar_read(entry)
         if side is None:
             return "no sidecar, or one that cannot be read"
+        if side.get("swept") is not None:
+            # STO-1 / S4-O10: a class sweep's own trash entry has no lease --
+            # the sidecar names the class it left and the moment it left, and
+            # only that time is read
+            return self._swept_entry(entry, side, cutoff, days)
         lease_id, at = side.get("lease"), side.get("at")
         if not isinstance(lease_id, str) or not lease_id:
             return "the sidecar names no lease"
@@ -2219,6 +2531,37 @@ class LeaseStore:
             return "a link or junction is never followed"
         if not entry.is_dir():
             return "not a real folder"
+        return None
+
+    def _swept_entry(self, entry, side, cutoff, days):
+        """Why a class sweep's trash entry stays, or None when it may go.
+
+        The sidecar of a class sweep states `swept: <class>` and the moment the
+        entry left its root. Its own class name prefixes the trash entry, so a
+        row never belongs to another class's sweep; the close time is the
+        sidecar's, never the folder's.
+        """
+        kind = side.get("swept")
+        if not isinstance(kind, str) or kind not in sweeper.SWEEPABLE_CLASSES:
+            return "the sidecar names no class this store sweeps"
+        at = side.get("at")
+        try:
+            closed = datetime.strptime(at, TIME_FORMAT).replace(
+                tzinfo=timezone.utc).timestamp()
+        except (TypeError, ValueError):
+            return f"the sidecar's sweep time {at!r} is not {TIME_EXAMPLE}"
+        if closed >= cutoff:
+            return f"swept less than {int(days)} day(s) ago"
+        if not entry.name.startswith(kind + "-"):
+            return "the name does not belong to its class"
+        if sweeper.is_reparse_point(entry):
+            return "a link or junction is never followed"
+        try:
+            info = os.lstat(sweeper.extended_path(entry))
+        except OSError:
+            return "not a real file or folder"
+        if not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)):
+            return "not a real file or folder"
         return None
 
     def acquire_slot(self, lane, session_id, agent, ttl_seconds, lease_id=None,

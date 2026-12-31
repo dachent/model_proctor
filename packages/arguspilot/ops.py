@@ -1025,6 +1025,57 @@ def submit(state_root, verb, *, sid=DEFAULT_SID, scope=None, ticket=None,
             "request_id": request.request_id, "path": str(path)}
 
 
+def _owner_coverage(db):
+    """The owner-evidence pass over every closed session (LED-6#4 / OM1).
+
+    `owner_count.evidence_pass` is the one reader of a session's coverage: the
+    messages its trace stored, what a lane input covered, and the windows that
+    were never dumped. No shipped command ran it. The sessions and their trace
+    stores are the ledger's own `session_end` rows -- no convention, no walk --
+    and the store is opened through the reader's door: this command writes
+    nothing there.
+    """
+    import owner_count
+    conn = sqlite3.connect("file:%s?mode=ro" % (Path(db).as_posix(),), uri=True)
+    # owner_count's reads take rows by name (`_latest_count` builds a dict of
+    # one); the reader's door keeps that shape and still writes nothing
+    conn.row_factory = sqlite3.Row
+    try:
+        rows = conn.execute(
+            "SELECT entity_id, payload FROM events WHERE entity_type='session' "
+            "AND id LIKE 'session_end:%' ORDER BY seq").fetchall()
+        newest = {}
+        for entity, payload in rows:
+            try:
+                body = json.loads(payload or "{}")
+            except ValueError:
+                body = {}
+            trace = body.get("trace")
+            if isinstance(trace, str) and trace:
+                newest[str(entity)] = trace
+        sessions = [{"session": sid, "trace": path}
+                    for sid, path in sorted(newest.items())]
+        try:
+            answer = owner_count.evidence_pass(
+                conn, sessions) if sessions else {
+                    "complete": False, "sessions": [], "reasons": [
+                        "no session has a closed copy: no session_end row names "
+                        "a trace store"], "unmatched_sessions": [], "counts": {},
+                    "notes": [], "ignored": []}
+        except Exception as exc:               # noqa: BLE001 - held, named
+            return {"state": "refused", "complete": False,
+                    "code": getattr(exc, "code", None) or type(exc).__name__,
+                    "detail": "%s: %s" % (type(exc).__name__,
+                                          str(exc)[:200]),
+                    "sessions": sessions and [one["session"] for one in sessions],
+                    "reasons": [], "counts": {}}
+    finally:
+        conn.close()
+    answer["state"] = "passed" if answer.get("complete") else "incomplete"
+    answer["sessions_asked"] = [one["session"] for one in sessions]
+    return answer
+
+
 def export_evidence(state_root, *, out=None, now=None, db_path=None,
                     spool_root=None):
     """The ledger's own evidence rows plus the status, by id and hash."""
@@ -1038,13 +1089,15 @@ def export_evidence(state_root, *, out=None, now=None, db_path=None,
         raise OpsRefused("export-evidence", exc.code, exc.detail) from None
     bundle = {"schema": SCHEMA, "verb": "export-evidence", "at": now or "",
               "snapshot": {"state": answer.get("snapshot")},
-              "status": answer, "evidence": ledger_rows}
+              "status": answer, "evidence": ledger_rows,
+              "coverage": _owner_coverage(db)}
     body = json.dumps(bundle, indent=2, sort_keys=True) + "\n"
     digest = hashlib.sha256(body.encode("utf-8")).hexdigest()
     target = Path(out) if out else root / "evidence.json"
     target.write_text(body, encoding="utf-8", newline="\n")
     return {"schema": SCHEMA, "verb": "export-evidence", "path": str(target),
-            "sha256": digest}
+            "sha256": digest, "coverage": bundle["coverage"]["state"],
+            "coverage_complete": bundle["coverage"]["complete"]}
 
 
 def _tickets(value):
