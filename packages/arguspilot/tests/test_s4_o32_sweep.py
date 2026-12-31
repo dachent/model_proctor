@@ -38,6 +38,7 @@ if str(_HERE) not in sys.path:
 import gov_kit  # noqa: E402
 from gov_kit import GovCase  # noqa: E402
 
+import interfaces as ifc  # noqa: E402
 import sweeper  # noqa: E402
 
 OLD_S = 30 * 86400
@@ -109,9 +110,16 @@ def make_repo(path, remote=None, commit=True):
 def seed(base, name="seed"):
     """One repository with one pushed commit on main, and its bare remote."""
     remote = make_remote(base, "remote-" + name + ".git")
-    repo = make_repo(Path(base) / name, remote=remote)
+    repo = Path(base) / name
+    repo.mkdir(parents=True, exist_ok=True)
+    git(repo, "init", "-q")
+    (repo / "a.txt").write_text("content\n", encoding="utf-8")
+    git(repo, "add", "a.txt")
+    git(repo, "commit", "-qm", "the base")
     git(repo, "branch", "-M", "main")
+    git(repo, "remote", "add", "origin", str(remote))
     git(repo, "push", "-q", "origin", "main")
+    git(remote, "symbolic-ref", "HEAD", "refs/heads/main")
     return repo, remote
 
 
@@ -277,6 +285,154 @@ class Q3Key(SweepCase):
         self.assertTrue(stale.is_dir(), report)
         self.assertTrue(any("is_another_root" in str(row.get("code"))
                             for row in report["named"]), report)
+
+
+class Q4Repos(SweepCase):
+    """Q-4: the store's own check, a cleaned git environment, and the shapes."""
+
+    def held(self, report, path):
+        return " ".join(kept_details(report, path))
+
+    def test_a_skip_worktree_edit_is_held(self):
+        governor = self.world()
+        wt = Path(os.environ["BVH_PATH_WT"])
+        repo = make_repo(wt / "skip-wt", remote=make_remote(self.base, "r-skip"))
+        git(repo, "update-index", "--skip-worktree", "a-file")
+        (repo / "a-file").write_text("changed\n", encoding="utf-8")
+        old(repo)
+        report = self.classes_of(governor)
+        self.assertTrue(repo.is_dir(), report)
+        self.assertIn("uncommitted work", self.held(report, repo), report)
+
+    def test_an_assume_unchanged_edit_is_held(self):
+        governor = self.world()
+        wt = Path(os.environ["BVH_PATH_WT"])
+        repo = make_repo(wt / "assume-wt",
+                         remote=make_remote(self.base, "r-assume"))
+        git(repo, "update-index", "--assume-unchanged", "a-file")
+        (repo / "a-file").write_text("changed\n", encoding="utf-8")
+        old(repo)
+        report = self.classes_of(governor)
+        self.assertTrue(repo.is_dir(), report)
+        self.assertIn("uncommitted work", self.held(report, repo), report)
+
+    def test_a_stash_below_the_top_is_held(self):
+        governor = self.world()
+        wt = Path(os.environ["BVH_PATH_WT"])
+        remote = make_remote(self.base, "r-stash2")
+        repo = make_repo(wt / "stash-below-top", remote=remote)
+        (repo / "a-file").write_text("first\n", encoding="utf-8")
+        git(repo, "stash", "push", "-q", "-m", "first")
+        (repo / "a-file").write_text("second\n", encoding="utf-8")
+        git(repo, "stash", "push", "-q", "-m", "second")
+        git(repo, "push", "-q", "origin", "refs/stash:refs/heads/stashes")
+        git(repo, "fetch", "-q")
+        old(repo)
+        report = self.classes_of(governor)
+        self.assertTrue(repo.is_dir(), report)
+        self.assertIn("unpushed", self.held(report, repo), report)
+
+    def test_an_ambient_git_dir_does_not_blind_the_sweep(self):
+        governor = self.world()
+        wt = Path(os.environ["BVH_PATH_WT"])
+        clean = make_repo(self.base / "ambient-clean",
+                          remote=make_remote(self.base, "r-ambient"))
+        dirty = make_repo(wt / "dirty-ambient")
+        (dirty / "precious.txt").write_text("kept\n", encoding="utf-8")
+        old(dirty)
+        saved = {name: os.environ.get(name)
+                 for name in ("GIT_DIR", "GIT_WORK_TREE")}
+        os.environ["GIT_DIR"] = str(clean / ".git")
+        os.environ["GIT_WORK_TREE"] = str(clean)
+        try:
+            report = self.classes_of(governor)
+        finally:
+            for name, value in saved.items():
+                if value is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = value
+        self.assertTrue(dirty.is_dir(), report)
+        self.assertIn("uncommitted work", self.held(report, dirty), report)
+
+    def test_a_clean_linked_worktree_goes_and_is_deregistered(self):
+        main, _remote = seed(self.base, "main-lw")
+        wt = Path(os.environ["BVH_PATH_WT"])
+        clean = worktree(main, wt / "lane-1-clean", "lane-clean")
+        git(main, "push", "-q", "origin", "lane-clean")
+        unpushed = worktree(main, wt / "lane-2-unpushed", "lane-unpushed")
+        (unpushed / "b.txt").write_text("b\n", encoding="utf-8")
+        git(unpushed, "add", "b.txt")
+        git(unpushed, "commit", "-qm", "unpushed")
+        old(clean)
+        old(unpushed)
+        governor = self.world()
+        report = self.classes_of(governor)
+        self.assertFalse(clean.exists(), report)
+        self.assertIn(str(clean), moved_paths(report), report)
+        self.assertTrue(unpushed.is_dir(), report)
+        self.assertIn("unpushed", self.held(report, unpushed), report)
+        listing = git(main, "worktree", "list", "--porcelain").stdout
+        self.assertNotIn(str(clean), listing,
+                         "the moved worktree is still registered")
+
+    def test_a_dead_lane_beside_a_leased_lane_goes(self):
+        main, _remote = seed(self.base, "main-lanes")
+        wt = Path(os.environ["BVH_PATH_WT"])
+        container = wt / "example-assignment"
+        container.mkdir(parents=True, exist_ok=True)
+        live = worktree(main, container / "s7a-lane-a", "lane-a")
+        git(main, "push", "-q", "origin", "lane-a")
+        dead = worktree(main, container / "s7a-lane-dead", "lane-dead")
+        git(main, "push", "-q", "origin", "lane-dead")
+        old(container)
+        old(dead)
+        governor = self.world()
+        governor.leases().acquire(
+            "worktree", "s7a/lane-a", "governor",
+            (ifc.ProcessIdentity.current(),), 3600, tmp_dir=str(live))
+        report = self.classes_of(governor)
+        self.assertTrue(live.is_dir(), report)
+        self.assertFalse(dead.exists(), report)
+        self.assertIn(str(dead), moved_paths(report), report)
+
+    def test_a_clean_bare_repository_goes(self):
+        _seed, remote = seed(self.base, "bare-src")
+        wt = Path(os.environ["BVH_PATH_WT"])
+        bare = wt / "bare-clean.git"
+        done = subprocess.run([GIT, "clone", "--bare", "--quiet",
+                               str(remote), str(bare)],
+                              capture_output=True, text=True, timeout=300,
+                              env=GIT_ENV)
+        self.assertEqual(done.returncode, 0, done.stderr[-400:])
+        git(bare, "config", "remote.origin.fetch",
+            "+refs/heads/*:refs/remotes/origin/*")
+        git(bare, "fetch", "-q", "origin")
+        old(bare)
+        governor = self.world()
+        report = self.classes_of(governor)
+        self.assertFalse(bare.exists(), report)
+        self.assertIn(str(bare), moved_paths(report), report)
+
+    def test_a_bare_repository_with_an_unpushed_ref_is_held(self):
+        main, remote = seed(self.base, "bare-src2")
+        wt = Path(os.environ["BVH_PATH_WT"])
+        bare = wt / "bare-dirty.git"
+        done = subprocess.run([GIT, "clone", "--bare", "--quiet",
+                               str(remote), str(bare)],
+                              capture_output=True, text=True, timeout=300,
+                              env=GIT_ENV)
+        self.assertEqual(done.returncode, 0, done.stderr[-400:])
+        (main / "b.txt").write_text("b\n", encoding="utf-8")
+        git(main, "add", "b.txt")
+        git(main, "commit", "-qm", "local only")
+        git(bare, "fetch", "-q", str(main),
+            "refs/heads/main:refs/heads/local-only")
+        old(bare)
+        governor = self.world()
+        report = self.classes_of(governor)
+        self.assertTrue(bare.is_dir(), report)
+        self.assertIn("unpushed", self.held(report, bare), report)
 
 
 class Q2Trash(SweepCase):

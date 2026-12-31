@@ -6,40 +6,50 @@ S4-O10 no shipped caller ran it: the tick swept `.trash` only, so expired and
 over-cap entries in `wt/`, `cache/`, `sessions/` and `sandbox/` stayed for ever.
 
 This module is the caller. It decides nothing the sweeper does not: the plan
-comes from `sweeper.plan` (TTL from plan 3.4, caps from 3.4, no lease-driven
-removal), and the removal is the sweeper's own `.trash` route — an entry is
-**moved** into the worktree root's `.trash` with a sidecar, and
+comes from `sweeper.plan` (TTL from plan 3.4, caps from 3.4, the class's own
+`.trash` never an entry), and the removal is the sweeper's own `.trash` route —
+an entry is **moved** into the worktree root's `.trash` with a sidecar, and
 `LeaseStore.sweep_trash` deletes it after its limit. The refusals are this
 module's, because a sweep is the one operation that cannot be undone:
 
   * only the class roots that sit in the same area as the governor's own state
     root are swept; a root declared elsewhere (the environment can name one) is
     skipped and named, never touched, and `sweeper.assert_sweepable` is asked
-    before every class root;
+    before every class root, with the governor's own roots declared beside the
+    environment's and one path key for every comparison;
   * a link or junction is never followed: it is held and named, at the plan and
     again at the move;
-  * an entry any held lease names, contains, or lies inside is held and named;
-    a lease names its class and scope, so a session lease keeps its
-    `sessions/<sid>` folder;
-  * a worktree with a repository anywhere under it is held while that
-    repository has uncommitted or untracked work, or commits no remote holds
-    (`rev-list HEAD --all --not --remotes`, which covers a stash and a detached
-    HEAD); an unreadable tree, one past the time limit, or one whose git cannot
-    be read is held and named;
+  * an entry any held lease names, contains, or lies inside is held and named,
+    a lease past its end included (the store's move refuses it too); a
+    `sessions/<sid>` folder is held while the sessions row of that sid is not
+    ended or that session's lease is still held, read from the sessions table
+    and the row's `lease_id`, never from the spelling of a lease's scope;
+  * a worktree with a repository anywhere under it is held while any
+    repository holds unsaved work, by the store's own check
+    (`lease_store.sweep_reason`: a clean index under a fresh read of `HEAD`, so
+    a skip-worktree or assume-unchanged edit shows, and the refs a stash below
+    the top and a detached HEAD show), with git in a cleaned environment and no
+    inherited `GIT_*`; a linked worktree is read by its own `HEAD` and
+    deregistered when it goes; a bare repository is read by its refs; a
+    container the lane layout makes (`wt/<repo>/<lane>`) is swept per lane when
+    a held lease names one of them; an unreadable tree, one past the time
+    limit, or one whose git cannot be read is held and named;
+  * what is kept is not counted as removed: a class still over its cap after
+    the plan evicts the next unleased entry, and only when nothing evictable is
+    left is it named over its cap;
   * the lease read and the move share the lease store's write lock
     (`LeaseStore.move_unleased`, the same shape as `close_worktree`), so a lease
     taken while the sweep runs keeps its entry;
   * the sidecar carries the store's own time format, so `sweep_trash` can read
     the moment the entry left its root;
-  * a lease store that cannot be read stops the sweep: held and named, never
-    "fine".
+  * a lease store or sessions table that cannot be read stops the sweep: held
+    and named, never "fine".
 
 Python 3.10, stdlib only.
 """
 import datetime
 import json
 import os
-import subprocess
 import time
 from pathlib import Path
 
@@ -227,26 +237,16 @@ def _repositories(entry, deadline):
     return found
 
 
-def _git(argv, folder):
-    """`git`'s answer, or None when it cannot be read at all."""
-    try:
-        done = subprocess.run(["git", "-C", str(folder)] + list(argv),
-                              capture_output=True, text=True, timeout=120)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if done.returncode != 0:
-        return None
-    return done.stdout
-
-
 def _worktree_keeps(entry):
     """Why a worktree entry must stay, or None when it holds no work.
 
-    Any repository at any depth counts. Uncommitted or untracked work is work
-    someone would lose; so is a commit no remote holds, and `HEAD` is named
-    apart from `--all` so a detached commit and a stash both count. A
-    repository that cannot be read, a tree past the time limit, and a tree with
-    more repositories than the bound are all "not empty": they stay, named.
+    Any repository at any depth counts, and each is judged by the store's own
+    check (`lease_store.sweep_reason`): an uncommitted or untracked change, a
+    skip-worktree or assume-unchanged edit, a stash below the top and a commit
+    on no remote-tracking branch all hold; so does a repository that cannot be
+    read, a tree past the time limit and a tree with more repositories than the
+    bound. The git calls run in the store's cleaned environment, never the
+    caller's (S4-O32 Q-4).
     """
     deadline = time.monotonic() + GIT_WALK_S
     try:
@@ -258,20 +258,77 @@ def _worktree_keeps(entry):
     for repo in repos:
         if time.monotonic() >= deadline:
             return "the worktree's git cannot be read within %ds" % (GIT_WALK_S,)
-        status = _git(["status", "--porcelain", "--untracked-files=normal"], repo)
-        if status is None:
-            return "the worktree's git cannot be read at %s" % (repo,)
-        if status.strip():
-            return "uncommitted work at %s" % (repo,)
-        if time.monotonic() >= deadline:
-            return "the worktree's git cannot be read within %ds" % (GIT_WALK_S,)
-        ahead = _git(["rev-list", "HEAD", "--all", "--not", "--remotes"], repo)
-        if ahead is None:
-            return "the worktree's unpushed commits cannot be read at %s" % (repo,)
-        if time.monotonic() >= deadline:
-            return "the worktree's git cannot be read within %ds" % (GIT_WALK_S,)
-        if ahead.strip():
-            return "%d unpushed commit(s) at %s" % (len(ahead.splitlines()), repo)
+        kind, detail = lease_store.sweep_reason(repo)
+        if kind == "uncommitted":
+            return "uncommitted work at %s: %s" % (repo, detail)
+        if kind == "unpushed":
+            return "unpushed work at %s: %s" % (repo, detail)
+        if kind:
+            return "the worktree's git cannot be read at %s: %s" % (repo, detail)
+    return None
+
+
+def _linked_commons(entry):
+    """The common git dirs of the linked worktrees under one entry.
+
+    Read before the entry is moved: after the rename the `.git` files are in the
+    trash, and the common repositories still hold the registration.
+    """
+    commons, stack = [], [str(entry)]
+    while stack:
+        base = stack.pop()
+        try:
+            with os.scandir(sweeper.extended_path(base)) as listed:
+                items = list(listed)
+        except OSError:
+            continue
+        for item in items:
+            if item.name.lower() == ".git" \
+                    and item.is_file(follow_symlinks=False):
+                try:
+                    text = Path(sweeper.extended_path(item.path)).read_text(
+                        encoding="utf-8", errors="replace").strip()
+                except OSError:
+                    continue
+                if not text.lower().startswith("gitdir:"):
+                    continue
+                target = Path(os.path.abspath(
+                    text.split(":", 1)[1].strip()))
+                if "worktrees" not in [part.lower() for part in target.parts]:
+                    continue
+                try:
+                    common = lease_store._common_of(target)
+                except lease_store._Unlisted:
+                    continue
+                if str(common) not in commons:
+                    commons.append(str(common))
+                continue
+            if sweeper.is_reparse_point(item.path):
+                continue
+            try:
+                if item.is_dir(follow_symlinks=False):
+                    stack.append(item.path)
+            except OSError:
+                continue
+    return commons
+
+
+def _prune(common):
+    """Deregister the linked worktrees a move left behind; why not, or None.
+
+    `git worktree remove` deletes the folder and its admin entry. The sweep
+    keeps the folder in `.trash`, so the equivalent is `worktree prune` in the
+    common repository, run once the folder's path is gone.
+    """
+    exe = lease_store._git_exe()
+    if exe is None:
+        return "git is not on PATH, so %s was not pruned" % (common,)
+    env = lease_store._clean_env()
+    env["GIT_DIR"] = str(common)
+    answer = lease_store._g(exe, common, env, "worktree", "prune")
+    if answer is None or answer.returncode != 0:
+        return "the worktree registration in %s could not be pruned: %s" % (
+            common, lease_store._why(answer, "git did not answer"))
     return None
 
 
@@ -285,9 +342,7 @@ def _plan_leases(leases, root):
     """The held leases as `sweeper.plan` reads them: entry name -> end time."""
     named = {}
     for one in leases:
-        for folder in lease_store.lease_folders(
-                getattr(one, "kind", None), getattr(one, "scope", None),
-                getattr(one, "tmp_dir", None)):
+        for folder in _lease_paths((one,)):
             if _same(os.path.dirname(str(folder)), root):
                 name = Path(folder).name
                 named[name] = _lease_end(one)
@@ -360,6 +415,143 @@ def _declared(governor):
         if value:
             environ["BVH_PATH_" + key.upper()] = str(value)
     return environ
+
+
+def _keep_reason(entry, name, leases, sessions, held_ids):
+    """Why this entry stays, or None: a lease, its session, its repositories."""
+    why = _leased(entry, leases)
+    if why is not None:
+        return why
+    if name == "sessions":
+        return _session_keeps(entry, sessions, held_ids)
+    if name == "wt":
+        return _worktree_keeps(entry)
+    return None
+
+
+def _process_plan(governor, name, plan, leases, sessions, held_ids, body, now,
+                  wt_root, row):
+    """Keep what a plan spares, move what it names; returns the attempted set.
+
+    One entry that cannot be judged never stops the others: a refusal is kept
+    and named, and the next entry is read.
+    """
+    attempted = set()
+    for held_name in plan.get("kept") or ():
+        held_entry = Path(plan["root"]) / str(held_name)
+        why = _leased(held_entry, leases)
+        if why is not None:
+            body["kept"].append({"path": str(held_entry), "class": name,
+                                 "action": "kept", "detail": why})
+    for item in plan.get("removed") or ():
+        entry = Path(item["path"])
+        attempted.add(str(entry))
+        if item.get("reparse_point"):
+            why = "a link or junction is never followed"
+        else:
+            why = _keep_reason(entry, name, leases, sessions, held_ids)
+        if why is not None:
+            body["kept"].append({"path": str(entry), "class": name,
+                                 "action": "kept", "detail": why})
+            continue
+        commons = _linked_commons(entry) if name == "wt" else []
+        # the lease read and the move are one step in the store: a lease
+        # taken while this sweep ran keeps its entry (D-5), and the link
+        # and identity checks run again inside that lock (D-6)
+        try:
+            target = _move(entry, Path(wt_root) / ".trash", name,
+                           item.get("reason") or "ttl", now, governor)
+        except ifc.InterfaceRefused as exc:
+            detail = "%s: %s" % (exc.code, exc.detail)
+            body["kept"].append({"path": str(entry), "class": name,
+                                 "action": "kept", "detail": detail})
+            if exc.code in (ifc.LOCK_HELD, ifc.LEASE_INVALID):
+                body["named"].append(
+                    {"class": name, "path": str(entry), "state": "held",
+                     "code": exc.code, "detail": detail})
+            continue
+        except Exception as exc:              # noqa: BLE001 - held, named
+            row["state"] = "held"
+            body["named"].append(
+                {"class": name, "path": str(entry), "state": "held",
+                 "code": getattr(exc, "code", None) or type(exc).__name__,
+                 "detail": "%s: %s" % (type(exc).__name__,
+                                       str(exc)[:200])})
+            continue
+        moved = {"path": str(entry), "class": name,
+                 "action": "moved_to_trash",
+                 "reason": item.get("reason") or "ttl",
+                 "trash": str(target)}
+        notes = [note for note in (_prune(common) for common in commons) if note]
+        if notes:
+            moved["notes"] = notes
+        body["moved"].append(moved)
+    return attempted
+
+
+def _container_leases(entry, leases):
+    """True when a held lease names a folder inside this entry, not the entry."""
+    itself, inside = False, False
+    for scope in _lease_paths(leases):
+        if _same(scope, entry):
+            itself = True
+        elif _within(scope, entry):
+            inside = True
+    return inside and not itself
+
+
+def _contains_repositories(entry):
+    """True when this entry is a folder of repositories but not one itself."""
+    if os.path.lexists(sweeper.extended_path(Path(entry) / ".git")):
+        return False
+    try:
+        with os.scandir(sweeper.extended_path(entry)) as listed:
+            own = list(listed)
+    except OSError:
+        return False
+    if _is_bare(own):
+        return False
+    try:
+        return bool(_repositories(entry, time.monotonic() + GIT_WALK_S))
+    except (_SweepSlow, _TooMany):
+        return False
+
+
+def _sweep_containers(governor, name, root, row, leases, sessions, held_ids,
+                      body, now, wt_root):
+    """Sweep inside a container a descendant lease holds (S4-O32 Q-4).
+
+    `lane_workspace` puts every lane of one repository under
+    `wt/<repo-slug>/<lane-slug>`. A held lease on one lane names a folder
+    *inside* the top-level entry, which holds the whole entry -- and its dead
+    siblings with it. Each child is a repository of its own, so the entry is
+    planned as a class root of its own: the leased lane stays, an expired dead
+    one goes.
+    """
+    try:
+        names = sorted(os.listdir(sweeper.extended_path(root)))
+    except OSError:
+        return
+    for entry_name in names:
+        if entry_name == sweeper.TRASH_NAME:
+            continue
+        entry = root / entry_name
+        try:
+            if not _container_leases(entry, leases):
+                continue
+            if not _contains_repositories(entry):
+                continue
+            plan = sweeper.plan(entry, ttl_s=row["ttl_s"], now=now, cap=None,
+                                leases=_plan_leases(leases, entry))
+        except Exception as exc:              # noqa: BLE001 - named, keeps going
+            body["named"].append(
+                {"class": name, "path": str(entry), "state": "held",
+                 "code": getattr(exc, "code", None) or type(exc).__name__,
+                 "detail": str(exc)[:200]})
+            continue
+        _process_plan(governor, name, plan, leases, sessions, held_ids, body,
+                      now, wt_root, row)
+
 
 
 def run(governor, *, now=None, keep_days=None):
@@ -441,6 +633,9 @@ def run(governor, *, now=None, keep_days=None):
         if not root.is_dir():
             row["state"] = "absent"
             continue
+        if name == "wt":
+            _sweep_containers(governor, name, root, row, leases, sessions,
+                              held_ids, body, now, wt_root)
         try:
             plan = sweeper.plan(root, ttl_s=row["ttl_s"], cap=row["cap"],
                                 now=now, leases=_plan_leases(leases, root))
@@ -450,54 +645,8 @@ def run(governor, *, now=None, keep_days=None):
             row["detail"] = str(exc)[:200]
             body["named"].append(dict(row))
             continue
-        for held_name in plan.get("kept") or ():
-            held_entry = root / str(held_name)
-            why = _leased(held_entry, leases)
-            if why is not None:
-                body["kept"].append({"path": str(held_entry), "class": name,
-                                     "action": "kept", "detail": why})
-        for item in plan.get("removed") or ():
-            entry = Path(item["path"])
-            why = None
-            if item.get("reparse_point"):
-                why = "a link or junction is never followed"
-            elif _leased(entry, leases):
-                why = _leased(entry, leases)
-            elif name == "sessions":
-                why = _session_keeps(entry, sessions, held_ids)
-            elif name == "wt":
-                why = _worktree_keeps(entry)
-            if why is not None:
-                body["kept"].append({"path": str(entry), "class": name,
-                                     "action": "kept", "detail": why})
-                continue
-            # the lease read and the move are one step in the store: a lease
-            # taken while this sweep ran keeps its entry (D-5), and the link
-            # and identity checks run again inside that lock (D-6)
-            try:
-                target = _move(entry, Path(wt_root) / ".trash", name,
-                               item.get("reason") or "ttl", now, governor)
-            except ifc.InterfaceRefused as exc:
-                detail = "%s: %s" % (exc.code, exc.detail)
-                body["kept"].append({"path": str(entry), "class": name,
-                                     "action": "kept", "detail": detail})
-                if exc.code in (ifc.LOCK_HELD, ifc.LEASE_INVALID):
-                    body["named"].append(
-                        {"class": name, "path": str(entry), "state": "held",
-                         "code": exc.code, "detail": detail})
-                continue
-            except Exception as exc:          # noqa: BLE001 - held, named
-                row["state"] = "held"
-                body["named"].append(
-                    {"class": name, "path": str(entry), "state": "held",
-                     "code": getattr(exc, "code", None) or type(exc).__name__,
-                     "detail": "%s: %s" % (type(exc).__name__,
-                                           str(exc)[:200])})
-                continue
-            body["moved"].append({"path": str(entry), "class": name,
-                                  "action": "moved_to_trash",
-                                  "reason": item.get("reason") or "ttl",
-                                  "trash": str(target)})
+        _process_plan(governor, name, plan, leases, sessions, held_ids, body,
+                      now, wt_root, row)
     if body["named"] and body["state"] == "swept":
         body["state"] = "held"
     return body
