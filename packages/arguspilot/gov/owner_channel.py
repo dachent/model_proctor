@@ -1234,6 +1234,31 @@ def _acts_to_apply(acts):
     return kept
 
 
+def _left_to_the_scope_reader(act, item):
+    """A SCOPE/WITHDRAW for this item's ticket that this item cannot take (W-3).
+
+    An incident (or any item that takes no SCOPE) reads the ticket's thread for
+    its own acts; the ticket's scope is the `scope:<ticket>` item's, so the line
+    is left there -- no `act_not_for_this_item`, no page, and not spent.
+    """
+    if act.kind not in ("SCOPE", "WITHDRAW"):
+        return False
+    if item["kind"] in ACTS[act.kind]:
+        return False
+    return str(act.ticket or "") == str(item.get("ticket") or "")
+
+
+def _scope_reader_covers(item):
+    """Does this item read its ticket's **tracker** thread for SCOPE? (W-3)
+
+    The decision is per channel: a pull request's item reads the PR's own
+    comments (`code_host`), and an incident takes only CLOSE; neither is the
+    ticket's scope reader.
+    """
+    return ((item.get("channel") or "tracker") == "tracker"
+            and item["kind"] in ACTS["SCOPE"])
+
+
 def _watched_tickets(governor):
     """The tickets the governor watches: its targets' and its page's own."""
     out = []
@@ -1682,9 +1707,11 @@ def stage(governor, at=None, report=None):
     _figure(governor, at, (tracker_owner, code_owner), None,
             {name: state for name, state in states.items() if name in judged})
     items = items_of(governor)
-    # J-5: a ticket the governor watches is read for SCOPE even with no item
+    # J-5/W-3: a ticket the governor watches is read for SCOPE even with no
+    # item; only a tracker item that takes SCOPE is that ticket's reader
     items = items + _scope_items(
-        governor, {str(item.get("ticket") or "") for item in items})
+        governor, {str(item.get("ticket") or "") for item in items
+                   if _scope_reader_covers(item)})
     store = governor.store()
     conn = store.connection()
     threads = {}
@@ -1802,6 +1829,12 @@ def stage(governor, at=None, report=None):
                 dirty = True
                 continue
             kept = _acts_to_apply(acts)
+            # W-3: an act this item cannot take but the ticket's scope reader
+            # does (a SCOPE on an incident's page) is left alone, not refused
+            kept = [act for act in kept
+                    if not _left_to_the_scope_reader(act, item)]
+            if not kept:
+                continue               # no act for this item: no error, no answer
             bad = [act for act in kept if not _answers(act, item)]
             if bad:
                 # J-3: all acts of one comment together or none -- one act for
