@@ -376,5 +376,32 @@ class M6SecondPin(CommandBase):
         self.assertEqual(self.rows()[2], 1, "a second import event was written")
 
 
+class M7Restore(CommandBase):
+    """M-7: the command writes nothing into a store whose restore is unaccepted."""
+
+    def test_an_unaccepted_restored_store_is_refused(self):
+        import backup
+        import ops
+        import resume
+        took = ops.backup_now(self.state)
+        path = Path(took["backup"]["backup"]) if isinstance(
+            took["backup"].get("backup"), str) else None
+        if path is None:
+            path = Path(took["backup"]["path"])
+        ops.restore(self.state, backup=str(path), replace=True)
+        conn = state_schema.open_control(self.state / "control.db", create=False)
+        try:
+            self.assertEqual(resume.restore_state(conn)["state"], "unaccepted")
+        finally:
+            conn.close()
+        code, record = self.run_pin()
+        self.assertEqual(code, 2, record)
+        self.assertEqual(record.get("code"), ifc.POLICY_REFUSED, record)
+        rows, rulings, imports = self.rows()
+        self.assertEqual(rows, [])
+        self.assertEqual(rulings, 0)
+        self.assertEqual(imports, 0)
+
+
 if __name__ == "__main__":
     unittest.main()

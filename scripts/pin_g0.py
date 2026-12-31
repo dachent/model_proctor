@@ -158,6 +158,26 @@ def main(argv=None):
                                   first.sha))
             conn = state_schema.open_control(db, create=False)
             try:
+                # M-7 (LED-1): a restored store's history is not the one the
+                # outside world holds until `accept_restore` records the act.
+                # The pin is a claim about that history, so it is refused, and
+                # a marker that cannot be read is refused by its own code.
+                import resume
+                try:
+                    marker = resume.restore_state(conn)
+                except Exception as exc:       # noqa: BLE001 - one named refusal
+                    return _answer(None, getattr(exc, "code", None)
+                                   or ifc.SCHEMA_REFUSED,
+                                   "the store's restore marker cannot be read: "
+                                   "%s: %s" % (type(exc).__name__,
+                                               getattr(exc, "detail", None)
+                                               or exc))
+                if marker.get("state") == "unaccepted":
+                    return _answer(None, ifc.POLICY_REFUSED,
+                                   "the store holds a restore that has not been "
+                                   "accepted (%s): nothing is pinned into a "
+                                   "restored history until accept_restore "
+                                   "records the act" % (marker.get("drill"),))
                 ledger = ledger_module.Ledger(conn=conn)
                 register = grant_register.AuthorityRegister(ledger)
                 record = g0_pin.pin(ledger, register, host, repo, ref,
