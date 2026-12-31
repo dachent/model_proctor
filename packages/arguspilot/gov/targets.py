@@ -16,9 +16,10 @@ defaulted:
     that could never write is not dispatched to;
   * `extra` keys are refused by name: a config the reader does not understand is
     a config it cannot honour;
-  * a `base_ref` is normalised to its bare branch name (one known prefix removed
-    by `refs.normalise`), so every reader after the target is loaded sees the
-    same name; a spelling no branch name can be read from is refused by name.
+  * a `base_ref` is normalised **once**, when the targets are loaded (one known
+    prefix removed by `refs.normalise`), so every reader after that sees the one
+    bare name; a spelling no branch name can be read from, and a base that is
+    present but empty or blank, are refused at that load by name.
 
 One validator, not two: the policy is checked by
 `interfaces.validate_data_policy` (S1b's engine), the same call the gate makes.
@@ -95,10 +96,13 @@ def _lane(value, call="read"):
 def base_name(value, *, call="read"):
     """The bare branch name a base spelling names; an unreadable one refuses.
 
-    BC-1: the one reading of a target's base. `refs.normalise` removes one known
-    prefix (`refs/heads/`, `refs/remotes/<remote>/`, `<remote>/`) and refuses
-    what no branch name can be read from, so a tag or a pull-request ref is a
-    refusal here rather than a branch nothing else recognises.
+    BC-1: the one reading of a target's base, called when the target is loaded
+    (`loaded`) and nowhere else. `refs.normalise` removes one known prefix
+    (`refs/heads/`, `refs/remotes/<remote>/`, `<remote>/`) and refuses what no
+    branch name can be read from, so a tag or a pull-request ref is a refusal
+    here rather than a branch nothing else recognises. A reader that receives a
+    loaded document takes its `base_ref` as the bare name; a second removal
+    would turn `refs/heads/origin/x` into `x` and read the wrong branch.
     """
     import refs as refs_module
     try:
@@ -113,17 +117,23 @@ def base_name(value, *, call="read"):
 def loaded(document, *, call="load"):
     """The same target document with its base bare (BC-1).
 
-    A base branch is normalised once, where the target is loaded: every reader
-    after that -- the open pull requests' filter, the owner channel's declared
-    names, the bar -- sees the one bare name, whatever spelling the config used.
+    A base branch is normalised **once**, here, where the target is loaded: every
+    reader after this one -- the open pull requests' filter, the owner channel's
+    declared names, the landed stage, the bar -- sees the one bare name, whatever
+    spelling the config used, and none of them converts it again. A base that is
+    present but is no name at all (empty, blank, not text) is refused here, by
+    name, like a spelling no branch can be read from.
     """
-    if not isinstance(document, dict):
+    if not isinstance(document, dict) or "base_ref" not in document:
         return document
-    ref = document.get("base_ref")
+    ref = document["base_ref"]
     if not isinstance(ref, str) or not ref.strip():
-        return document
+        raise TargetRefused(
+            call, ifc.REQUEST_INVALID,
+            "the target %r names the base %r, which is no branch name"
+            % (document.get("key"), ref))
     name = base_name(ref, call=call)
-    if name == ref.strip():
+    if name == ref:
         return document
     body = dict(document)
     body["base_ref"] = name
@@ -163,7 +173,9 @@ def read(document, *, call="read"):
     lane = _lane(document["lane"], call)
     repo = _text(document["repo"], call, "repo")
     ticket = _text(document["tracker_ticket"], call, "tracker_ticket")
-    base = base_name(_text(document["base_ref"], call, "base_ref"), call=call)
+    # the base was normalised once, at the load (`loaded`); a document read
+    # outside that load is taken as it stands, never converted a second time
+    base = _text(document["base_ref"], call, "base_ref")
     policy = document["data_policy"]
     if policy is None:
         raise TargetRefused(

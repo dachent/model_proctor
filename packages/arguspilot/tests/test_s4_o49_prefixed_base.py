@@ -15,6 +15,12 @@ The lead's rule: a base branch is normalised in ONE place, where the target is
 loaded, and everybody after that sees the bare name; what cannot be normalised
 is refused at load, by name.
 
+Review 21's two remainders are here too: the conversion happens once
+(`refs/heads/origin/x` lands on `origin/x`, not `x`, and the landed stage reads
+that branch's head), and an empty, blank or null base is refused at the load
+while a padded name is stored without the space; a missing `base_ref` keeps the
+answer it had.
+
 Each node drives the shipped `Governor.tick()` over the **real** `GitHubHost` /
 `BitbucketHost` on the recorded platform, with the real bar hook and the real
 writer: the target's base is spelled with a prefix, the owner's line is a PR
@@ -371,6 +377,39 @@ class Crash(Prefixed):
                          "a third tick wrote a second approval")
 
 
+class OneConversion(Prefixed):
+    """`refs/heads/origin/x` lands on `origin/x`: one removal, not two."""
+
+    SPELLING = "refs/heads/origin/" + BASE
+    PR_BASE = BASE
+
+    def run_landed(self, dialect):
+        one, _numbers = kit.platform(merged=(), opened=())
+        other = "c" * 40
+        one.trees["tree-second"] = {}
+        one.commits[other] = {"tree": "tree-second",
+                              "message": "the second name's head",
+                              "parents": []}
+        one.branches["origin/" + BASE] = other
+        self.ticket(number=1)
+        project_path = self.write_project(dialect)
+        governor = self.governor_for(one, dialect, project_path)
+        report = governor.run_tick()
+        trees = report.at_receipts.get("trees") or []
+        self.assertEqual(len(trees), 1, report.at_receipts)
+        entry = trees[0]
+        self.assertEqual(entry["head"], other,
+                         "the landed stage read another branch's head: %r"
+                         % (entry,))
+        self.assertEqual(entry["base_ref"], "origin/" + BASE, entry)
+
+    def test_github_landed_stage_reads_the_second_names_head(self):
+        self.run_landed("github")
+
+    def test_bitbucket_landed_stage_reads_the_second_names_head(self):
+        self.run_landed("bitbucket")
+
+
 class Unreadable(unittest.TestCase):
     """A base no branch name can be read from is refused at load, by name."""
 
@@ -385,6 +424,43 @@ class Unreadable(unittest.TestCase):
         self.assertEqual(caught.exception.code, ifc.REQUEST_INVALID,
                          caught.exception)
         self.assertIn("refs/tags/v1", str(caught.exception))
+
+    def test_an_empty_blank_or_null_base_is_refused_at_load(self):
+        for value in ("", " ", None):
+            roots = gov_kit.Roots()
+            self.addCleanup(roots.close)
+            body = roots.config(targets=[dict(gov_kit.TARGET,
+                                              base_ref=value)],
+                                roster=[], cap=None)
+            with self.assertRaises(tick_module.GovRefused) as caught:
+                tick_module.Governor(body)
+            self.assertEqual(caught.exception.code, ifc.REQUEST_INVALID,
+                             (value, caught.exception))
+            self.assertIn(repr(value), str(caught.exception), value)
+
+    def test_a_padded_name_is_stored_without_the_space(self):
+        roots = gov_kit.Roots()
+        self.addCleanup(roots.close)
+        body = roots.config(targets=[dict(gov_kit.TARGET, base_ref="main ")],
+                            roster=[], cap=None)
+        governor = tick_module.Governor(body)
+        self.addCleanup(governor.close)
+        self.assertEqual([one["base_ref"] for one in governor.targets],
+                         ["main"])
+
+    def test_a_missing_base_keeps_the_answer_it_has(self):
+        import targets as targets_module
+        roots = gov_kit.Roots()
+        self.addCleanup(roots.close)
+        document = dict(gov_kit.TARGET)
+        document.pop("base_ref")
+        body = roots.config(targets=[document], roster=[], cap=None)
+        governor = tick_module.Governor(body)
+        self.addCleanup(governor.close)
+        with self.assertRaises(targets_module.TargetRefused) as caught:
+            targets_module.read(document)
+        self.assertEqual(caught.exception.code, ifc.ARGUMENT_MISSING,
+                         caught.exception)
 
 
 if __name__ == "__main__":
