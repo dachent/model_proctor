@@ -181,29 +181,75 @@ class Base(GovCase):
         except Exception as exc:               # noqa: BLE001 - the crash is data
             return getattr(exc, "report", None), exc
 
-    def record_directive(self, governor, text="go on", ticket=TICKET, at=None):
-        """The owner's directive on its own rows (the spool is not in play)."""
+    def record_directive(self, governor, text="go on", ticket=TICKET, at=None,
+                         event=False, softer=None):
+        """The owner's directive on its own rows (the spool is not in play).
+
+        `event=True` writes the ledger row the product's `record_directive`
+        writes beside the row (`directive:<id>:create:1`), so a store that looks
+        like a governor's own can be built from before this change; `at` stamps
+        the row with a time of the caller's choosing.
+        """
         stamp = at if at is not None else governor.now()
-        number = time.monotonic_ns()
-        ruling = "r-%d" % number
+        self._made = getattr(self, "_made", 0) + 1
+        number = "%d-%d" % (time.monotonic_ns(), self._made)
+        ruling = "r-%s" % number
+        directive = "d-%s" % number
         self.conn.execute(
             "INSERT INTO rulings(id, kind, text, text_hash, source_id, "
             "author_kind, verbatim, created_at) VALUES(?, 'directive', ?, ?, "
             "?, 'owner', 1, ?)",
             (ruling, text, hashlib.sha256(text.encode("utf-8")).hexdigest(),
-             "src-%d" % number, stamp))
+             "src-%s" % number, stamp))
         self.conn.execute(
             "INSERT INTO directives(id, ruling_id, ticket_key, text, "
             "created_at, written_back_at, written_back_comment_id) "
             "VALUES(?, ?, ?, ?, ?, ?, 'ticket:comment:1')",
-            ("d-%d" % number, ruling, ticket, text, stamp, stamp))
+            (directive, ruling, ticket, text, stamp, stamp))
         self.conn.commit()
-        return "directive:d-%d" % number
+        if event:
+            governor.store().append(self.conn, ifc.Event(
+                event_id="directive:%s:create:1" % directive,
+                kind="ruling", entity_type="directive", entity_id=directive,
+                at=stamp, ticket_key=ticket,
+                payload={"ruling_id": ruling,
+                         "text_hash": hashlib.sha256(
+                             text.encode("utf-8")).hexdigest()}),
+                governor.store().current_revision(self.conn, "directive",
+                                                  directive))
+        return "directive:%s" % directive
+
+    def open_child(self, governor, parent_sid, sid, state="active", lane=LANE):
+        conn = governor.store().connection()
+        conn.execute("INSERT INTO sessions(sid, name, lane, parent_sid, state) "
+                     "VALUES(?, ?, ?, ?, ?)",
+                     (sid, ">> " + lane, lane, parent_sid, state))
+        conn.commit()
 
     def held_ids(self, lane=LANE):
         import reasons as reasons_module
         return [str(one.get("reason_id"))
                 for one in reasons_module.held(self.conn, lane)]
+
+    def stalled(self, governor, sid, child="c-stall"):
+        """A lane held on a dependency stall: a child open, resumed once, held.
+
+        The hold is a `stall:` reason, which no good turn releases (K2) and the
+        dependency's close does — the one hold the owner's phantom input could
+        release without anything else doing so.
+        """
+        self.open_child(governor, sid, child)
+        self.new_turn(governor, sid)
+        first = self.tick(governor)
+        self.assertEqual((self.last_effect(first) or {}).get("kind"), "resume",
+                         first.turns)
+        self.new_turn(governor, sid)
+        held = self.tick(governor)
+        self.assertEqual((self.last_effect(held) or {}).get("kind"), "held",
+                         held.turns)
+        self.assertTrue([one for one in self.held_ids()
+                         if one.startswith("stall:")], self.held_ids())
+        return first
 
     def lease_id(self, sid):
         row = self.conn.execute("SELECT lease_id FROM sessions WHERE sid=?",
@@ -348,6 +394,204 @@ class UnreadableJudgement(Base):
         rows = [row for row in gov_kit.events(self.conn, "turn_check")
                 if str(row["id"]) == "turn_check:%s:%s" % (sid, turn_id)]
         self.assertEqual(len(rows), 1, "the turn was judged twice")
+
+
+class OwnInputStamps(Base):
+    """r2: the owner's input is not compared with the last wake by a clock stamp.
+
+    `test_o43_watch_sleep.MissingRows` fails on GitHub's machine: after the
+    owner's release the lane is still "held ... resumed once and has not ended",
+    and no directive goes out. The release and the wake were compared as whole
+    seconds (`created_at > the last wake's at`), so input written in the wake's
+    own second was no news at all. The two nodes below stamp the directive with
+    the last wake's own second **on purpose**; the ledger's own record of what a
+    wake answered, not the clock, is what decides.
+    """
+
+    def test_a_directive_in_the_last_wakes_own_second_is_news(self):
+        governor, sid = self.start_lane()
+        self.new_turn(governor, sid)
+        self.tick(governor)                  # the lane's first wake, on its turn
+        last = self.wake_rows()[-1]
+        self.assertTrue(last.get("at"), last)
+        self.record_directive(governor, at=last["at"])
+        report = None
+        for _ in range(4):
+            if governor.host.fake.sessions[sid].get("turn"):
+                self.finish(governor, sid)
+            report = self.tick(governor)
+            if [one for one in self.woken(report)
+                    if one.startswith("directive:")]:
+                break
+        self.assertTrue([one for one in self.woken(report)
+                         if one.startswith("directive:")],
+                        "a directive in the last wake's own second did not go "
+                        "out: %s" % (report.dispatch,))
+
+    def test_a_release_in_the_last_wakes_own_second_lets_the_held_lane_go(self):
+        governor, sid = self.start_lane()
+        self.open_child(governor, sid, "c-stall")
+        self.new_turn(governor, sid)
+        first = self.tick(governor)          # the dependency is resumed once
+        self.assertEqual((self.last_effect(first) or {}).get("kind"), "resume",
+                         first.turns)
+        self.new_turn(governor, sid)
+        held = self.tick(governor)
+        self.assertEqual((self.last_effect(held) or {}).get("kind"), "held",
+                         held.turns)
+        self.assertTrue([one for one in self.held_ids()
+                         if one.startswith("stall:")], self.held_ids())
+        last = self.wake_rows()[-1]
+        self.record_directive(governor, at=last["at"])
+        report = self.tick(governor)
+        self.assertTrue([one for one in self.woken(report)
+                         if one.startswith("directive:")],
+                        "the owner's release did not go out: %s"
+                        % (report.dispatch,))
+        self.assertEqual([one for one in self.held_ids()
+                          if one.startswith("stall:")], [],
+                         "the owner's release left the hold: %s"
+                         % (self.held_ids(),))
+
+
+class OwnInputLedger(Base):
+    """r2: what the owner's input is news against is the ledger's order, not a clock.
+
+    `test_o43_watch_sleep.MissingRows` fails on GitHub's machine (both runs for
+    `test_a_release_starts_the_dependency_limit_anew`, one of two for
+    `test_owner_release_then_another_turn_holds_again`): after the owner's
+    release the lane is still "held ... resumed once and has not ended", and no
+    directive goes out. The release and the wake were compared as whole seconds
+    (`created_at > the last wake's at`), so input written in the wake's own
+    second was no news at all. These nodes pin what "news" must mean, red where
+    the answer is wrong: the input's own ledger row against what the start and
+    the wake have already carried (their seq), and its own reason row.
+    """
+
+    def test_a_directive_before_the_start_is_not_news_and_releases_no_hold(self):
+        governor = self.governor()
+        text = "use the fast path"
+        self.record_directive(governor, text=text, event=True,
+                              at="2026-12-31T00:00:00Z")
+        started = self.tick(governor)
+        sid = [one["session_id"] for one in started.dispatch.get("started") or ()
+               if one.get("lane") == LANE][0]
+        note = [one for one in self.prompt_rows(kind="start")][-1]
+        order = Path(note["order_file"]).read_text(encoding="utf-8")
+        self.assertIn(text, order,
+                      "the start's order did not carry the directive")
+        self.stalled(governor, sid)
+        report = self.tick(governor)
+        self.assertEqual([one for one in self.woken(report)
+                          if one.startswith("directive:")], [],
+                         "a directive the start's order carried woke the lane "
+                         "again: %s" % (report.dispatch,))
+        self.assertEqual([one for one in self.reasons()
+                          if str(one.get("reason_id") or "").startswith(
+                              "directive:")], [],
+                         "a directive the start's order carried became news: %s"
+                         % (self.reasons(),))
+        self.assertTrue([one for one in self.held_ids()
+                         if one.startswith("stall:")],
+                        "the old directive released the lane's hold: %s"
+                        % (self.held_ids(),))
+
+    def test_two_directives_are_each_passed_on_once(self):
+        governor, sid = self.start_lane()
+        first_id = self.record_directive(governor, text="first")
+        second_id = self.record_directive(governor, text="second")
+        self.new_turn(governor, sid)
+        self.tick(governor)
+        self.wake_once(governor, sid, first_id)
+        self.wake_once(governor, sid, second_id)
+        counts = {}
+        for one in self.wake_rows():
+            counts[one.get("reason_id")] = counts.get(one.get("reason_id"), 0) + 1
+        self.assertEqual(counts.get(first_id), 1, counts)
+        self.assertEqual(counts.get(second_id), 1, counts)
+        # a hold that comes later is not released by either of them
+        self.stalled(governor, sid, child="c-late")
+        report = self.tick(governor)
+        self.assertEqual([one for one in self.woken(report)
+                          if one.startswith("directive:")], [],
+                         "a directive already passed on woke the lane: %s"
+                         % (report.dispatch,))
+        self.assertTrue([one for one in self.held_ids()
+                         if one.startswith("stall:")],
+                        "a directive already passed on released the later "
+                        "hold: %s" % (self.held_ids(),))
+
+    def test_a_superseded_directive_is_never_news(self):
+        governor, sid = self.start_lane()
+        old_id = self.record_directive(governor, text="the old words")
+        new_id = self.record_directive(governor, text="the new words")
+        register = governor.register()
+        register.supersede_directive(old_id.split(":", 1)[1], [new_id.split(
+            ":", 1)[1]])
+        self.new_turn(governor, sid)
+        self.tick(governor)
+        self.wake_once(governor, sid, new_id)
+        self.assertFalse([one for one in self.reasons()
+                          if one.get("reason_id") == old_id],
+                         "a superseded directive became news: %s"
+                         % (self.reasons(),))
+
+    def test_ten_old_directives_and_one_wake_are_not_ten_wakes(self):
+        governor = self.governor()
+        for number in range(10):
+            self.record_directive(governor, text="old %d" % number, event=True,
+                                  at="2026-12-31T00:00:0%dZ" % number)
+        started = self.tick(governor)
+        sid = [one["session_id"] for one in started.dispatch.get("started") or ()
+               if one.get("lane") == LANE][0]
+        self.new_turn(governor, sid)
+        self.tick(governor)                  # the lane's first wake
+        self.stalled(governor, sid)
+        report = self.tick(governor)
+        self.assertEqual([one for one in self.reasons()
+                          if str(one.get("reason_id") or "").startswith(
+                              "directive:")], [],
+                         "ten directives older than the wake became news: %s"
+                         % (self.reasons(),))
+        self.assertTrue([one for one in self.held_ids()
+                         if one.startswith("stall:")],
+                        "the old directives released the lane's hold: %s"
+                        % (self.held_ids(),))
+
+    def test_a_directive_in_the_last_wakes_own_second_is_news(self):
+        governor, sid = self.start_lane()
+        self.new_turn(governor, sid)
+        self.tick(governor)                  # the lane's first wake, on its turn
+        last = self.wake_rows()[-1]
+        self.assertTrue(last.get("at"), last)
+        self.record_directive(governor, at=last["at"])
+        report = None
+        for _ in range(4):
+            if governor.host.fake.sessions[sid].get("turn"):
+                self.finish(governor, sid)
+            report = self.tick(governor)
+            if [one for one in self.woken(report)
+                    if one.startswith("directive:")]:
+                break
+        self.assertTrue([one for one in self.woken(report)
+                         if one.startswith("directive:")],
+                        "a directive in the last wake's own second did not go "
+                        "out: %s" % (report.dispatch,))
+
+    def test_a_release_in_the_last_wakes_own_second_lets_the_held_lane_go(self):
+        governor, sid = self.start_lane()
+        self.stalled(governor, sid)
+        last = self.wake_rows()[-1]
+        self.record_directive(governor, at=last["at"])
+        report = self.tick(governor)
+        self.assertTrue([one for one in self.woken(report)
+                         if one.startswith("directive:")],
+                        "the owner's release did not go out: %s"
+                        % (report.dispatch,))
+        self.assertEqual([one for one in self.held_ids()
+                          if one.startswith("stall:")], [],
+                         "the owner's release left the hold: %s"
+                         % (self.held_ids(),))
 
 
 class DerivedSpend(Base):

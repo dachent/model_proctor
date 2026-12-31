@@ -426,12 +426,6 @@ def watch_handler(governor, report=None, at=None):
     return apply
 
 
-def last_wake(conn, lane):
-    """The lane's newest wake record, or None."""
-    found = _payloads(conn, WAKE, lane)
-    return found[-1] if found else None
-
-
 def _newest_ended(governor, lane, view):
     """The session's newest ended turn, by its own id (None when it cannot be read)."""
     host = getattr(governor, "host", None)
@@ -683,32 +677,85 @@ def _run_digest(conn, lane):
         return None
 
 
-def _new_input(conn, lane, ticket, at):
-    """(c) a directive or a published plan for the ticket, after the last wake."""
+def _input_seq(conn, entity, entity_id):
+    """The ledger seq of that row's own newest event, or None (no row recorded)."""
+    row = conn.execute(
+        "SELECT MAX(seq) AS seq FROM events WHERE entity_type=? AND "
+        "entity_id=?", (entity, str(entity_id))).fetchone()
+    return None if row is None or row["seq"] is None else int(row["seq"])
+
+
+def _covered_seq(conn, lane):
+    """The seq of the newest record that carried this lane's input, or 0.
+
+    Two records pass input on: a **start** (its own prompt note is the order,
+    with the directives and the plan by name) and a **wake** (the reason it
+    answers). Whatever an input's own ledger row predates is covered by them —
+    read by the ledger's sequence, never by a clock of whole seconds.
+    """
+    best = 0
+    for sql, args in (
+            ("SELECT MAX(seq) AS seq FROM events WHERE entity_type=? AND "
+             "entity_id=?", (WAKE, str(lane))),
+            ("SELECT MAX(seq) AS seq FROM events WHERE entity_type='prompt' "
+             "AND entity_id=? AND json_extract(payload, '$.kind')='start'",
+             (str(lane),))):
+        row = conn.execute(sql, args).fetchone()
+        if row is not None and row["seq"] is not None:
+            best = max(best, int(row["seq"]))
+    return best
+
+
+def _new_input(governor, conn, lane, ticket):
+    """(c) a directive or a published plan for the ticket that is still news.
+
+    News is the **ledger's own order**, never a clock of whole seconds
+    (`created_at > the last wake's at` was the old test: input written in the
+    lane's last wake's own second was no news at all, so a released lane stayed
+    held — r2). Input is news when all of these hold:
+
+    * it **stands** — a superseded directive is history, read through the
+      register's own `current_directives`;
+    * no reason of its own is recorded (`directive:<id>`, `plan:<id>`): a wake
+      that answered it is the ledger's record that it was passed on;
+    * its own ledger row is **after** what the start and the wake have already
+      carried (`_covered_seq`). A row with no ledger event of its own (a store
+      built row by row, a fixture) has no order to be covered by, so it is news.
+
+    A plan the run was dispatched on is still not news (PLN-5).
+    """
     if not ticket:
         return []
-    since = (last_wake(conn, lane) or {}).get("at") or ""
+    covered = _covered_seq(conn, lane)
+    answered = {body.get("reason_id") for body in _payloads(conn, ENTITY, lane)}
     running = _run_digest(conn, lane)
     out = []
+    for row in governor.register().current_directives(ticket):
+        reason_id = "directive:%s" % row["id"]
+        if reason_id in answered:
+            continue
+        seq = _input_seq(conn, "directive", row["id"])
+        if seq is not None and seq <= covered:
+            continue
+        out.append({"kind": "new_input", "reason_id": reason_id,
+                    "text": "The owner wrote a directive for this lane; "
+                            "the governor passes it on.",
+                    "detail": "directive %s" % row["id"]})
     for row in conn.execute(
-            "SELECT id, created_at FROM directives WHERE ticket_key=? "
-            "ORDER BY created_at, id", (ticket,)):
-        if str(row["created_at"] or "") > since:
-            out.append({"kind": "new_input",
-                        "reason_id": "directive:%s" % row["id"],
-                        "text": "The owner wrote a directive for this lane; "
-                                "the governor passes it on.",
-                        "detail": "directive %s" % row["id"]})
-    for row in conn.execute(
-            "SELECT id, published_at, digest FROM plans WHERE ticket_key=? AND "
+            "SELECT id, digest FROM plans WHERE ticket_key=? AND "
             "published_at IS NOT NULL ORDER BY published_at, id", (ticket,)):
-        if str(row["published_at"] or "") > since \
-                and (not running or row["digest"] != running):
-            out.append({"kind": "new_input",
-                        "reason_id": "plan:%s" % row["id"],
-                        "text": "The lane's plan is published; the governor "
-                                "tells it to go on.",
-                        "detail": "plan %s" % row["id"]})
+        reason_id = "plan:%s" % row["id"]
+        if reason_id in answered:
+            continue
+        if running and row["digest"] == running:
+            continue
+        seq = _input_seq(conn, "plan", row["id"])
+        if seq is not None and seq <= covered:
+            continue
+        out.append({"kind": "new_input", "reason_id": reason_id,
+                    "text": "The lane's plan is published; the governor "
+                            "tells it to go on.",
+                    "detail": "plan %s" % row["id"]})
     return out
 
 
@@ -748,7 +795,7 @@ def collect(governor, lane, view, ticket=None, at=None, wait_base=None):
     # GOV-2's wake for an ended turn is the turn's own record's decision
     # (gov/turns.py, one answer per turn): recording it here as well sent two
     # prompts for one turn.
-    found.extend(_new_input(conn, lane, ticket, at))
+    found.extend(_new_input(governor, conn, lane, ticket))
     # K2: the owner's or the tracker's new input releases every hold, and the
     # input itself is the reason the lane goes on with
     if any(one.get("kind") == "new_input" for one in found):
