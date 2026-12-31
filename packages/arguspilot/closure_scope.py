@@ -924,9 +924,24 @@ def run_scene(scene):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--scene", required=True,
-                        help="a JSON scene the offline check runs")
+    which = parser.add_mutually_exclusive_group(required=True)
+    which.add_argument("--scene",
+                       help="a JSON scene the offline check runs")
+    # S4-O10 (AUT-4 R3): the family's own acceptance -- the R3 alarm must fire
+    # before the owner's own challenge -- run over the corpus's recordings and
+    # the owner's membership sidecars. No tick carries it: the rule reads a
+    # recording, never the board.
+    which.add_argument("--r3", metavar="CORPUS",
+                       help="run the R3 alarm replay over a corpus directory")
+    parser.add_argument("--sidecars", default=None,
+                        help="the R3 membership sidecars (default: --r3 itself)")
     args = parser.parse_args(argv)
+    if args.r3:
+        result = run_r3(args.r3, args.sidecars or args.r3)
+        print(json.dumps(result, sort_keys=True))
+        if result.get("status") == "pass":
+            return 0
+        return 1 if result.get("status") == "FAIL" else 2
     try:
         scene = json.loads(Path(args.scene).read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:

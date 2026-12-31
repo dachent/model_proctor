@@ -187,6 +187,15 @@ jobs:
           python -c "import sys, pathlib; sys.path.insert(0, 'scripts'); import install; t = pathlib.Path(sys.argv[1]); missing = [n for n in install.REQUIRED_AFTER_INSTALL if not (t / n).is_file()]; print('missing:', missing); sys.exit(1 if missing else 0)" $tools
           if ($LASTEXITCODE -ne 0) { exit 1 }
           if (-not (Test-Path (Join-Path $skills "model-proctor/SKILL.md"))) { Write-Host "skill not installed"; exit 1 }
+      - name: The R3 alarm precedes the owner's challenge (AUT-4 R3)
+        shell: pwsh
+        run: |
+          # The family's own acceptance: the owner-confirmed member list, the
+          # reduction detected, and the fire before the owner's stamp. Until
+          # S4-O10 no shipped command or workflow ran it, so the rule's own
+          # recordings passed nobody's gate.
+          python packages/arguspilot/closure_scope.py --r3 packages/arguspilot/replay_corpus/fixtures --sidecars packages/arguspilot/replay_corpus/sidecars
+          if ($LASTEXITCODE -ne 0) { exit 1 }
       - name: One report for arm B, when this tree carries the sprint's manifest
         # Nobody has joined a real arm B artifact yet: this is the same join the
         # sprint's compare reads, over this run's own reports. A tree without the
