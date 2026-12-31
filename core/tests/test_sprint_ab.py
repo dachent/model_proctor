@@ -77,10 +77,13 @@ class Downloaded(unittest.TestCase):
 
     def downloaded(self, evidence, drop=None):
         """The artifact as it lands: each arm in its own folder, the report
-        naming another machine's absolute path (72)."""
+        naming another machine's absolute path (72). The one record beside the
+        runs travels with the reference arm's report (S4-O23 H-2)."""
         import shutil
         spec_path = Path(evidence.write())
         spec = json.loads(spec_path.read_text(encoding="utf-8"))
+        record = ab_files.record_path(spec["shared_state"], spec["runs"])
+        travels = (Path(record), Path(str(record) + ".restored"))
         for arm in ("reference", "repeat", "candidate"):
             report_path = Path(spec["runs"][arm]["report"])
             report = json.loads(report_path.read_text(encoding="utf-8"))
@@ -94,6 +97,9 @@ class Downloaded(unittest.TestCase):
             written = artifact / "report.json"
             written.write_text(json.dumps(report, indent=1), encoding="utf-8")
             spec["runs"][arm]["report"] = str(written)
+            if arm == "reference":
+                for one in travels:
+                    shutil.copy2(str(one), str(artifact / one.name))
         path = spec_path.with_name("downloaded-spec.json")
         path.write_text(json.dumps(spec), encoding="utf-8")
         return path
@@ -416,6 +422,7 @@ class StartedAt(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
+        import shutil
         cls.shop = lib.Shop()
         line = cls.shop.line()
         line.pr(1, {lib.TEXT: '{"label": 2}\n'})
@@ -423,6 +430,10 @@ class StartedAt(unittest.TestCase):
         cls.evidence = lib.Evidence(line)
         cls.spec = json.loads(Path(cls.evidence.write()).read_text(encoding="utf-8"))
         cls.copies = cls.shop.folder("started-at")
+        # the one record beside the runs travels with the reports (S4-O23 H-2)
+        record = ab_files.record_path(cls.spec["shared_state"], cls.spec["runs"])
+        for one in (Path(record), Path(str(record) + ".restored")):
+            shutil.copy2(str(one), str(cls.copies / one.name))
 
     def tearDownClass(cls):
         cls.shop.close()

@@ -264,7 +264,9 @@ class Attacks(unittest.TestCase):
         self.assertTrue(kept.is_dir(), "the kept folder was withdrawn")
         self.assertEqual(len(list(work.glob("shared.before-b-*"))), 1, answer)
 
-    def test_a_state_that_drifts_after_before_b_is_refused(self):
+    def test_a_state_that_drifts_after_before_b_is_not_judged(self):
+        # S4-O23 H-1: the check belongs before B and its result is in the record;
+        # after B the live folder is B's to change, and the record is what is read.
         work = work_dir()
         state = state_folder(work)
         spec = spec_for(state, work / "snapshot")
@@ -274,8 +276,8 @@ class Attacks(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         (state / "drifted.txt").write_bytes(b"after the restore\n")
         done, answer = run("before_compare", spec)
-        self.assertNotEqual(done.returncode, 0, done.stdout)
-        self.assertIn("ab_restore_failed", answer.get("codes") or [], answer)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertTrue(answer.get("ok"), answer)
 
     def test_the_state_holding_the_markers_own_name_is_refused(self):
         work = work_dir()

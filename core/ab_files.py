@@ -212,6 +212,32 @@ def _keep(path, snapshot, repo=None, require_state=True) -> Tuple[Path, Path]:
     return raw, target
 
 
+def _no_link(one, name: str) -> None:
+    """The folder this run builds or names may not be a link (S4-O23 H-5)."""
+    if _is_link(Path(one)):
+        _unsafe("%s is a link or a junction: %s" % (name, one))
+
+
+def _record_place(record, path, snapshot) -> None:
+    """The record stands apart from what it describes (S4-O23 H-5).
+
+    A record inside the state travels with the folder A used, and a link at its
+    name puts the proof where the collect will not look; both are refused before
+    anything is taken or put back.
+    """
+    if record is None:
+        return
+    named = _plain(record)
+    for one, name in ((path, "the state"), (snapshot, "the snapshot")):
+        if not isinstance(one, str) or not one:
+            continue
+        plain = _plain(one)
+        if _same(named, plain) or _inside(named, plain):
+            _unsafe("the record of the take lies inside %s: %s" % (name, record))
+    if _is_link(Path(record)):
+        _unsafe("the record of the take is a link: %s" % (record,))
+
+
 def record_path(shared, runs=None) -> Path:
     """Where the harness keeps what was taken: beside the run record (S4-O15 B-4).
 
@@ -231,8 +257,10 @@ def record_path(shared, runs=None) -> Path:
         raise AbRefused(
             "restore_unproven",
             "no run record is named, so the take has no store beside it")
-    return Path(report).parent / ("ab-shared-state-%s.json" % (
+    record = Path(report).parent / ("ab-shared-state-%s.json" % (
         hashlib.sha256(str(_plain(snapshot)).encode("utf-8")).hexdigest()[:12]))
+    _record_place(record, shared.get("path"), snapshot)
+    return record
 
 
 def _taken(files, dirs) -> str:
@@ -281,6 +309,7 @@ def take_state(folder, snapshot, repo=None,
     in one file the restore reads and the collect re-reads.
     """
     path, target = _keep(folder, snapshot, repo)
+    _record_place(record, path, target)
     if (path / SHARED_MARKER).exists():
         _unsafe("the state holds the marker's own name, so a take would overwrite "
                 "it: %s" % (path / SHARED_MARKER,))
@@ -306,12 +335,14 @@ def take_state(folder, snapshot, repo=None,
                  snapshot=str(_plain(target)))
     if record is not None:
         record = Path(record)
-        record.parent.mkdir(parents=True, exist_ok=True)
-        record.write_text(json.dumps(taken, indent=1), encoding="utf-8")
-        # a copy travels with the snapshot, for the collect that reads a
-        # downloaded artifact; the restore itself never accepts this one
-        with open(str(target) + ".take.json", "x", encoding="utf-8") as handle:
-            handle.write(json.dumps(taken, indent=1))
+        try:
+            record.parent.mkdir(parents=True, exist_ok=True)
+            record.write_text(json.dumps(taken, indent=1), encoding="utf-8")
+        except OSError as exc:
+            raise AbRefused(
+                "restore_failed",
+                "the take cannot be recorded beside the run record: %s"
+                % (exc,)) from None
     return marker
 
 
@@ -338,6 +369,7 @@ def _record(record, path, snapshot) -> Dict[str, Any]:
             "restore_unproven",
             "the take's record beside the run record is not named: the snapshot's "
             "marker alone is no proof of what was taken (S4-O15 B-4)")
+    _record_place(record, path, snapshot)
     named = Path(record)
     if not named.is_file():
         raise AbRefused("restore_unproven",
@@ -362,37 +394,229 @@ def _record(record, path, snapshot) -> Dict[str, Any]:
     return data
 
 
+RESTORE_SCHEMA = "bvh.ab.restore/1"
+TOKEN_LENGTH = 12
+
+
+def _token() -> str:
+    """A name of this run's own for the folders beside the state (S4-O23 H-3)."""
+    return hashlib.sha256(os.urandom(16)).hexdigest()[:TOKEN_LENGTH]
+
+
+def _is_token(value) -> bool:
+    return isinstance(value, str) and len(value) == TOKEN_LENGTH \
+        and all(one in "0123456789abcdef" for one in value)
+
+
+def _restore_file(record) -> Path:
+    """The one restore record: beside the take's record, which is beside the runs."""
+    return Path(str(record) + ".restored")
+
+
+def _restore_doc(record, path):
+    """The restore's record as it stands, or None when no attempt was recorded.
+
+    An unreadable record is refused by name: where the last attempt stood cannot
+    be known, so nothing is built over it (S4-O23 H-1, H-6).
+    """
+    named = _restore_file(record)
+    if not named.is_file():
+        return None
+    try:
+        data = json.loads(named.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        raise AbRefused("restore_failed",
+                        "the restore's record cannot be read, so where it stood "
+                        "cannot be known: %s" % named) from None
+    if not isinstance(data, dict) or data.get("schema") != RESTORE_SCHEMA \
+            or not isinstance(data.get("files"), dict):
+        raise AbRefused("restore_failed",
+                        "the restore's record is not one this gate wrote: %s" % named)
+    if not _same(data.get("path") or "", path):
+        raise AbRefused("restore_failed",
+                        "the restore's record names another state: %s"
+                        % (data.get("path"),))
+    if data.get("stage") not in ("staged", "done"):
+        raise AbRefused("restore_failed",
+                        "the restore's record says %r, which is no stage this gate "
+                        "writes: %s" % (data.get("stage"), named))
+    if data.get("stage") == "staged" and (
+            not _is_token(data.get("token"))
+            or not isinstance(data.get("kept"), str)
+            or not isinstance(data.get("new"), str)):
+        raise AbRefused("restore_failed",
+                        "the restore's record says it was staged but not where the "
+                        "folders stood: %s" % named)
+    return data
+
+
+def _write_restore(record, answer) -> None:
+    named = _restore_file(record)
+    try:
+        named.write_text(json.dumps(answer, indent=1), encoding="utf-8")
+    except OSError as exc:
+        raise AbRefused("restore_failed",
+                        "the restore cannot be recorded beside the run record: %s"
+                        % (exc,)) from None
+
+
+def _free_token(path: Path) -> str:
+    """A token whose two names are free; an existing name is never taken as ours."""
+    for _try in range(8):
+        token = _token()
+        kept = path.with_name("%s.before-b-%s" % (path.name, token))
+        new = path.with_name("%s.before-b-new-%s" % (path.name, token))
+        if not kept.exists() and not new.exists() \
+                and not _is_link(kept) and not _is_link(new):
+            return token
+    raise AbRefused("restore_failed",
+                    "no free name beside the state can be found for the folders "
+                    "this restore needs")
+
+
+def _copy_fresh(source: Path, new: Path, wanted, wanted_dirs) -> None:
+    """The snapshot copied whole into a new folder beside the state (S4-O23 H-4)."""
+    for one in (new.parent, *new.parent.parents):
+        _no_link(one, "the way to the new folder")
+    try:
+        os.mkdir(str(new))
+    except OSError as exc:
+        raise AbRefused("restore_failed",
+                        "the new folder cannot be made beside the state: %s"
+                        % (exc,)) from None
+    _no_link(new, "the new folder")
+    try:
+        for rel in wanted_dirs:
+            (new / rel).mkdir(parents=True, exist_ok=True)
+        for rel in sorted(wanted):
+            destination = new / rel
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            with open(destination, "xb") as handle:
+                handle.write((source / rel).read_bytes())
+    except OSError as exc:
+        raise AbRefused("restore_failed",
+                        "the fresh copy broke off: %s" % (exc,)) from None
+
+
+def _same_tree(here, here_dirs, wanted, wanted_dirs) -> bool:
+    return here == wanted and here_dirs == wanted_dirs
+
+
+def _finish(path: Path, kept: Path, taken, wanted, wanted_dirs,
+            record) -> Dict[str, Any]:
+    """The check before B, written into the record: the state is as it was."""
+    _no_link(path, "the state")
+    put_back, put_dirs = _scan(path, "the state")
+    if not _same_tree(put_back, put_dirs, wanted, wanted_dirs):
+        apart = sorted(rel for rel in set(put_back) | set(wanted)
+                       if put_back.get(rel) != wanted.get(rel))
+        raise AbRefused("restore_failed",
+                        "the state put back differs at %s"
+                        % (", ".join(apart[:3]) or "its folders"))
+    answer = {"schema": RESTORE_SCHEMA, "stage": "done",
+              "path": str(_plain(path)), "files": put_back, "dirs": put_dirs,
+              "taken": str(taken.get("taken")),
+              "kept": str(_plain(kept)) if kept.exists() else ""}
+    _write_restore(record, answer)
+    return {key: answer[key] for key in ("path", "files", "dirs", "taken", "kept")}
+
+
+def _put_back_before(path: Path, done, wanted, wanted_dirs) -> Dict[str, Any]:
+    """A restore already recorded: a retry must find the state as it left it."""
+    _no_link(path, "the state")
+    here, here_dirs = _scan(path, "the state")
+    if not _same_tree(here, here_dirs, wanted, wanted_dirs):
+        raise AbRefused("restore_failed",
+                        "the state has moved since it was put back: %s" % (path,))
+    return {key: done.get(key) for key in ("path", "files", "dirs", "taken", "kept")}
+
+
 def restore_state(folder, snapshot, repo=None,
                   record=None) -> Dict[str, Any]:
-    """before_b: put the taken state back WITHOUT deleting anything (S4-O15).
+    """before_b: put the taken state back WITHOUT deleting anything (S4-O23).
 
-    The folder A used is renamed whole to a new name beside it -- kept, never
-    removed by this command -- and the snapshot is copied into a **new** empty
-    folder at the old name. Nothing is unlinked, nothing is walked with a
-    pattern over the live state, and no existing file is ever written into: a
-    copy that finds a file already there verifies it and moves on (a retry after
-    a crash), and refuses when it differs.
+    The check "is the state as it was" is made here, before B runs, and its
+    result is written into the one record beside the run records; after B only
+    that record is judged, because B writes in the state (H-1).
 
-    Everything this needs is read and checked first: the take's record beside the
-    run record, the snapshot against it, the state against its own identity. A
-    rename that fails is a refusal and B does not start.
+    The used folder is set aside whole under a name this run owns -- a random
+    part, noted in the record before the rename -- and the snapshot is copied
+    into a fresh folder beside the state, checked whole, and only then renamed
+    in: used away, new in (H-3, H-4). A retry reads the record and finds where
+    the last attempt stood, so nothing is set aside twice and nothing is
+    withdrawn; a state A deleted is simply rebuilt.
     """
     path, source = _keep(folder, snapshot, repo, require_state=False)
     taken = _record(record, path, source)
     wanted = dict(taken["files"])
     wanted_dirs = list(taken.get("dirs") or ())
+    if taken.get("taken") != _taken(wanted, wanted_dirs):
+        raise AbRefused("restore_unproven",
+                        "the take's record does not hold its own digest: %s"
+                        % (record,))
     here, here_dirs = _scan(source, "the snapshot")
     here.pop(SHARED_MARKER, None)
-    if here != wanted or here_dirs != wanted_dirs \
-            or taken.get("taken") != _taken(wanted, wanted_dirs):
+    if not _same_tree(here, here_dirs, wanted, wanted_dirs):
         apart = sorted(rel for rel in set(here) | set(wanted)
                        if here.get(rel) != wanted.get(rel))
         raise AbRefused("snapshot_changed",
                         "the snapshot no longer holds what the take recorded: %s"
                         % (", ".join(apart[:3]) or "its folders"))
-    kept = path.with_name("%s.before-b-%s" % (path.name,
-                                              str(taken.get("taken"))[:12]))
-    if not kept.exists():
+    prior = _restore_doc(record, path)
+    if prior is not None and (
+            prior.get("files") != wanted
+            or list(prior.get("dirs") or ()) != wanted_dirs
+            or str(prior.get("taken")) != str(taken.get("taken"))):
+        raise AbRefused("restore_failed",
+                        "the restore's record holds another take: %s"
+                        % (_restore_file(record),))
+    if prior is not None and prior.get("stage") == "done":
+        return _put_back_before(path, prior, wanted, wanted_dirs)
+    if prior is not None:
+        token = prior["token"]
+        kept = path.with_name("%s.before-b-%s" % (path.name, token))
+        new = path.with_name("%s.before-b-new-%s" % (path.name, token))
+    else:
+        token = _free_token(path)
+        kept = path.with_name("%s.before-b-%s" % (path.name, token))
+        new = path.with_name("%s.before-b-new-%s" % (path.name, token))
+        # the name is noted before anything is renamed (H-3)
+        _write_restore(record, {"schema": RESTORE_SCHEMA, "stage": "staged",
+                                "token": token, "path": str(_plain(path)),
+                                "files": wanted, "dirs": wanted_dirs,
+                                "taken": str(taken.get("taken")),
+                                "kept": str(_plain(kept)),
+                                "new": str(_plain(new))})
+    _no_link(kept, "the kept folder")
+    _no_link(new, "the new folder")
+    # a complete copy the last attempt renamed in is the restore itself
+    if not new.exists() and path.exists() and not _is_link(path):
+        in_place, in_dirs = _scan(path, "the state")
+        if _same_tree(in_place, in_dirs, wanted, wanted_dirs):
+            return _finish(path, kept, taken, wanted, wanted_dirs, record)
+    # build (or rebuild) the fresh copy whole, then check it whole
+    if new.exists():
+        staged, staged_dirs = _scan(new, "the new state")
+        if not _same_tree(staged, staged_dirs, wanted, wanted_dirs):
+            # our own partial copy, named by the record: it is rebuilt from scratch
+            try:
+                shutil.rmtree(str(new))
+            except OSError as exc:
+                raise AbRefused("restore_failed",
+                                "the partial copy cannot be cleared: %s"
+                                % (exc,)) from None
+    if not new.exists():
+        _copy_fresh(source, new, wanted, wanted_dirs)
+    fresh, fresh_dirs = _scan(new, "the new state")
+    if not _same_tree(fresh, fresh_dirs, wanted, wanted_dirs):
+        raise AbRefused("restore_failed",
+                        "the fresh copy of the state is not the snapshot's")
+    # used away, then new in; nothing is renamed twice
+    if path.exists():
+        if kept.exists():
+            raise AbRefused("restore_failed",
+                            "the state has been set aside and another folder "
+                            "stands at its name: %s" % (path,))
         try:
             os.rename(str(path), str(kept))
         except OSError as exc:
@@ -400,88 +624,44 @@ def restore_state(folder, snapshot, repo=None,
                 "restore_failed",
                 "the used state cannot be set aside, so B does not start: %s"
                 % (exc,)) from None
-    # from here the state path is a NEW folder (or one a crash left half made):
-    # nothing that already exists is written into
     try:
-        if not path.exists():
-            path.mkdir()
-        for rel in wanted_dirs:
-            (path / rel).mkdir(parents=True, exist_ok=True)
-        for rel in sorted(wanted):
-            destination = path / rel
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            if destination.exists():
-                if destination.is_file() and sha256_file(destination) == wanted[rel]:
-                    continue
-                raise AbRefused(
-                    "restore_failed",
-                    "the new state already holds %s and it is not the snapshot's"
-                    % (rel,))
-            with open(destination, "xb") as handle:
-                handle.write((source / rel).read_bytes())
-    except AbRefused:
-        raise
+        os.rename(str(new), str(path))
     except OSError as exc:
-        raise AbRefused("restore_failed",
-                        "the restore broke off: %s" % exc) from None
-    put_back, put_dirs = _scan(path, "the state")
-    if put_back != wanted or put_dirs != wanted_dirs:
-        apart = sorted(rel for rel in set(put_back) | set(wanted)
-                       if put_back.get(rel) != wanted.get(rel))
-        raise AbRefused("restore_failed",
-                        "the state put back differs at %s"
-                        % (", ".join(apart[:3]) or "its folders"))
-    answer = {"path": str(_plain(path)), "files": put_back, "dirs": put_dirs,
-              "taken": str(taken.get("taken")), "kept": str(_plain(kept))}
-    if record is not None:
-        Path(str(record) + ".restored").write_text(
-            json.dumps(answer, indent=1), encoding="utf-8")
-        # the copy that travels with the snapshot, for a downloaded artifact
-        Path(str(source) + ".restored.json").write_text(
-            json.dumps(answer, indent=1), encoding="utf-8")
-    return answer
+        raise AbRefused(
+            "restore_failed",
+            "the fresh state cannot be put in place, so B does not start: %s"
+            % (exc,)) from None
+    return _finish(path, kept, taken, wanted, wanted_dirs, record)
 
 
 def restored_record(snapshot, path, record=None) -> Dict[str, Any]:
-    """What before_b put back for this snapshot, or a refusal by name (collect)."""
+    """What before_b put back for this snapshot, or a refusal by name (collect).
+
+    The check that the state is as it was belongs before B and is written in the
+    one record beside the runs; B may write in the state afterwards, so this
+    reads that record only -- never the live folder (S4-O23 H-1). The copies
+    that used to travel beside the snapshot are gone: a forged one proved a
+    restore that never happened (H-2).
+    """
     source = _plain(snapshot)
-    named = Path(str(record) + ".restored") if record is not None else None
-    if named is None or not named.is_file():
-        travel = Path(str(source) + ".restored.json")
-        if travel.is_file():
-            named = travel
-        else:
-            raise AbRefused("restore_failed",
-                            "no restore was recorded beside the run record for %s"
-                            % source)
-    try:
-        answer = json.loads(named.read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError):
-        raise AbRefused("restore_failed", "the restore's record cannot be read")
-    if not isinstance(answer, dict) or not _same(answer.get("path") or "", path) \
-            or not isinstance(answer.get("files"), dict):
-        raise AbRefused("restore_failed", "the restore's record names another folder")
-    # a downloaded artifact re-homes the run records, so the take's copy that
-    # travelled with the snapshot is what a collect can still read; the restore
-    # itself required the copy beside the run record (S4-O15 B-4)
-    try:
-        taken = _record(record, path, source)
-    except AbRefused:
-        travel = Path(str(source) + ".take.json")
-        if not travel.is_file():
-            raise
-        try:
-            taken = json.loads(travel.read_text(encoding="utf-8-sig"))
-        except (OSError, ValueError):
-            raise AbRefused("restore_failed",
-                            "the take's record cannot be read") from None
-    if answer["files"] != taken["files"] \
-            or list(answer.get("dirs") or ()) != list(taken.get("dirs") or ()):
-        raise AbRefused("restore_failed", "the restore put back another state")
-    here, here_dirs = _scan(Path(path), "the state")
-    if here != answer["files"] or here_dirs != list(answer.get("dirs") or ()):
+    if record is None:
         raise AbRefused("restore_failed",
-                        "the state has moved since it was put back")
+                        "no restore record is named beside the run records, so no "
+                        "restore can be shown")
+    answer = _restore_doc(record, path)
+    if answer is None:
+        raise AbRefused("restore_failed",
+                        "no restore was recorded beside the run record for %s"
+                        % source)
+    if answer.get("stage") != "done":
+        raise AbRefused("restore_failed",
+                        "the restore's record stopped before it was finished: %s"
+                        % (_restore_file(record),))
+    taken = _record(record, path, source)
+    if answer.get("files") != taken["files"] \
+            or list(answer.get("dirs") or ()) != list(taken.get("dirs") or ()) \
+            or str(answer.get("taken")) != str(taken.get("taken")):
+        raise AbRefused("restore_failed", "the restore put back another state")
     return answer
 
 

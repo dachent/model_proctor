@@ -444,8 +444,11 @@ def _act(spec, stage):
             taken = ab_files.take_state(path, snapshot, repo, record)
             return "%d file(s) taken to %s" % (len(taken["files"]), snapshot)
         put_back = ab_files.restore_state(path, snapshot, repo, record)
-        return "%d file(s) put back (the used folder is kept at %s)" % (
-            len(put_back["files"]), put_back.get("kept") or "beside the state")
+        kept = put_back.get("kept")
+        return "%d file(s) put back (%s)" % (
+            len(put_back["files"]),
+            "the used folder is kept at %s" % kept if kept
+            else "no used folder was there")
     except sprint_ab.AbRefused as exc:
         raise Refused("ab_state_unsafe" if exc.code == "state_unsafe" else
                       "ab_" + exc.code, exc.detail) from None
