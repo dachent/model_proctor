@@ -65,13 +65,8 @@ MOVE = os.replace
 
 
 def _norm(path):
-    """One spelling of a path: extended prefix, 8.3 names, case and links."""
-    text = os.path.abspath(str(path))
-    if text.startswith("\\\\?\\"):
-        text = text[4:]
-        if text[:4].upper() == "UNC\\":
-            text = "\\\\" + text[4:]
-    return os.path.normcase(os.path.realpath(text))
+    """One spelling of a path: the sweeper's own key (extended prefix, 8.3, case)."""
+    return sweeper.path_key(path)
 
 
 def _same(one, two):
@@ -347,6 +342,26 @@ def _areas(governor, table):
     return (roots, wt_root), outside
 
 
+def _declared(governor):
+    """The environment `paths` reads, with the governor's own roots declared.
+
+    A class root pointed at the governor's state, custody, spool or release
+    folder is refused even when the environment names no such root: the config
+    is a declaration too, and `assert_sweepable` compares both with the one
+    path key (S4-O32 Q-3).
+    """
+    environ = dict(os.environ)
+    own = (("state", getattr(governor, "state", None)),
+           ("custody", getattr(governor, "custody", None)),
+           ("gov", getattr(governor, "gov", None)),
+           ("spool", getattr(governor, "spool", None)),
+           ("sessions", getattr(governor, "sessions_root", None)))
+    for key, value in own:
+        if value:
+            environ["BVH_PATH_" + key.upper()] = str(value)
+    return environ
+
+
 def run(governor, *, now=None, keep_days=None):
     """Sweep the class roots this governor owns; never raises past a fault."""
     import paths
@@ -381,7 +396,8 @@ def run(governor, *, now=None, keep_days=None):
                           % (str(exc)[:200],),
                 "moved": [], "kept": [], "named": [], "roots": []}
     held_ids = {str(one.lease_id) for one in leases}
-    table = paths.roots()
+    environ = _declared(governor)
+    table = paths.roots(environ)
     planned, outside = _areas(governor, table)
     body = {"state": "swept", "moved": [], "kept": [], "named": [],
             "roots": [], "outside": outside, "trash": None}
@@ -392,7 +408,7 @@ def run(governor, *, now=None, keep_days=None):
     roots, wt_root = planned
     body["trash"] = str(Path(wt_root) / ".trash")
     try:
-        sweeper.assert_sweepable(wt_root)
+        sweeper.assert_sweepable(wt_root, environ)
     except sweeper.SweepRefused as exc:
         body["state"] = "held"
         body["named"].append(
@@ -409,7 +425,7 @@ def run(governor, *, now=None, keep_days=None):
         body["roots"].append(row)
         row["state"] = "swept"
         try:
-            sweeper.assert_sweepable(root)
+            sweeper.assert_sweepable(root, environ)
         except sweeper.SweepRefused as exc:
             row["state"] = "held"
             row["code"] = exc.reason

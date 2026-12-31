@@ -93,8 +93,25 @@ def extended_path(path):
     return "\\\\?\\" + text
 
 
+def path_key(path):
+    """The one spelling of a path, for every comparison the sweep makes.
+
+    The extended prefix is removed (`\\\\?\\UNC\\` folds back to `\\\\`), the
+    longest existing prefix is resolved to its canonical spelling -- 8.3 names
+    and links included -- and the key is case-folded with the Windows rule. So
+    `C:\\w\\a`, `\\\\?\\C:\\w\\a`, `c:/w/a` and the short `C:\\LONGFO~1\\a` are
+    one key. A string to compare, never one to create.
+    """
+    text = os.path.abspath(str(path))
+    if text.startswith("\\\\?\\"):
+        text = text[4:]
+        if text[:4].upper() == "UNC\\":
+            text = "\\\\" + text[4:]
+    return os.path.normcase(os.path.realpath(text))
+
+
 def _norm(path):
-    return os.path.normcase(os.path.abspath(str(path)))
+    return path_key(path)
 
 
 def is_reparse_point(path):
@@ -332,47 +349,38 @@ def assert_sweepable(root, environ=None):
     `paths`'s `wt`, `cache`, `sessions`, `sandbox`; a drive root; the user
     profile; a cloud-synced folder; and a folder that *contains* another
     declared root (a class root at C:/Dev would hand the sweeper the
-    governor's folders).
+    governor's folders). Every one of those comparisons uses `path_key`, so an
+    extended-path or short spelling of a root is the root it is (S4-O32 Q-3).
     """
     root = Path(root)
     paths = _paths_module()
     table = paths.roots(environ)
-    canon = Path(os.path.realpath(str(root)))
-    declared = {key: Path(os.path.realpath(str(table[key])))
-                for key in SWEEPABLE_CLASSES}
-    if not any(os.path.normcase(str(canon)) == os.path.normcase(str(place))
-               for place in declared.values()):
+    canon = path_key(root)
+    declared = {key: path_key(table[key]) for key in SWEEPABLE_CLASSES}
+    if not any(canon == place for place in declared.values()):
         raise SweepRefused(root, "not_a_class_root")
     # A root that is another declared root as well is ambiguous: pointing
     # `cache` at `custody` would make custody ephemeral (S4-O18 D-4). Exactly
     # one declared root may name this folder, and it is the class root.
-    aliases = sorted(
-        key for key, place in table.items()
-        if os.path.normcase(os.path.realpath(str(place)))
-        == os.path.normcase(str(canon)))
+    aliases = sorted(key for key, place in table.items()
+                     if path_key(place) == canon)
     if len(aliases) != 1:
         raise SweepRefused(root, "is_another_root:" + ",".join(aliases))
-    if os.path.normcase(str(canon)) == os.path.normcase(
-            os.path.realpath(os.path.splitdrive(str(canon))[0] + os.sep)):
+    if canon == path_key(os.path.splitdrive(canon)[0] + os.sep):
         raise SweepRefused(root, "drive_root")
-    profile = os.path.realpath(os.path.expanduser("~"))
-    if os.path.normcase(str(canon)) == os.path.normcase(profile):
+    if canon == path_key(os.path.expanduser("~")):
         raise SweepRefused(root, "user_profile")
-    lowered = str(canon).lower()
     for marker in _CLOUD_MARKERS:
-        if marker in lowered:
+        if marker in canon:
             raise SweepRefused(root, "cloud_synced")
     for key, place in table.items():
         if key == "harness_root":
             continue
-        place_real = Path(os.path.realpath(str(place)))
-        if os.path.normcase(str(place_real)) == os.path.normcase(str(canon)):
+        place_key = path_key(place)
+        if place_key == canon:
             continue
-        try:
-            place_real.relative_to(canon)
-        except ValueError:
-            continue
-        raise SweepRefused(root, f"contains_declared_root:{key}")
+        if place_key.startswith(canon.rstrip(os.sep) + os.sep):
+            raise SweepRefused(root, f"contains_declared_root:{key}")
     # The guard compares real paths (so a symlinked root cannot slip past it)
     # but the sweep works on the path it was given: rewriting it to the
     # realpath would also rewrite every report row and 8.3-vs-long names.

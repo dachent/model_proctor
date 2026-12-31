@@ -219,6 +219,66 @@ class Q1Sessions(SweepCase):
         self.assertIn(str(free), moved_paths(report), report)
 
 
+class Q3Key(SweepCase):
+    """Q-3: one path key for every comparison, the guard included."""
+
+    def keep_env(self, **values):
+        saved = {name: os.environ.get(name) for name in values}
+        for name, value in values.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+
+        def restore():
+            for name, value in saved.items():
+                if value is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = value
+        self.addCleanup(restore)
+
+    def test_a_class_root_at_custody_by_an_extended_path_is_refused(self):
+        custody = self.roots.custody
+        stale = folder(custody, "ev-ext-custody")
+        self.keep_env(BVH_PATH_CUSTODY=str(custody),
+                      BVH_PATH_CACHE="\\\\?\\" + str(custody))
+        governor = self.world()
+        report = self.classes_of(governor)
+        self.assertTrue(stale.is_dir(), report)
+        self.assertTrue(any("is_another_root" in str(row.get("code"))
+                            for row in report["named"]), report)
+
+    def test_a_class_root_at_the_governors_custody_is_refused(self):
+        custody = self.roots.custody
+        stale = folder(custody, "ev-unset-env")
+        self.keep_env(BVH_PATH_CUSTODY=None, BVH_PATH_CACHE=str(custody))
+        governor = self.world()
+        report = self.classes_of(governor)
+        self.assertTrue(stale.is_dir(), report)
+        self.assertTrue(any("is_another_root" in str(row.get("code"))
+                            or "contains_declared_root" in str(row.get("code"))
+                            for row in report["named"]), report)
+
+    def test_a_short_spelling_of_the_custody_is_the_custody(self):
+        import ctypes
+        custody = self.roots.custody
+        buffer = ctypes.create_unicode_buffer(600)
+        written = ctypes.windll.kernel32.GetShortPathNameW(
+            str(custody), buffer, len(buffer))
+        if not written or os.path.normcase(buffer.value) == os.path.normcase(
+                str(custody)):
+            self.skipTest("this volume hands no 8.3 spelling for the folder")
+        stale = folder(custody, "ev-short-custody")
+        self.keep_env(BVH_PATH_CUSTODY=str(custody),
+                      BVH_PATH_CACHE=buffer.value)
+        governor = self.world()
+        report = self.classes_of(governor)
+        self.assertTrue(stale.is_dir(), report)
+        self.assertTrue(any("is_another_root" in str(row.get("code"))
+                            for row in report["named"]), report)
+
+
 class Q2Trash(SweepCase):
     """Q-2: `.trash` is no entry — not planned, not counted against the cap."""
 
