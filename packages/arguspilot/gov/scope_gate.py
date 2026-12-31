@@ -183,14 +183,21 @@ def scope_drift(governor, target, register, cache=None, report=None):
         if verdict == "held":
             return (SCOPE_UNPINNED, "manifest", why)
         if report is not None:
+            fact = {"code": "g0_unpinned", "subject": "manifest",
+                    "detail": why}
+            # M-5: the tick's own report is what survives a tick (the dispatch
+            # body is replaced after the gate runs); the dispatch copy stays
+            # for the gate's direct callers, whose report is the dispatch body
+            named = getattr(report, "named", None)
+            if isinstance(named, list):
+                named.append(dict(fact))
             facts = getattr(report, "dispatch", None)
             if not isinstance(facts, dict):
                 facts = {}
                 report.dispatch = facts
-            named = facts.setdefault("named", [])
-            if isinstance(named, list):
-                named.append({"code": "g0_unpinned", "subject": "manifest",
-                              "detail": why})
+            dispatch_named = facts.setdefault("named", [])
+            if isinstance(dispatch_named, list):
+                dispatch_named.append(dict(fact))
         return None
     scopes = pin.get("scopes") or {}
     if not isinstance(scopes, dict) or not scopes:

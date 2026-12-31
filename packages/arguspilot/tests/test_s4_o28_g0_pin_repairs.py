@@ -340,5 +340,19 @@ class M4Files(TickCase):
         self.assertEqual(self.started(report), ["t-1"], report.dispatch)
 
 
+class M5Named(TickCase):
+    """M-5: the `g0_unpinned` fact survives in the tick's own report."""
+
+    def test_the_free_answer_is_named_in_the_tick_report(self):
+        self.seed_base({})
+        report = self.run_tick()
+        self.assertEqual(self.started(report), ["t-1"], report.dispatch)
+        named = [one for one in report.named
+                 if isinstance(one, dict)
+                 and one.get("code") == "g0_unpinned"]
+        self.assertTrue(named, report.named)
+        self.assertEqual(named[0]["subject"], "manifest", named[0])
+
+
 if __name__ == "__main__":
     unittest.main()
