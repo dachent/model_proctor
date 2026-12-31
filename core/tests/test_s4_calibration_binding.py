@@ -171,7 +171,9 @@ class SampleIds(Base):
         record["samples"].append(dict(record["samples"][0]))
         with self.assertRaises(self.mod.GateRefused) as caught:
             self.verdict(record)
-        self.assertEqual(caught.exception.code, "calibration_sample_duplicate")
+        self.assertEqual(caught.exception.code,
+                         "calibration_sample_contradiction")
+        self.assertIn("twice", caught.exception.detail)
 
 
 class GateModule(Base):

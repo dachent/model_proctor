@@ -271,7 +271,7 @@ def evaluate(record, base_dir=None, corpus_path=None):
                                   f"two verdicts")
             # L-2: one artifact appears once, even with the same verdicts. A
             # duplicate folded into a dict hid a forged source.
-            raise GateRefused("calibration_sample_duplicate",
+            raise GateRefused("calibration_sample_contradiction",
                               f"{gate}: {sample['artifact_id']!r} appears twice")
         seen[sample["artifact_id"]] = (sample["platform"], sample["local"])
         if sample["platform"] == "rejected" and sample["local"] == "accepted":
