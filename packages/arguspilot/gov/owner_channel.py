@@ -1436,14 +1436,15 @@ def _left_to_the_scope_reader(act, item):
 
 
 def _scope_reader_covers(item):
-    """Does this item read its ticket's **tracker** thread for SCOPE? (W-3)
+    """Is this item the ticket's own SCOPE reader? (W-3, AK-8)
 
-    The decision is per channel: a pull request's item reads the PR's own
-    comments (`code_host`), and an incident takes only CLOSE; neither is the
-    ticket's scope reader.
+    Only the `scope:<ticket>` item reads a ticket's thread for SCOPE from its
+    **own** floor (the ticket's first comment). A pull request reads its own
+    comments on the code host, an incident takes only CLOSE, and a hold or an
+    ask reads its thread from its own opening: none of them hides a scope line
+    written before that opening -- the ticket's reader has it.
     """
-    return ((item.get("channel") or "tracker") == "tracker"
-            and item["kind"] in ACTS["SCOPE"])
+    return item["kind"] == "scope"
 
 
 def _watched_tickets(governor):
