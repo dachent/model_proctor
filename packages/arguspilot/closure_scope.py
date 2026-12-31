@@ -466,7 +466,8 @@ def _frozen_files():
         return _FROZEN_CACHE[0]
     try:
         import interface_freeze
-        _FROZEN_CACHE.append(tuple(interface_freeze.PARTS))
+        _FROZEN_CACHE.append(
+            tuple(_normal_path(one) for one in interface_freeze.PARTS))
     except Exception as exc:                   # noqa: BLE001 - named, not skipped
         raise ScopeRefused(
             "dispatch", ifc.SCHEMA_REFUSED,
@@ -474,9 +475,22 @@ def _frozen_files():
     return _FROZEN_CACHE[0]
 
 
+def _normal_path(rel):
+    """One spelling of a changed path or a scope entry (W-2).
+
+    Case, `./` and a doubled separator are not a different path: every rule
+    that reads a path compares this text, so `CONFTEST.PY`, `./conftest.py`,
+    `core//state_schema.py` and `core/state_schema.py` are one name. A scope
+    entry keeps its glob characters; only its spelling is normalised.
+    """
+    text = str(rel if rel is not None else "").replace("\\", "/")
+    parts = [part for part in text.split("/") if part not in ("", ".")]
+    return "/".join(parts).lower()
+
+
 def _protected_path(rel):
     """A path a wildcard may not reach: verification, a workflow or a frozen file."""
-    text = str(rel).replace("\\", "/")
+    text = _normal_path(rel)
     if decisions.is_verification_affecting(text):
         return True
     if text.startswith(".github/workflows/"):
@@ -486,9 +500,9 @@ def _protected_path(rel):
 
 def _named_literally(rel, paths):
     """Is `rel` one of the scope's own entries, with no glob in that entry?"""
-    text = str(rel).replace("\\", "/").strip().lower()
+    text = _normal_path(rel)
     for one in paths:
-        entry = str(one).replace("\\", "/").strip().lower()
+        entry = _normal_path(one)
         if any(char in entry for char in "*?"):
             continue
         if entry == text:

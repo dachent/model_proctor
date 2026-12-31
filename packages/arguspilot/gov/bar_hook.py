@@ -90,7 +90,7 @@ class Hook:
                  state_path=None, settle=60, check_authors=None,
                  reports=None, conn=None, ledger=None, train=None,
                  verdict=None, registered_branch="", path_classes=None,
-                 tickets=None, checkout=None):
+                 tickets=None, checkout=None, lanes=None):
         if not isinstance(account, str) or not account.strip():
             raise HookRefused("build", ifc.ARGUMENT_MISSING,
                               "the bar needs the account it approves as")
@@ -120,6 +120,9 @@ class Hook:
         self.registered_branch = str(registered_branch or "")
         self.path_classes = path_classes
         self.tickets = tuple(str(one) for one in (tickets or ()) if one)
+        #: W-2: the lane's branch -> its ticket, from the governor's targets, so
+        #: a head whose texts name no ticket is judged by its lane's ticket.
+        self.lanes = dict(lanes or {})
         self.checkout = checkout
         self._seen = []
         self.pending_revokes = []
@@ -784,7 +787,7 @@ class Hook:
                 return str(ticket)
         return None
 
-    def _scope(self, bar):
+    def _scope(self, bar, pr=None):
         """J-c's `closure_scope.dispatch_verdict`, over the PR's own change set.
 
         The bar holds the diff, the head's texts and the register, so the ticket's
@@ -794,6 +797,11 @@ class Hook:
         has no ruled paths, and the bar refuses by that name instead of judging
         no scope. An empty change set is not passed as an empty list: the diff
         was already refused (`diff_unread`) if it could not be read.
+
+        W-2: the ticket is the head's own when its texts name one; else the
+        ticket of the lane whose branch is the head's (`step/<lane>`, the
+        governor's targets); else a named refusal -- a PR with no ticket is never
+        approved with no scope.
         """
         import closure_scope
         import refusal
@@ -802,8 +810,15 @@ class Hook:
         if texts is None or changed is None:
             return None, None
         ticket = self._ticket(texts)
+        if ticket is None and pr is not None:
+            ticket = self.lanes.get(str(getattr(pr, "head_ref", "") or ""))
         if ticket is None:
-            return None, None
+            return refusal.make(
+                "scope_ticket_missing", str(getattr(pr, "number", "") or ""),
+                "the head's texts name none of the project's tickets and its "
+                "branch %r names no lane of the project: no scope can be ruled, "
+                "so nothing is approved"
+                % (str(getattr(pr, "head_ref", "") or ""),)), None
         joined = "\n".join(str(text or "") for _source, text in texts)
         try:
             answer = closure_scope.dispatch_verdict(
@@ -913,7 +928,7 @@ class Hook:
             verdict = evaluator.evaluate(read, bar)
             approved, codes = verdict.approved, verdict.codes
             read_for = read
-        scope_reason, scope_answer = self._scope(bar)
+        scope_reason, scope_answer = self._scope(bar, pr)
         if scope_reason is not None:
             # J-c's call: the PR's own diff against the owner's ruled scope of
             # its ticket. A refusal here is the bar's, before any write.
@@ -1168,6 +1183,7 @@ def build(config, *, host=None, writer=None, page=None, posted=None,
                 train=train, verdict=_verdict_reader(body, conn),
                 registered_branch=registered,
                 path_classes=path_classes, tickets=_tickets_reader(body)(),
+                lanes=_lanes_reader(config)(),
                 checkout=body.get("repo_checkout") or (config or {}).get(
                     "repo_checkout"))
     hook._load()
@@ -1267,6 +1283,34 @@ def _tickets_reader(body):
         loaded = project_config.load(source)
         keys = (loaded.get("selection") or {}).get("keys") or ()
         return tuple(str(one) for one in keys if one)
+    return read
+
+
+def _lanes_reader(config):
+    """The lane's branch -> its ticket, from the governor's own targets (W-2).
+
+    A target's lane is placed on `step/<lane>` (the one spelling
+    `lane_workspace.branch_of` writes), so a head whose own texts name no ticket
+    is judged by the ticket of the lane whose branch it is.
+    """
+    def read():
+        import lane_workspace
+        out = {}
+        for one in (config or {}).get("targets") or ():
+            if not isinstance(one, dict):
+                continue
+            lane = one.get("lane")
+            ticket = one.get("tracker_ticket")
+            if not isinstance(lane, str) or not lane.strip():
+                continue
+            if not isinstance(ticket, str) or not ticket.strip():
+                continue
+            try:
+                branch = lane_workspace.branch_of(lane)
+            except Exception:                  # noqa: BLE001 - not a lane
+                continue
+            out[branch] = ticket.strip()
+        return out
     return read
 
 
