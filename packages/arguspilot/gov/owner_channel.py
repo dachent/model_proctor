@@ -1414,17 +1414,16 @@ def _code_repo(governor):
 
 
 def _merge_moment(text):
-    """A time with its zone as an aware UTC moment, or None."""
+    """A time with its zone as one aware UTC moment, or None (MRG-4).
+
+    The zone is required (an expiry without one is a moment nobody named), and
+    the time itself is read by the owner channel's one reader (`_moment`), so
+    `+0000` and `+00:00` are the same instant here and everywhere else (AK-11).
+    """
     value = str(text or "").strip()
-    if value.endswith("Z"):
-        value = value[:-1] + "+00:00"
-    try:
-        moment = datetime.fromisoformat(value)
-    except ValueError:
+    if re.search(r"(?:[zZ]|[+-][0-9]{2}:?[0-9]{2})$", value) is None:
         return None
-    if moment.tzinfo is None:
-        return None
-    return moment.astimezone(timezone.utc).replace(microsecond=0)
+    return _moment(value)
 
 
 def _merge_expiry(stamp, at):
@@ -1436,7 +1435,7 @@ def _merge_expiry(stamp, at):
             "a merge grant's UNTIL is a time with its zone "
             "(YYYY-MM-DDTHH:MM:SSZ or a +HH:MM offset); %r is not"
             % (stamp,))
-    now = _merge_moment(at)
+    now = _moment(at)
     if now is None:
         raise ifc.InterfaceRefused(
             INTERFACE, "grant_merge", ifc.ADAPTER_UNKNOWN,
@@ -1485,6 +1484,7 @@ def _base_names(governor):
 
 def _merge_grant(governor, act, item, comment, channel, at, suffix):
     """AUT-1#2: one typed merge grant, scoped to the pull request's own head."""
+    import pr_words
     import refusal as bar_refusal
     import refs
     repo = _code_repo(governor)
@@ -1502,6 +1502,12 @@ def _merge_grant(governor, act, item, comment, channel, at, suffix):
             "zone>`; this line does not")
     expires = _merge_expiry(stamp, at)
     view = _pr_now(governor, number)
+    if not pr_words.is_open(getattr(view, "state", "")):
+        # AK-11: a closed or merged pull request takes no merge, so no grant
+        raise ifc.InterfaceRefused(
+            INTERFACE, "grant_merge", ifc.REQUEST_INVALID,
+            "the pull request is %r: a merge grant is issued only while it is "
+            "open" % (getattr(view, "state", ""),))
     if str(getattr(view, "head_sha", "") or "") != head:
         raise ifc.InterfaceRefused(
             INTERFACE, "grant_merge", ifc.REQUEST_INVALID,
