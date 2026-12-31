@@ -1615,7 +1615,13 @@ class JiraTrackerAdapter:
                 "JiraTrackerAdapter", "principal_account", ifc.ADAPTER_REFUSED,
                 "the declared tracker_principal %r is not the account the "
                 "platform answers (%r)" % (declared, answered))
-        self._principal_cache = answered or declared
+        if not answered:
+            # a failed or empty "myself" is `unknown`, not an answer, and is not
+            # remembered: the next call asks the platform again, so a transient
+            # 503 does not hold every fresh ticket for the process's life. A
+            # declared name never stands alone (it may only confirm the answer).
+            return ""
+        self._principal_cache = answered
         return self._principal_cache
 
     def _myself(self):
