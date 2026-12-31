@@ -1586,6 +1586,8 @@ class Governor:
             return {"sid": sid, "state": "already_closed", "at": stamp}
         trace = state_schema.open_trace(trace_path)
         try:
+            import dispatch
+            dispatch.note_prompts_into(trace, conn, sid, log_path, at=stamp)
             owner_input.capture(trace, sid, log_path, at=stamp, final=True)
         finally:
             trace.close()

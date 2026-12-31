@@ -1548,7 +1548,8 @@ def _first_prompt(governor, lane, sid, at=None):
     # so a steer that arrives mid-turn finds the prompt it answers and a lost
     # reply leaves the row the retry will use (the id is the prompt's identity).
     _note_prompt(governor, lane, sid, prompt_id, "start", at,
-                 order_digest=order["digest"], order_file=order["file"])
+                 order_digest=order["digest"], order_file=order["file"],
+                 text=order["text"])
     ok, sent = _guarded("prompt %s" % sid, governor.host.prompt, sid,
                         order["text"], prompt_id)
     if not ok:
@@ -1604,7 +1605,7 @@ def note_prompts_into(trace, conn, sid, log_path, at=None):
         if not isinstance(body, dict) or str(body.get("sid")) != str(sid):
             continue
         prompt_id = body.get("prompt_id")
-        digest = by_id.get(str(prompt_id))
+        digest = body.get("text_sha256") or by_id.get(str(prompt_id))
         if not prompt_id or not digest:
             continue
         owner_input.record_prompt(trace, str(prompt_id), str(sid), None,
@@ -1614,7 +1615,7 @@ def note_prompts_into(trace, conn, sid, log_path, at=None):
 
 
 def _note_prompt(governor, lane, sid, prompt_id, kind, at=None, *,
-                 order_digest=None, order_file=None):
+                 order_digest=None, order_file=None, text=None):
     """One prompt, recorded: the fact a lane's first prompt is asked of (X1).
 
     A start's note carries the order's own digest and file, so the text a lane
@@ -1627,6 +1628,9 @@ def _note_prompt(governor, lane, sid, prompt_id, kind, at=None, *,
         body["order_digest"] = order_digest
     if order_file:
         body["order_file"] = str(order_file)
+    if text is not None:
+        import owner_input
+        body["text_sha256"] = owner_input.text_hash(str(text))
     revision = governor.store().current_revision(conn, "prompt", lane)
     try:
         governor.store().append(conn, ifc.Event(
@@ -1769,7 +1773,7 @@ def _wake(governor, target, view, reason, stamp, model=None):
     # LED-6: the wake's prompt is in its record before the send (as the start's).
     _note_prompt(governor, target.lane, view.session_id, prompt_id, "wake",
                  stamp, order_digest=record.get("order_digest"),
-                 order_file=record.get("order_file"))
+                 order_file=record.get("order_file"), text=text)
     ok, sent = _guarded("wake %s" % target.lane, governor.host.wake,
                         view.session_id, text,
                         prompt_id, lane=target.lane, slot_key=slot_key,
