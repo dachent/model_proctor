@@ -46,12 +46,16 @@ CLASS_CAPS = {
 }
 
 # Plan 3.4 lifetimes, in seconds.
+#: D3 trace: a session's trace db, and the session folder that holds it.
+_TRACE_TTL_S = 14 * 86400
+
 CLASS_TTL_S = {
     "wt": 7 * 86400,
     "cache": 7 * 86400,
-    "session": 7 * 86400,
+    "session": 7 * 86400,        # D4 ephemeral: sessions/<sid>/{tmp,logs,out}
+    "sessions": _TRACE_TTL_S,    # D3: the folder holds its session's trace
     "sandbox": 7 * 86400,
-    "trace": 14 * 86400,
+    "trace": _TRACE_TTL_S,
 }
 
 _SKIP_NAMES = (".bvh-probe-",)

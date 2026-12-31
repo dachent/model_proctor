@@ -46,6 +46,7 @@ from pathlib import Path
 import interfaces as ifc
 import lease_store
 import sweeper
+import upkeep
 
 #: The classes this module sweeps, in the sweeper's own list.
 CLASSES = sweeper.SWEEPABLE_CLASSES
@@ -138,6 +139,37 @@ def _leased(entry, leases):
     for scope in _lease_paths(leases):
         if _within(entry, scope) or _within(scope, entry):
             return "a held lease names %s" % (scope,)
+    return None
+
+
+def _session_rows(governor):
+    """The sessions table as the sweep reads it: sid -> state and lease id."""
+    conn = governor.store().connection()
+    return {row["sid"]: {"state": row["state"], "lease_id": row["lease_id"]}
+            for row in conn.execute(
+                "SELECT sid, state, lease_id FROM sessions").fetchall()
+            if row["sid"]}
+
+
+def _session_keeps(entry, sessions, held_ids):
+    """Why the sessions row of this folder keeps it, or None (S4-O32 Q-1).
+
+    The folder is `<sid>`, and the sessions table is what says whether that
+    session is over: not an ended state, or the session's own lease still held.
+    The lease is looked up by the row's `lease_id`, never by the spelling of a
+    lease's scope -- the shipped start's session lease names `<lane>/<hex>`, not
+    the sid, and it still holds the session it was taken for.
+    """
+    name = Path(entry).name
+    row = sessions.get(name)
+    if row is None:
+        return None
+    state = str(row.get("state") or "")
+    if state not in upkeep.ENDED:
+        return "session %s is not ended (%s)" % (name, state or "no state")
+    lease_id = row.get("lease_id")
+    if lease_id and str(lease_id) in held_ids:
+        return "a lease of session %s is held (%s)" % (name, lease_id)
     return None
 
 
@@ -340,6 +372,15 @@ def run(governor, *, now=None, keep_days=None):
                 "detail": "the lease store cannot be read: %s"
                           % (str(exc)[:200],),
                 "moved": [], "kept": [], "named": [], "roots": []}
+    try:
+        sessions = _session_rows(governor)
+    except Exception as exc:                  # noqa: BLE001 - held, never fine
+        return {"state": "held",
+                "code": getattr(exc, "code", None) or type(exc).__name__,
+                "detail": "the sessions table cannot be read: %s"
+                          % (str(exc)[:200],),
+                "moved": [], "kept": [], "named": [], "roots": []}
+    held_ids = {str(one.lease_id) for one in leases}
     table = paths.roots()
     planned, outside = _areas(governor, table)
     body = {"state": "swept", "moved": [], "kept": [], "named": [],
@@ -406,6 +447,8 @@ def run(governor, *, now=None, keep_days=None):
                 why = "a link or junction is never followed"
             elif _leased(entry, leases):
                 why = _leased(entry, leases)
+            elif name == "sessions":
+                why = _session_keeps(entry, sessions, held_ids)
             elif name == "wt":
                 why = _worktree_keeps(entry)
             if why is not None:
