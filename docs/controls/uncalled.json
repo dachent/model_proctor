@@ -76,10 +76,6 @@
    "group": "A",
    "why": ""
   },
-  "core/grant_register.py::import_rulings": {
-   "group": "A",
-   "why": ""
-  },
   "core/grant_register.py::incident_close_channel": {
    "group": "B",
    "why": "informational capability helper (CARRY S1b)"
@@ -96,19 +92,7 @@
    "group": "A",
    "why": ""
   },
-  "core/grant_register.py::record_relay": {
-   "group": "KNOWN",
-   "why": "Known already (`RUN-2#4`: relays / relay_conflict)"
-  },
-  "core/grant_register.py::relay_conflict_for": {
-   "group": "KNOWN",
-   "why": "Known already (`RUN-2#4`: relays / relay_conflict)"
-  },
   "core/grant_register.py::relays": {
-   "group": "KNOWN",
-   "why": "Known already (`RUN-2#4`: relays / relay_conflict)"
-  },
-  "core/grant_register.py::resolve_conflict": {
    "group": "KNOWN",
    "why": "Known already (`RUN-2#4`: relays / relay_conflict)"
   },
@@ -152,10 +136,6 @@
    "group": "B",
    "why": "metadata accessor over INTERFACE_METHODS"
   },
-  "core/interfaces.py::record_relay": {
-   "group": "KNOWN",
-   "why": "Known already (`RUN-2#4` refusing stub)"
-  },
   "core/interfaces.py::render_next": {
    "group": "B",
    "why": "rendering helper (ops.py emits JSON)"
@@ -187,10 +167,6 @@
   "core/ledger.py::bind_run": {
    "group": "FALSE_POSITIVE",
    "why": "called via getattr(ledger, 'bind_run', None) at packages/arguspilot/gov/dispatch.py:2296"
-  },
-  "core/ledger.py::import_manifest": {
-   "group": "A",
-   "why": ""
   },
   "core/ledger.py::record_ab_item": {
    "group": "B",
@@ -245,10 +221,6 @@
    "why": ""
   },
   "core/owner_input.py::mark_unread": {
-   "group": "A",
-   "why": ""
-  },
-  "core/owner_input.py::record_prompt": {
    "group": "A",
    "why": ""
   },
@@ -505,6 +477,10 @@
    "why": "this scan's own hit; the reader's pass does not name it"
   },
   "packages/arguspilot/gov/dispatch.py::ask_after_close": {
+   "group": "B",
+   "why": "this scan's own hit; the reader's pass does not name it"
+  },
+  "packages/arguspilot/gov/dispatch.py::note_prompts_into": {
    "group": "B",
    "why": "this scan's own hit; the reader's pass does not name it"
   },
