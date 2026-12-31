@@ -15,11 +15,13 @@ A config cannot carry a Python callable — it is JSON — so nothing here is ta
 from it but names, refs, the account and the registered sprint branch. Each tick
 the hook does the drift read (pages through `gov/pages`, once per condition), one
 decide per open PR — for a PR into `main`, the sprint's admission through
-`bar/admission.check` and the A/B verdict the store states — the approval through
-the governor's `RemoteWriter` and gate, the revocation of every approval of ours
-whose decision now refuses (on another head or on this one), and the page for a
-PR merged at a head this hook never evaluated. A revoke that did not answer is
-kept and retried until the host shows it gone.
+`bar/admission.check` and the A/B verdict the store states — the ticket's open
+council findings listed on the PR as information (COU-4: they never withhold,
+grant or withdraw an approval), the approval through the governor's
+`RemoteWriter` and gate, the revocation of every approval of ours whose decision
+now refuses (on another head or on this one), and the page for a PR merged at a
+head this hook never evaluated. A revoke that did not answer is kept and retried
+until the host shows it gone.
 """
 import json
 import os
@@ -977,6 +979,10 @@ class Hook:
             entry["scope"] = scope_answer
         elif scope_reason is not None:
             entry["scope"] = scope_reason.as_dict()
+        # COU-4: the ticket's open council findings go on the request as
+        # information, before the approval and beside it. Nothing here reaches
+        # `approved`: a finding never withholds, grants or withdraws one.
+        entry["findings"] = self._findings(pr, bar.get("texts"))
         held = self.reliance.get((number, head)) if head else None
         relied = self._reliance_grants(bar.get("texts")) if head else {
             "state": "read", "grants": []}
@@ -1031,6 +1037,56 @@ class Hook:
                 self._revoke(number, "head_moved" if head_at != getattr(pr, "head_sha", "")
                              else "approval_revoked", entry, head_at)
         return entry
+
+    def _findings(self, pr, texts):
+        """COU-4: the ticket's open council findings, listed on the request.
+
+        Information for the owner's merge decision and nothing else: the write is
+        `approval.post_findings`', and nothing here reaches `approved` -- a
+        finding never withholds, grants or withdraws an approval (owner ruling).
+        The list is the ticket's, the one the head's own texts name, and only its
+        source `council`: another source's finding is not a council's word.
+        `post_findings` keys a list by its head and its content, so a second tick
+        posts nothing new, a changed list is another object, and a closed finding
+        leaves the list. A store that cannot be read, and a post that failed, are
+        named here and asked again on the next tick; a read that failed is never
+        posted as "no findings" (CLO-3, D4).
+        """
+        import approval
+        ticket = self._ticket(texts)
+        if ticket is None:
+            return {"state": "no_ticket"}
+        try:
+            import closure_store
+            store = closure_store.ClosureStore(self.ledger)
+            reading = store.findings(self.conn, ticket)
+        except Exception as exc:                   # noqa: BLE001 - a read, named
+            return {"state": "unread", "code": "findings_unreadable",
+                    "detail": "%s: %s" % (type(exc).__name__, str(exc)[:200])}
+        if not reading.ok:
+            return {"state": "unread",
+                    "code": reading.code or "findings_unreadable",
+                    "detail": str(reading.detail or "")[:200]}
+        lines = ["%s: %s" % (one.finding_id, one.summary)
+                 for one in reading.rows
+                 if one.open and one.source == "council"]
+        try:
+            attempt = approval.post_findings(self._gated(), pr, lines,
+                                             writer=self.writer,
+                                             settle=self.settle)
+        except Exception as exc:                   # noqa: BLE001 - the act's own
+            return {"state": "unknown", "code": "findings_post_failed",
+                    "listed": len(lines),
+                    "detail": "%s: %s" % (type(exc).__name__, str(exc)[:200])}
+        # `approved` is the act's own word for a list that landed; the rest is
+        # `already` (one list stands), `refused` or `unknown`, said as it is
+        out = {"state": "posted" if attempt.state == "approved" else attempt.state,
+               "key": attempt.key, "head": attempt.head, "listed": len(lines),
+               "wrote": bool(attempt.wrote)}
+        if attempt.reasons:
+            out["code"] = attempt.codes[0]
+            out["detail"] = attempt.reasons[0].detail
+        return out
 
     def _texts(self, pr):
         """The head's own texts, from the host: the commit, the title, the body."""
