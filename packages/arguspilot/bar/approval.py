@@ -205,8 +205,22 @@ def _seen(view, account):
     return account in approvals
 
 
+def act_key(writer, number, head):
+    """The key this act is written under: the base key and its occasion.
+
+    The one name the evaluator, the hook and this write must agree on: a writer
+    with its own intent store counts the opposite acts at the head (an approval
+    after a withdrawal is another occasion), a stand-in without a store keeps
+    the bare key. The action key a grant records is this one, so the grant is
+    spent for exactly the act that asked.
+    """
+    return _occasion_key(writer, key_for(number, head),
+                         revoke_key_for(number, head))
+
+
 def approve_one(host, read, verdict, *, writer=None, outcome_path=None,
-                settle=None, account=None, grant_register=None):
+                settle=None, account=None, grant_register=None,
+                repository=None, bases=None, at=None):
     """The whole act, in the order the rules fix; nothing is written on doubt."""
     if read is None or getattr(read, "pr", None) is None:
         return record(outcome_path, Attempt(
@@ -217,22 +231,89 @@ def approve_one(host, read, verdict, *, writer=None, outcome_path=None,
         with _act(writer, settle):
             return _approve(host, read, verdict, writer=writer,
                             outcome_path=outcome_path, settle=settle,
-                            account=account, grant_register=grant_register)
+                            account=account, grant_register=grant_register,
+                            repository=repository, bases=bases, at=at)
     except Exception as exc:                       # noqa: BLE001 - the act's own
         return record(outcome_path, Attempt("unknown", "", pr.head_sha,
                                             (_act_refusal(exc),),
                                             host_says(read)))
 
 
+def _carries(register, read, key, repository, bases, at):
+    """The grant carrying this act now, asked with the pull request's own base.
+
+    The base is judged only where the caller states the project's declared
+    names: a write that names no project cannot tell one of its sprint branches
+    from a branch nobody declared, and the evaluator's own read has already
+    judged the base. What this asks in every case is the scope, the state, the
+    expiry, the spend and the store's restore.
+    """
+    import bar_evaluator as evaluator
+    pr = read.pr
+    base = str(getattr(pr, "base_ref", "") or "") if bases else ""
+    return evaluator.carrying_grant(
+        register, repository=str(repository or getattr(pr, "repo", "") or ""),
+        number=pr.number, head=pr.head_sha, base=base, act_key=key, at=at,
+        bases=tuple(bases or ("main",)))
+
+
+def _grant_reason(register, grant, key, read, at):
+    """Why the named grant does not carry this act, in the register's own words."""
+    pr = read.pr
+    try:
+        if register.unaccepted_restore() is not None:
+            return refusal.make(
+                "grant_consumed", pr.number,
+                "the store holds a restore no acceptance settled: no grant it "
+                "holds can be spent")
+        held = register.grant(str(grant.get("grant_id") or ""))
+    except Exception as exc:                       # noqa: BLE001 - named
+        return refusal.make(
+            "grant_unread", pr.number, "the grant could not be read (%s: %s)"
+            % (getattr(exc, "code", None) or type(exc).__name__,
+               str(exc)[:200]))
+    if str(getattr(held, "state", "")) != "active":
+        return refusal.make("grant_consumed", pr.number,
+                            "the grant is %r, not active" % (held.state,))
+    expires = getattr(held, "expires_at", None)
+    import bar_evaluator as evaluator
+    when = evaluator.moment(at) if at else register.now()
+    if not isinstance(expires, str) or not expires.strip() or (
+            when and str(expires) <= when):
+        return refusal.make(
+            "grant_expired", pr.number,
+            "the grant's expiry is %r: a grant with no end, or one past it, "
+            "carries nothing" % (expires,))
+    if str(getattr(held, "action_id", "") or "") not in ("", key):
+        return refusal.make("grant_consumed", pr.number,
+                            "the grant was spent by another act")
+    return refusal.make("grant_consumed", pr.number,
+                        "the grant does not name this act")
+
+
+def _spend(register, grant, key):
+    """Spend the grant for this act once; a spend by another act refuses."""
+    grant_id = str(getattr(grant, "grant_id", "") or "")
+    held = register.grant(grant_id)
+    if held.consumed_at is None:
+        register.consume_grant(grant_id, key,
+                               "grant:%s:consume:%s" % (grant_id, key))
+        return
+    if str(held.action_id or "") != key:
+        raise refusal.BarRefused("consume", "grant_consumed",
+                                 "the grant was spent by another act")
+
+
 def _approve(host, read, verdict, *, writer=None, outcome_path=None,
-             settle=None, account=None, grant_register=None):
-    """The approval's body: the check, the look-up and the send, under one act."""
+             settle=None, account=None, grant_register=None, repository=None,
+             bases=None, at=None):
+    """The approval's body: the grant, the check, the look-up and the send."""
     cfg_account = account if isinstance(account, str) else ""
     pr = read.pr
     head = pr.head_sha
     base = key_for(pr.number, head)
     try:
-        key = _occasion_key(writer, base, revoke_key_for(pr.number, head))
+        key = act_key(writer, pr.number, head)
     except refusal.BarRefused as exc:
         return record(outcome_path, Attempt(
             "refused", base, head,
@@ -243,6 +324,24 @@ def _approve(host, read, verdict, *, writer=None, outcome_path=None,
                          "no approved verdict was given"),)
         return record(outcome_path, Attempt("refused", key, head, reasons,
                                             host_says(read)))
+    grant = getattr(verdict, "grant", None)
+    carried = None
+    if grant:
+        # AUT-1#2 (F-6): the write asks the one question itself before it acts:
+        # the grant must name this repository, this request and this head, be
+        # active, unexpired and spent by nobody or by exactly this act.
+        if grant_register is None:
+            return record(outcome_path, Attempt(
+                "refused", key, head,
+                (refusal.make("grant_unread", pr.number,
+                              "no grant register was handed in, so no grant can "
+                              "be spent"),), host_says(read)))
+        carried = _carries(grant_register, read, key, repository, bases, at)
+        if carried is None:
+            return record(outcome_path, Attempt(
+                "refused", key, head,
+                (_grant_reason(grant_register, grant, key, read, at),),
+                host_says(read)))
     try:
         superseded = _earlier_withdrawal(writer, key)
     except refusal.BarRefused as exc:
@@ -289,6 +388,24 @@ def _approve(host, read, verdict, *, writer=None, outcome_path=None,
                 host, pr, head, key, view, read, outcome_path, writer, settle,
                 False, "the head is %s, the approved head was %s"
                 % (view.head_sha[:12], head[:12]))
+        if grant:
+            # the approval of this act already stands: the grant that carried it
+            # is spent now, so a later act cannot reuse it (F-7)
+            try:
+                _spend(grant_register, carried, key)
+            except refusal.BarRefused as exc:
+                return record(outcome_path, Attempt(
+                    "refused", key, head,
+                    (refusal.make(exc.code, pr.number, exc.detail),),
+                    _after_view(view, read)))
+            except Exception as exc:               # noqa: BLE001 - named
+                code = getattr(exc, "code", None) or ifc.ADAPTER_UNKNOWN
+                return record(outcome_path, Attempt(
+                    "refused", key, head,
+                    (refusal.make("grant_unread", pr.number,
+                                  "the grant could not be spent (%s: %s)"
+                                  % (code, str(exc)[:200])),),
+                    _after_view(view, read)))
         return record(outcome_path, Attempt("already", key, head, (),
                                             _after_view(view, read), False,
                                             found))
@@ -309,24 +426,13 @@ def _approve(host, read, verdict, *, writer=None, outcome_path=None,
         # AUT-1#2: the exception is spent once, here, before the send. The same
         # act may go on under its own action id (a crash after the spend); a
         # second merge, on this or another head, may not.
-        if grant_register is None:
+        try:
+            _spend(grant_register, carried, key)
+        except refusal.BarRefused as exc:
             return record(outcome_path, Attempt(
                 "refused", key, head,
-                (refusal.make("grant_unread", pr.number,
-                              "no grant register was handed in, so no grant can "
-                              "be spent"),), host_says(read)))
-        try:
-            held = grant_register.grant(str(grant["grant_id"]))
-            if held.consumed_at is None:
-                grant_register.consume_grant(
-                    str(grant["grant_id"]), key,
-                    "grant:%s:consume:%s" % (grant["grant_id"], key))
-            elif str(held.action_id or "") != key:
-                return record(outcome_path, Attempt(
-                    "refused", key, head,
-                    (refusal.make("grant_consumed", pr.number,
-                                  "the grant was spent by another act"),),
-                    host_says(read)))
+                (refusal.make(exc.code, pr.number, exc.detail),),
+                host_says(read)))
         except Exception as exc:                   # noqa: BLE001 - named
             code = getattr(exc, "code", None) or ifc.ADAPTER_UNKNOWN
             return record(outcome_path, Attempt(
@@ -335,6 +441,14 @@ def _approve(host, read, verdict, *, writer=None, outcome_path=None,
                               "the grant could not be read or spent (%s: %s)"
                               % (code, str(exc)[:200])),),
                 host_says(read)))
+        # and once more right before the send: a grant revoked, ended or
+        # restored away after the spend carries nothing, and nothing is sent
+        if _carries(grant_register, read, key, repository, bases, at) is None:
+            return record(outcome_path, Attempt(
+                "refused", key, head,
+                (refusal.make("grant_expired", pr.number,
+                              "the grant no longer carries this act: nothing is "
+                              "sent"),), host_says(read)))
 
     try:
         delivery = writer.send(host, call, kind="approval",

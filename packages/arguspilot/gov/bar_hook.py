@@ -91,7 +91,7 @@ class Hook:
                  state_path=None, settle=60, check_authors=None,
                  reports=None, conn=None, ledger=None, train=None,
                  verdict=None, registered_branch="", path_classes=None,
-                 tickets=None, checkout=None):
+                 tickets=None, checkout=None, repository=""):
         if not isinstance(account, str) or not account.strip():
             raise HookRefused("build", ifc.ARGUMENT_MISSING,
                               "the bar needs the account it approves as")
@@ -122,6 +122,12 @@ class Hook:
         self.path_classes = path_classes
         self.tickets = tuple(str(one) for one in (tickets or ()) if one)
         self.checkout = checkout
+        #: F-1: the repository the governor names. The gated host the tick hands
+        #: in has no `.repo` (its surface is the frozen interface plus BESIDE),
+        #: so the hook is told the repository rather than reading it there.
+        self.repository = str(repository or "")
+        #: The tick's own moment (AUT-1#2's expiry is read against it).
+        self.at = None
         self._seen = []
         self.pending_revokes = []
         #: MRG-4: (number, head) -> the grant ids an approval of ours relied on,
@@ -295,6 +301,10 @@ class Hook:
     def tick(self, governor=None, report=None, now=None, webhook=None):
         """The whole hook for one tick; the report gets a dict, never a raise."""
         if isinstance(now, str):
+            # the tick's own moment, in the stores' spelling: AUT-1#2's expiry
+            # and the reliance are read against it; the drift's clock takes a
+            # number, and this hook's drift reads the driver's own clock
+            self.at = now
             now = None
         out = {"refs": list(self.refs), "prs": [], "revokes": [], "drift": None,
                "refused": None, "prs_unread": None, "train": None,
@@ -383,6 +393,8 @@ class Hook:
                               or ifc.ADAPTER_UNKNOWN,
                               "detail": "%s: %s" % (type(exc).__name__,
                                                     str(exc)[:800])}
+        finally:
+            self.at = None
         if self.state_path:
             self._save(getattr(self, "_reader", None))
         self.last = out
@@ -669,6 +681,22 @@ class Hook:
             authority = ledger_module.Ledger(conn=self.conn)
         return grant_register.AuthorityRegister(authority)
 
+    def _carrying(self, number, head, base, act_key):
+        """The grant that carries this act now (AUT-1#2), or None.
+
+        The hook asks the one question itself before it records a reliance: the
+        register, the repository the governor named, the request, the full head,
+        the request's own base, the act's key and this tick's moment.
+        """
+        import bar_evaluator as evaluator
+        try:
+            return evaluator.carrying_grant(
+                self._register(), repository=self.repository, number=number,
+                head=head, base=base, act_key=act_key, at=self.at,
+                bases=self._declared())
+        except Exception:                          # noqa: BLE001 - nothing proved
+            return None
+
     def _reliance_grants(self, texts):
         """The live typed grants for this head's ticket: `read` or `unread`.
 
@@ -902,6 +930,13 @@ class Hook:
                     "codes": [code], "unread": [],
                     "necessity": "unknown", "override": [],
                     "attempt": None, "stale_revoked": []}
+        # F-1: the gated host carries no `.repo`; the repository is the one the
+        # governor named the target with (`build`'s own input). These four are
+        # read for both bases, so the approval block below always has them.
+        repo = str(self.repository or getattr(self.host, "repo", "") or "")
+        head_now = str(getattr(pr, "head_sha", "") or "")
+        base_now = str(getattr(pr, "base_ref", "") or "")
+        merge_key = ""
         stores = decision.Stores(
             diff=getattr(self.host, "changed_paths", None),
             tested_tree=lambda _pr: self.trees(_pr),
@@ -934,17 +969,16 @@ class Hook:
             # reads it, and the approval write spends it once. The grant this
             # head's approval already relied on is handed in too, so a spent
             # grant of THIS act keeps the approval standing on the next tick.
-            repo = str(getattr(self.host, "repo", "") or "")
-            head_now = str(getattr(pr, "head_sha", "") or "")
-            bar = dict(bar, repository=repo,
-                       base_ref=str(getattr(pr, "base_ref", "") or ""),
-                       grant_register=self._register(),
-                       merge_key=(approval.key_for(number, head_now)
-                                  if head_now else ""),
+            try:
+                merge_key = (approval.act_key(self.writer, number, head_now)
+                             if head_now else "")
+            except Exception:                  # noqa: BLE001 - no key, no exception
+                merge_key = ""
+            bar = dict(bar, repository=repo, base_ref=base_now,
+                       bases=self._declared(), at=self.at,
+                       grant_register=self._register(), merge_key=merge_key,
                        relied=([self.merge_grants[(number, head_now)]]
-                               if (number, head_now) in self.merge_grants else []),
-                       merge_scope=(evaluator.merge_scope(repo, pr)
-                                    if repo else None))
+                               if (number, head_now) in self.merge_grants else []))
             verdict = evaluator.evaluate(read, bar)
             approved, codes = verdict.approved, verdict.codes
             read_for = read
@@ -1010,17 +1044,20 @@ class Hook:
                 "grants": list(held.get("grants") or ()), "live": live}
         if approved:
             grant_now = getattr(verdict, "grant", None)
-            if grant_now:
-                # AUT-1#2: the merge grant this act spends is written BEFORE the
-                # spend, so a crash between the spend and the send still names
-                # its grant on the next tick — the spend alone leaves nothing.
+            if grant_now and self._carrying(number, head, base_now,
+                                            merge_key) is not None:
+                # AUT-1#2: the hook asks the one question itself; the merge
+                # grant this act spends is written BEFORE the spend, so a crash
+                # between the spend and the send still names its grant on the
+                # next tick — the spend alone leaves nothing.
                 self.merge_grants[(number, head)] = str(grant_now["grant_id"])
                 self._save()
             attempt = approval.approve_one(
                 self._gated(), read_for, verdict, writer=self.writer,
                 outcome_path=self._outcome_path(), settle=self.settle,
                 account=self.account,
-                grant_register=self._register() if grant_now else None)
+                grant_register=self._register() if grant_now else None,
+                repository=repo, bases=self._declared(), at=self.at)
             entry["attempt"] = attempt.as_dict()
             if grant_now:
                 entry["grant"] = verdict.grant
@@ -1168,6 +1205,12 @@ class Hook:
             # it landed (or was moot: a later approval of ours stands): the
             # queue holds no copy of this withdrawal any more
             self._dequeue_revoke(number, head)
+        if head and answer.state in self.WITHHELD:
+            # F-7: a withdrawn approval does not come back through the same
+            # spent grant — the reliance names the grant of an act that was
+            # taken away, and a later revert asks the register afresh.
+            if self.merge_grants.pop((int(number), str(head)), None) is not None:
+                self._save()
         return answer
 
     def _queue_revoke(self, number, head, code):
@@ -1224,7 +1267,7 @@ def _write_json(path, body):
 
 
 def build(config, *, host=None, writer=None, page=None, posted=None,
-          state_root=None, gate=None, conn=None, ledger=None):
+          state_root=None, gate=None, conn=None, ledger=None, repository=None):
     """The hook a governor's config names, with every reader built here."""
     body = (config or {}).get("bar")
     if not body:
@@ -1278,7 +1321,9 @@ def build(config, *, host=None, writer=None, page=None, posted=None,
                 registered_branch=registered,
                 path_classes=path_classes, tickets=_tickets_reader(body)(),
                 checkout=body.get("repo_checkout") or (config or {}).get(
-                    "repo_checkout"))
+                    "repo_checkout"),
+                repository=(repository if repository is not None
+                            else (config or {}).get("repository")))
     hook._load()
     return hook
 

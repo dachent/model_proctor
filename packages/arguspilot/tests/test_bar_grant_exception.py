@@ -82,7 +82,9 @@ class Base(unittest.TestCase):
         suite.seed(store)
         return register_module.AuthorityRegister(store)
 
-    def grant(self, register, scope, expires_at=None):
+    def grant(self, register, scope, expires_at="2099-01-01T00:00:00"):
+        # AUT-1: every grant is typed with an expiry; one with none carries
+        # nothing (the expired case is spelled by the caller)
         return register.record_grant(ifc.Grant(
             grant_id="G-merge", scope=scope, state="active",
             source_id="github:comment:1", source_kind="owner_comment",
