@@ -341,8 +341,10 @@ class Scene:
         state.mkdir()
         (state / "ledger.txt").write_text("before A\n", encoding="utf-8")
         snapshot = self.dir / "shared-snapshot"
-        record = self.dir / ("ab-shared-state-%s.json" % hashlib.sha256(
-            str(ab_files._plain(snapshot)).encode("utf-8")).hexdigest()[:12])
+        # the record's name is the product's own (S4-O23 U-4)
+        record = ab_files.record_path(
+            {"path": str(state), "snapshot": str(snapshot)},
+            {"reference": {"report": str(self.dir / "reference.json")}})
         ab_files.take_state(state, snapshot, self.repo.path, record)
         (state / "ledger.txt").write_text("A wrote here\n", encoding="utf-8")
         (state / "cache.bin").write_bytes(b"a run's leftovers")

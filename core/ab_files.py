@@ -238,6 +238,45 @@ def _record_place(record, path, snapshot) -> None:
         _unsafe("the record of the take is a link: %s" % (record,))
 
 
+def _write_record(named, document, what: str) -> None:
+    """A record is replaced whole: a crash never leaves half of one (S4-O23 U-2).
+
+    The new bytes go to a sibling temp file and `os.replace` puts them in place, so
+    a crash during the write leaves the record that was there before -- the staged
+    one that a retry can still read -- and never a truncated file.
+    """
+    named = Path(named)
+    temp = named.with_name(named.name + ".new")
+    try:
+        with open(temp, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(document, indent=1))
+        os.replace(str(temp), str(named))
+    except OSError as exc:
+        try:
+            temp.unlink()
+        except OSError:
+            pass
+        raise AbRefused("restore_failed",
+                        "the %s cannot be recorded beside the run record: %s"
+                        % (what, exc)) from None
+
+
+def _record_name(snapshot) -> str:
+    """The record's name: the case-folded path, never asking the disk (U-4).
+
+    A downloaded artifact may spell the snapshot's parent in another case than the
+    runner's volume; the name must be the same on both sides, so it is folded with
+    `os.path.normcase` and no long-name or real-path lookup is made.
+    """
+    text = str(snapshot)
+    if text.startswith("\\\\?\\UNC\\"):
+        text = "\\\\" + text[8:]
+    elif text.startswith("\\\\?\\"):
+        text = text[4:]
+    plain = os.path.normcase(os.path.abspath(text))
+    return hashlib.sha256(plain.encode("utf-8")).hexdigest()[:12]
+
+
 def record_path(shared, runs=None) -> Path:
     """Where the harness keeps what was taken: beside the run record (S4-O15 B-4).
 
@@ -257,8 +296,8 @@ def record_path(shared, runs=None) -> Path:
         raise AbRefused(
             "restore_unproven",
             "no run record is named, so the take has no store beside it")
-    record = Path(report).parent / ("ab-shared-state-%s.json" % (
-        hashlib.sha256(str(_plain(snapshot)).encode("utf-8")).hexdigest()[:12]))
+    record = Path(report).parent / ("ab-shared-state-%s.json"
+                                    % _record_name(snapshot))
     _record_place(record, shared.get("path"), snapshot)
     return record
 
@@ -270,12 +309,15 @@ def _taken(files, dirs) -> str:
 
 
 def _scan(folder: Path, name: str) -> Tuple[Dict[str, str], List[str]]:
-    """(files with their hashes, folders), read without following any link."""
-    path, base = str(folder), None
+    """(files with their hashes, folders), read without following any link.
+
+    A folder that is not there is refused, never read as an empty one: an empty
+    state and a missing snapshot are not the same fact (S4-O23 U-3).
+    """
+    if not folder.is_dir():
+        _unsafe("%s is not there or is not a folder: %s" % (name, folder))
     files: Dict[str, str] = {}
     dirs: List[str] = []
-    if not folder.is_dir():
-        return files, dirs
     stack = [(str(folder))]
     while stack:
         here = stack.pop()
@@ -337,12 +379,12 @@ def take_state(folder, snapshot, repo=None,
         record = Path(record)
         try:
             record.parent.mkdir(parents=True, exist_ok=True)
-            record.write_text(json.dumps(taken, indent=1), encoding="utf-8")
         except OSError as exc:
             raise AbRefused(
                 "restore_failed",
                 "the take cannot be recorded beside the run record: %s"
                 % (exc,)) from None
+        _write_record(record, taken, "take")
     return marker
 
 
@@ -451,13 +493,7 @@ def _restore_doc(record, path):
 
 
 def _write_restore(record, answer) -> None:
-    named = _restore_file(record)
-    try:
-        named.write_text(json.dumps(answer, indent=1), encoding="utf-8")
-    except OSError as exc:
-        raise AbRefused("restore_failed",
-                        "the restore cannot be recorded beside the run record: %s"
-                        % (exc,)) from None
+    _write_record(_restore_file(record), answer, "restore")
 
 
 def _free_token(path: Path) -> str:
@@ -554,6 +590,9 @@ def restore_state(folder, snapshot, repo=None,
         raise AbRefused("restore_unproven",
                         "the take's record does not hold its own digest: %s"
                         % (record,))
+    if not source.is_dir():
+        raise AbRefused("restore_unproven",
+                        "the snapshot before_a took is not there: %s" % source)
     here, here_dirs = _scan(source, "the snapshot")
     here.pop(SHARED_MARKER, None)
     if not _same_tree(here, here_dirs, wanted, wanted_dirs):
@@ -571,14 +610,23 @@ def restore_state(folder, snapshot, repo=None,
                         "the restore's record holds another take: %s"
                         % (_restore_file(record),))
     if prior is not None and prior.get("stage") == "done":
-        return _put_back_before(path, prior, wanted, wanted_dirs)
-    if prior is not None:
+        if path.is_dir():
+            return _put_back_before(path, prior, wanted, wanted_dirs)
+        if path.exists():
+            raise AbRefused("restore_failed",
+                            "the state is not a folder since it was put back: %s"
+                            % (path,))
+        # a state that went missing after the restore is rebuilt, not read as
+        # an empty one (S4-O23 U-3); the kept folder it named is kept
+        prior = {"stage": "done", "kept": prior.get("kept")}
+    if prior is not None and prior.get("stage") == "staged":
         token = prior["token"]
         kept = path.with_name("%s.before-b-%s" % (path.name, token))
         new = path.with_name("%s.before-b-new-%s" % (path.name, token))
     else:
         token = _free_token(path)
-        kept = path.with_name("%s.before-b-%s" % (path.name, token))
+        kept = (Path(prior["kept"]) if prior is not None and prior.get("kept")
+                else path.with_name("%s.before-b-%s" % (path.name, token)))
         new = path.with_name("%s.before-b-new-%s" % (path.name, token))
         # the name is noted before anything is renamed (H-3)
         _write_restore(record, {"schema": RESTORE_SCHEMA, "stage": "staged",
@@ -589,8 +637,10 @@ def restore_state(folder, snapshot, repo=None,
                                 "new": str(_plain(new))})
     _no_link(kept, "the kept folder")
     _no_link(new, "the new folder")
-    # a complete copy the last attempt renamed in is the restore itself
-    if not new.exists() and path.exists() and not _is_link(path):
+    # a complete copy the last attempt renamed in is the restore itself; this
+    # shortcut serves only a recorded retry (S4-O23 U-1)
+    if prior is not None and not new.exists() and path.exists() \
+            and not _is_link(path):
         in_place, in_dirs = _scan(path, "the state")
         if _same_tree(in_place, in_dirs, wanted, wanted_dirs):
             return _finish(path, kept, taken, wanted, wanted_dirs, record)
