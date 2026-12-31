@@ -67,6 +67,8 @@ ORDER_NO_FOLDER = "order_no_folder"
 DONE_ASK = "done_ask:%s:%d"
 PASSED = ("success", "passed", "green")
 PENDING = ("queued", "pending", "in_progress", "waiting", "requested")
+#: A prompt's text hash has the form of one: a lowercase SHA-256 hexdigest (R24).
+SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 
 
 class DispatchRefused(RuntimeError):
@@ -1581,9 +1583,10 @@ def prompt_events(conn, sid):
     that record — never the session's own `trace.db` — is what the count asks.
     One entry per prompt id, and only for a prompt the host answered as taken
     (`state` sent): the note before a send that failed is not one the lane got.
-    Returns the attributable prompts and the ids whose event names no text hash:
-    a prompt id counts once and only with the recorded hash (R24), and the log's
-    reading of a message never stands in for it — the log is the agent's too.
+    Returns the attributable prompts and the ids whose event names no text hash
+    of the SHA-256 form: a prompt id counts once and only with the recorded hash
+    (R24), and the log's reading of a message never stands in for it — the log is
+    the agent's too.
     """
     out, unhashed = {}, []
     for row in conn.execute("SELECT payload FROM events WHERE "
@@ -1598,7 +1601,7 @@ def prompt_events(conn, sid):
         if not prompt_id:
             continue
         digest = body.get("text_sha256")
-        if not digest:
+        if not isinstance(digest, str) or not SHA256.match(digest):
             if prompt_id not in unhashed:
                 unhashed.append(prompt_id)
             continue

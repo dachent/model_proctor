@@ -115,6 +115,8 @@ import sweeper
 INTERFACE = "OwnerCount"
 ORACLE = "custody_copy"
 STAMP_FORMAT = "%Y-%m-%dT%H:%M:%S.%f"
+#: A prompt's text hash has the form of one: a lowercase SHA-256 hexdigest (R24).
+_SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 #: The host's own origins: not a person's message.
 HOST_ORIGINS = ("injection", "task", "cron_job", "skill_activation",
                 "system_trigger")
@@ -1814,7 +1816,8 @@ def _control_prompts(control_conn, session):
         events += 1
         prompt_id = str(body.get("prompt_id") or "")
         digest = body.get("text_sha256")
-        if not prompt_id or not digest or body.get("state") != "sent":
+        if not prompt_id or not isinstance(digest, str) \
+                or not _SHA256.match(digest) or body.get("state") != "sent":
             continue
         out[prompt_id] = {"id": prompt_id, "text_sha256": str(digest),
                           "session": session, "at": body.get("at")}

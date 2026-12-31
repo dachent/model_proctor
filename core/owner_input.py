@@ -65,6 +65,7 @@ Python 3.10, standard library only.
 """
 import hashlib
 import json
+import re
 import sqlite3
 from datetime import datetime, timezone
 
@@ -76,6 +77,8 @@ UTC_FORMAT = "%Y-%m-%dT%H:%M:%S"
 UTC_ZONE_FORMAT = "%Y-%m-%dT%H:%M:%S+00:00"
 SOURCE = "host_log"
 PROMPT_KINDS = ("prompt", "steer")
+#: A text hash is a SHA-256 hexdigest, lowercase: the spelling `text_hash` writes.
+DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 #: Codes this module names itself (the log's own codes come from host_log).
 REFUSALS = ()
 
@@ -150,6 +153,16 @@ def _iso(milliseconds, fallback):
 def text_hash(text):
     """One hash for one text: the spelling the governor records."""
     return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def _digest(value, call, name="digest"):
+    """A text hash that has the form of one: a lowercase SHA-256 hexdigest."""
+    text = _text(value, call, name)
+    if not DIGEST.match(text):
+        raise CaptureRefused(ifc.REQUEST_INVALID, call,
+                             f"the {name} is not a SHA-256 hexdigest (64 "
+                             f"lowercase hex): {text[:40]!r}")
+    return text
 
 
 def _parse_at(value):
@@ -316,9 +329,10 @@ def record_prompt(conn, prompt_id, session_id, text, kind, *, at=None,
     """The governor's record of a prompt or steer it is about to send.
 
     `digest` states the prompt's own text hash for a caller that holds it and not
-    the text — the session's close reads it from the host's own log, where the
-    message's identity **is** this hash for a text-only prompt. One of the two
-    must be given; both never.
+    the text — the session's close reads it from the governor's record, where
+    the message's identity **is** this hash for a text-only prompt. One of the
+    two must be given; both never. A `digest` that is not a lowercase SHA-256
+    hexdigest is refused: a text hash has the form of one (R24).
     """
     prompt = _text(prompt_id, "record_prompt", "prompt_id")
     session = _text(session_id, "record_prompt", "session_id")
@@ -329,7 +343,7 @@ def record_prompt(conn, prompt_id, session_id, text, kind, *, at=None,
         raise CaptureRefused(ifc.REQUEST_INVALID, "record_prompt",
                              "a prompt is named by its text or by its digest, "
                              "not both")
-    digest = _text(digest, "record_prompt", "digest") if digest is not None \
+    digest = _digest(digest, "record_prompt") if digest is not None \
         else text_hash(_text(text, "record_prompt", "text"))
     stamp = _now(at, "record_prompt")
     already = conflict = False
@@ -393,8 +407,8 @@ def sync_prompts(conn, session_id, prompts):
         wanted[prompt] = {"prompt_id": prompt,
                           "session_id": session,
                           "at": _at_stamp(one.get("at"), "sync_prompts"),
-                          "text_hash": _text(one.get("text_hash"),
-                                             "sync_prompts", "text_hash"),
+                          "text_hash": _digest(one.get("text_hash"),
+                                               "sync_prompts", "text_hash"),
                           "kind": kind}
     written, overwritten, foreign = [], [], []
     try:
