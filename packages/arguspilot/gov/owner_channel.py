@@ -143,7 +143,7 @@ def _principal(governor, channel):
         return ""
 
 
-def own_account(governor, channel="tracker", ticket=None):
+def own_account(governor, channel="tracker", ticket=None, thread=None):
     """The account the governor itself writes as, on this channel, or "".
 
     Stated by the platform, not by us. The platform's "myself" answer is the
@@ -152,10 +152,11 @@ def own_account(governor, channel="tracker", ticket=None):
     ours on an item (or on the ticket, when `ticket` is given) states the same
     fact and is the fallback for an adapter that cannot answer "myself": the
     store holds our comment's remote id and the thread states that comment's
-    `author_id`. Nothing readable yet is `unknown`, and an unknown account takes
-    no owner act (under one login the governor and a lane cannot be told apart).
-    A declared name never stands alone: it may only confirm what the platform
-    answers.
+    `author_id`. `thread` is a caller's already-read copy of the ticket's
+    comments (one read per tick, not two). Nothing readable yet is `unknown`,
+    and an unknown account takes no owner act (under one login the governor and
+    a lane cannot be told apart). A declared name never stands alone: it may
+    only confirm what the platform answers.
     """
     answered = _principal(governor, channel)
     if answered:
@@ -181,11 +182,12 @@ def own_account(governor, channel="tracker", ticket=None):
         # AUT-3#1: the ticket's own thread states the same author a page on an
         # item does; a ticket with no item waiting still lets the platform say
         # whose words are ours
-        try:
-            thread = list(governor.tracker.read_comments(ticket) or ())
-        except Exception:                      # noqa: BLE001 - unknown, not a guess
-            return ""
-        for comment in thread:
+        if thread is None:
+            try:
+                thread = list(governor.tracker.read_comments(ticket) or ())
+            except Exception:                  # noqa: BLE001 - unknown, not a guess
+                return ""
+        for comment in thread or ():
             if str(getattr(comment, "comment_id", "")) in ids:
                 author = str(getattr(comment, "author_id", "") or "")
                 if author:
@@ -364,7 +366,15 @@ def owner_comments(governor, ticket, *, strict=False):
     tracker_owner = accounts(governor)[0]
     if not tracker_owner:
         return []
-    mine = own_account(governor, "tracker", ticket=ticket)
+    try:
+        comments = list(governor.tracker.read_comments(ticket) or ())
+    except Exception:                          # noqa: BLE001 - unreadable, no words
+        if strict:
+            raise
+        return []
+    # the thread is read once this tick and handed to the account read too: the
+    # page fallback must not read the same ticket a second time
+    mine = own_account(governor, "tracker", ticket=ticket, thread=comments)
     if not mine:
         if strict:
             raise ifc.InterfaceRefused(
@@ -382,12 +392,6 @@ def owner_comments(governor, ticket, *, strict=False):
                 "(LED-4#0)" % (tracker_owner,))
         return []
     own = _own_comments(governor)
-    try:
-        comments = list(governor.tracker.read_comments(ticket) or ())
-    except Exception:                          # noqa: BLE001 - unreadable, no words
-        if strict:
-            raise
-        return []
     out = []
     for comment in comments:
         if not getattr(comment, "comment_id", None):
