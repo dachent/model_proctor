@@ -65,6 +65,10 @@ class _Double:
     def read_comments(self, key):
         return [one for holder, one in self.comments if holder == key]
 
+    def principal_account(self):
+        """The account this double's own writes carry (the adapter's own question)."""
+        return self.author
+
     def lookup_by_key(self, intent_key):
         import remote_writes
         for _holder, one in self.comments:

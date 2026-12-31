@@ -181,14 +181,15 @@ class TheWholeWay(World):
                          after)
         self.assertEqual(len([one for one in after if one["key"] == key]),
                          len([one for one in before if one["key"] == key]))
-        # the tick's own page attempt is answered by the row: its kind is the
-        # object's own (`comment`), so the page write is refused by name and
-        # nothing is sent
+        # the tick's own page attempt is answered by the row: the adopted row's
+        # kind is the write's own (`page`, the key's family), so the repeat finds
+        # it confirmed and the tick delivers from that row, sending nothing
         paged = [one for one in third.pages
                  if one.get("code") == "release_changed"]
         self.assertEqual(len(paged), 1, third.pages)
-        self.assertEqual(paged[0]["state"], "refused", third.pages)
-        self.assertEqual(paged[0]["code_"], "request_id_reused", third.pages)
+        self.assertEqual(paged[0]["state"], "delivered", third.pages)
+        self.assertEqual(paged[0]["comment_id"], delivered[0]["comment_id"],
+                         third.pages)
 
 
 class TheLock(World):

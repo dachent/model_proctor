@@ -768,17 +768,45 @@ def accept_restore(state_root, *, actor, reason, db_path=None, now=None,
                     "stated, not proven, and the governor pages it once")}
 
 
+def _key_number(key):
+    """The pull request a code-host key names, from its own grammar, or None.
+
+    Two families on the host name their number in the key: the bar's approval
+    (`bar.approval.KEY_SHAPE`) and its findings list (`bar.hosts.FINDINGS_KEY`).
+    The number is the object's ticket, and the one the command must be given.
+    """
+    try:
+        from bar import approval as approval_module
+        from bar import hosts as hosts_module
+    except Exception:                              # noqa: BLE001 - no grammar
+        return None
+    parsed = approval_module.parse_key(str(key or ""))
+    if parsed is not None:
+        return parsed.number
+    hit = hosts_module.FINDINGS_KEY.match(str(key or ""))
+    if hit is not None:
+        return int(hit.group(1))
+    return None
+
+
 def adopt(state_root, *, config_path, key, ticket, actor, reason, db_path=None,
           now=None, holder="ops-adopt"):
     """Record an object a restore forgot, by its key, writing nothing remote.
 
     The act is the writer's own (`RemoteWriter.adopt`): it reads the object
-    again by its key (`read_comments` + `lookup_by_key`), refuses a key with no
-    object, two objects, an object whose content hash was not read and a key
-    that already has a row, and one unit writes the intent and the result from
-    what was read. It never sends. The store is written, so it takes the same
-    lock a restore does: refused while a governor holds it. The tracker, the
-    page policy and the repo are the tick's own, built from the governor config.
+    again by its key and refuses one that is not our account's, one the ticket
+    does not list, one whose content hash was not read, two objects and a key
+    that already has a row, and a store whose restore has not been accepted;
+    one unit writes the intent and the result from what was read. It never
+    sends. The store is written, so it takes the same lock a restore does:
+    refused while a governor holds it.
+
+    Only the adapter the key needs is built (`adapters.build(only=...)`): a
+    tracker key builds no code host and no session host — an offline recovery
+    does not wait for a desktop host — and a code-host key builds only the
+    host. The repo is the first target's, or, in an install's config that names
+    no targets, the project's `code.repo`; the page policy is the tick's own
+    (`config["policy"]` first, then the first target's).
     """
     root = _state(state_root)
     db = Path(db_path) if db_path else root / "control.db"
@@ -796,17 +824,38 @@ def adopt(state_root, *, config_path, key, ticket, actor, reason, db_path=None,
                          "%s is not a JSON object" % (config_path,))
     if not db.is_file():
         raise OpsRefused("adopt", "store_missing", "%s is not there" % (db,))
-    # the tick's own two readings (`tick.Governor.repo`, `.page_policy`): the
-    # first target's repo and its data policy
+    # the tick's own two readings (`tick.Governor.repo`, `.page_policy`)
     targets = config.get("targets")
     first = targets[0] if isinstance(targets, (list, tuple)) and targets else None
     first = first if isinstance(first, dict) else {}
-    policy = first.get("data_policy")
+    policy = (config.get("policy") if config.get("policy") is not None
+              else first.get("data_policy"))
     repo = first.get("repo")
     if not isinstance(repo, str) or not repo.strip():
+        # an install's config names no targets: the project it names carries
+        # the one repo (CFG-1), and its hash is checked by the same read
+        block = config.get("adapters")
+        block = block if isinstance(block, dict) else None
+        try:
+            project = adapters_module.read_project(config, block)[0]
+        except adapters_module.AdapterRefused:
+            project = None
+        code = (project or {}).get("code")
+        repo = (code or {}).get("repo") if isinstance(code, dict) else None
+    if not isinstance(repo, str) or not repo.strip():
         raise OpsRefused("adopt", "argument_missing",
-                         "the config's first target names no repo: the writer "
-                         "stands on one repo")
+                         "neither the config's first target nor the project it "
+                         "names carries a repo: the writer stands on one repo")
+    side = remote_writes.side_of(key, remote_writes.kind_for_key(key) or "")
+    if side == "code_host":
+        named = _key_number(key)
+        if named is not None and str(named) != str(ticket).strip():
+            raise OpsRefused(
+                "adopt", "request_invalid",
+                "the key names pull request %d and --ticket names %r: they are "
+                "not the same object, and nothing is adopted"
+                % (named, ticket))
+    stated = "%s (stated, not proven)" % (actor,)
     try:
         with state_service.init_lock(root, holder, now=now):
             store = ledger_module.Ledger.open(db)
@@ -814,16 +863,33 @@ def adopt(state_root, *, config_path, key, ticket, actor, reason, db_path=None,
             try:
                 conn = store.connection()
                 family = adapters_module.build(config.get("adapters"),
-                                               conn=conn, config=config)
+                                               conn=conn, config=config,
+                                               only=(side,))
                 gate = outbound_gate.OutboundGate(conn=conn, lane="governor",
                                                   policy=policy)
                 writer = remote_writes.RemoteWriter(
-                    db, lane="governor", policy=policy, repo=repo, gate=gate,
-                    owner_id="governor")
+                    db, lane="governor", policy=policy, repo=repo.strip(),
+                    gate=gate, owner_id="governor")
                 try:
-                    intent = writer.adopt(gate.gated_tracker(family.tracker),
-                                          key, ticket, actor, reason)
+                    if side == "code_host":
+                        adapter = gate.gated_code_host(family.code_host)
+                    else:
+                        adapter = gate.gated_tracker(family.tracker)
+                    intent = writer.adopt(adapter, key, ticket, stated, reason)
                     result = writer.result(intent.intent_id)
+                    # under one login the actor is stated, not proven: the one
+                    # event the governor pages (as accept_restore's own does)
+                    with store.unit(conn):
+                        store.append(conn, ifc.Event(
+                            event_id="adoption_unproven:%s:1" % intent.key,
+                            kind="page", entity_type="adoption_unproven",
+                            entity_id=intent.key, at=_now_text(),
+                            payload={"intent": intent.intent_id,
+                                     "key": intent.key,
+                                     "ticket": intent.target,
+                                     "kind": intent.kind, "actor": actor,
+                                     "why": "the actor is stated, not proven; "
+                                            "the governor pages this once"}), 0)
                 finally:
                     writer.close()
             finally:
@@ -850,8 +916,9 @@ def adopt(state_root, *, config_path, key, ticket, actor, reason, db_path=None,
             "intent": intent.intent_id, "kind": intent.kind,
             "body_hash": intent.body_hash,
             "remote_id": getattr(result, "remote_id", None),
-            "actor": actor,
-            "why": ("read again by its key and recorded; nothing was sent")}
+            "actor": actor, "actor_proven": False,
+            "why": ("read again by its key and recorded; nothing was sent; the "
+                    "actor is stated, not proven")}
 
 
 def revision(state_root, *, ticket=None, db_path=None):

@@ -144,13 +144,21 @@ class Adapters(NamedTuple):
                 type(self.session_host).__name__}
 
 
-def build(family, *, conn=None, leases=None, config=None, wait=None):
+def build(family, *, conn=None, leases=None, config=None, wait=None,
+          only=None):
     """Build one family; unknown, absent or unbuildable refuses by name.
 
     `family` is the config's own value: a name, or for `kimi-code` the block
     above (the config is JSON and cannot carry a callable, so the block names its
     transports and its profile and this module resolves each name).
+
+    `only` names the parts a caller needs — `"tracker"`, `"code_host"`,
+    `"session_host"` — and the rest are left unbuilt (None): a command that
+    reads one side (`ops.py adopt`) builds neither the other adapter nor the
+    session host, so an offline recovery does not wait for a desktop host. The
+    default is all three, as the tick has always had them.
     """
+    want = _parts(only)
     options = {}
     if isinstance(family, dict):
         options = dict(family)
@@ -165,9 +173,28 @@ def build(family, *, conn=None, leases=None, config=None, wait=None):
                              % (family, list(TABLE)))
     if family == "fake":
         _only(options, (), "fake")
-        return _fake(conn=conn, leases=leases, config=config or {}, wait=wait)
+        return _fake(conn=conn, leases=leases, config=config or {}, wait=wait,
+                     want=want)
     return _kimi_code(conn=conn, leases=leases, config=config or {},
-                      wait=wait, options=options)
+                      wait=wait, options=options, want=want)
+
+
+#: The parts a family is made of (`build(only=...)`); all of them by default.
+PARTS = ("tracker", "code_host", "session_host")
+
+
+def _parts(only):
+    if only is None:
+        return frozenset(PARTS)
+    if isinstance(only, str):
+        only = (only,)
+    unknown = sorted(set(only) - set(PARTS))
+    if unknown or not only:
+        raise AdapterRefused(
+            "build", ifc.REQUEST_INVALID,
+            "only names parts of a family: %s (asked for: %s)"
+            % (list(PARTS), list(only)))
+    return frozenset(only)
 
 
 def _only(options, allowed, family):
@@ -190,7 +217,7 @@ def statuses(project):
     return dict(zip(STATUS_GROUPS, project_config.statuses(project)))
 
 
-def _fake(*, conn=None, leases=None, config=None, wait=None):
+def _fake(*, conn=None, leases=None, config=None, wait=None, want=None):
     """The test family: the shipped wiring over the repository's own doubles.
 
     The fake host is S7a-A's loopback server; the adapter speaks to it through
@@ -219,70 +246,84 @@ def _fake(*, conn=None, leases=None, config=None, wait=None):
     that suspends a governor for longer than its lease sets it short. With the
     three keys absent the family is exactly what it was: a host in this process
     and a tracker in this memory.
+
+    `want` is the parts a caller asked for (`build(only=...)`); a part not asked
+    for is None, and none of its resources is started.
     """
     import adapter_doubles
     import fake_host
     import host_instances
     import session_host
 
-    external = config.get("fake_host")
-    token = "tok-fake-0123456789"
-    fake = None
-    instance = None
-    if external:
-        folder = os.path.abspath(str(external))
-        instances = host_instances.HostInstances(
-            root=folder, token_path=os.path.join(folder, "server.token"))
-    else:
-        fake = fake_host.FakeHost(server_id=config.get("instance_id") or "srv-fake",
-                                  host_version="2.11.0", token=token)
-        fake.start()
-        instance = host_instances.Instance(
-            server_id=fake.server_id if hasattr(fake, "server_id") else "srv-fake",
-            host="127.0.0.1", port=fake.port, pid=os.getpid(),
-            token=token, host_version="2.11.0", started_at=0.0,
-            path="<memory>")
+    want = frozenset(PARTS) if want is None else want
+    adapter = None
+    if "session_host" in want:
+        external = config.get("fake_host")
+        token = "tok-fake-0123456789"
+        fake = None
+        instance = None
+        if external:
+            folder = os.path.abspath(str(external))
+            instances = host_instances.HostInstances(
+                root=folder, token_path=os.path.join(folder, "server.token"))
+        else:
+            fake = fake_host.FakeHost(
+                server_id=config.get("instance_id") or "srv-fake",
+                host_version="2.11.0", token=token)
+            fake.start()
+            instance = host_instances.Instance(
+                server_id=fake.server_id if hasattr(fake, "server_id")
+                else "srv-fake",
+                host="127.0.0.1", port=fake.port, pid=os.getpid(),
+                token=token, host_version="2.11.0", started_at=0.0,
+                path="<memory>")
 
-        class Fixed:
-            def read(self):
-                return instance
+            class Fixed:
+                def read(self):
+                    return instance
 
-            def alive(self, one):
-                return True
+                def alive(self, one):
+                    return True
 
-        instances = Fixed()
+            instances = Fixed()
 
-    adapter = session_host.SessionHost(
-        instances, transport=session_host.HTTPTransport(), conn=conn,
-        slots=getattr(session_host, "SlotGate")(leases) if leases is not None
-        else None, pages=config.get("host_pages"),
-        wait=wait or (lambda seconds: None),
-        **({"ttl_seconds": float(config["host_ttl_seconds"])}
-           if config.get("host_ttl_seconds") is not None else {}))
-    adapter.fake = fake
-    adapter.instance = instance
-    tracker_path = config.get("fake_tracker")
-    if tracker_path:
-        import durable_tracker
-        tracker = durable_tracker.JsonTracker(os.path.abspath(str(tracker_path)))
-    else:
-        tracker = adapter_doubles.StrictTracker()
-    host = adapter_doubles.StrictCodeHost()
-    _point_fake_host(host, config.get("repo_checkout"))
-    code_path = config.get("fake_code_host")
-    if code_path:
-        # the platform double's state in one file, behind the bar's own GitHub
-        # class: a write is saved before its answer, so a governor killed inside
-        # it leaves the object behind and the restart's lookup can settle it
-        import platform_double
-        bar_dir = os.path.join(_PKG, "bar")
-        if bar_dir not in sys.path:
-            sys.path.insert(0, bar_dir)
-        import hosts as hosts_module
-        transport = platform_double.github_in_file(
-            os.path.abspath(str(code_path)))
-        host = hosts_module.GitHubHost(transport, platform_double.REPO,
-                                       principal=platform_double.APP)
+        adapter = session_host.SessionHost(
+            instances, transport=session_host.HTTPTransport(), conn=conn,
+            slots=getattr(session_host, "SlotGate")(leases) if leases is not None
+            else None, pages=config.get("host_pages"),
+            wait=wait or (lambda seconds: None),
+            **({"ttl_seconds": float(config["host_ttl_seconds"])}
+               if config.get("host_ttl_seconds") is not None else {}))
+        adapter.fake = fake
+        adapter.instance = instance
+    tracker = None
+    if "tracker" in want:
+        tracker_path = config.get("fake_tracker")
+        if tracker_path:
+            import durable_tracker
+            tracker = durable_tracker.JsonTracker(
+                os.path.abspath(str(tracker_path)))
+        else:
+            tracker = adapter_doubles.StrictTracker()
+    host = None
+    if "code_host" in want:
+        host = adapter_doubles.StrictCodeHost()
+        _point_fake_host(host, config.get("repo_checkout"))
+        code_path = config.get("fake_code_host")
+        if code_path:
+            # the platform double's state in one file, behind the bar's own
+            # GitHub class: a write is saved before its answer, so a governor
+            # killed inside it leaves the object behind and the restart's lookup
+            # can settle it
+            import platform_double
+            bar_dir = os.path.join(_PKG, "bar")
+            if bar_dir not in sys.path:
+                sys.path.insert(0, bar_dir)
+            import hosts as hosts_module
+            transport = platform_double.github_in_file(
+                os.path.abspath(str(code_path)))
+            host = hosts_module.GitHubHost(transport, platform_double.REPO,
+                                           principal=platform_double.APP)
     return Adapters("fake", tracker, host, adapter)
 
 
@@ -364,16 +405,21 @@ def _point_fake_host(host, clone):
     return host
 
 
-def _kimi_code(*, conn=None, leases=None, config=None, wait=None, options=None):
+def _kimi_code(*, conn=None, leases=None, config=None, wait=None, options=None,
+               want=None):
     """The production shape, from the project's config: three real adapters.
 
     One construction per adapter, built once at the governor's start and reused
     (the tick gates the tracker and the code host itself, `gov/tick.py`); nothing
     here is rebuilt per call, and the session host's page writer is the governor's
     own `host_pages`, as the `fake` family's is.
+
+    `want` is the parts a caller asked for (`build(only=...)`): a part not asked
+    for is not constructed at all, and its names and credentials are not read.
     """
     options = dict(options or {})
     _only(options, OPTIONS, "kimi-code")
+    want = frozenset(PARTS) if want is None else want
     # the governor's configuration names the project once (`project`, the key
     # `gov/wiring.py` reads); the family block may name it too, and the top-level
     # key is the one both read
@@ -391,9 +437,10 @@ def _kimi_code(*, conn=None, leases=None, config=None, wait=None, options=None):
         except ifc.InterfaceRefused as exc:
             raise AdapterRefused("build", exc.code, exc.detail) from None
     words = statuses(project)
-    tracker = _tracker(project, words, options)
-    code_host = _code_host(project, options)
-    session = _session(conn, leases, config or {}, wait, options)
+    tracker = _tracker(project, words, options) if "tracker" in want else None
+    code_host = (_code_host(project, options) if "code_host" in want else None)
+    session = (_session(conn, leases, config or {}, wait, options)
+               if "session_host" in want else None)
     return Adapters("kimi-code", tracker, code_host, session)
 
 
