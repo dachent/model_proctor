@@ -1172,10 +1172,13 @@ class Pass(_Registered):
 
     def test_an_unread_message_with_its_reason_completes_the_pass(self):
         self.capture([prompt("m-1", at=1000), prompt("m-2", at=1200)])
-        owner_input.mark_unread(self.tconn, SESSION, ["m-2"],
-                                "the lane's input file ends before it")
         self.close()
-        result = self.pass_over(["m-1"])
+        result = owner_count.evidence_pass(
+            self.control,
+            [{"session": SESSION, "trace": self.trace,
+              "unread": [{"id": "m-2",
+                          "reason": "the lane's input file ends before it"}]}],
+            [{"session": SESSION, "lane": LANE, "ids": ["m-1"]}])
         self.assertTrue(result["complete"], result["reasons"])
 
     def test_an_unread_entry_with_a_blank_reason_accounts_for_nothing(self):
@@ -2445,8 +2448,11 @@ class Settle(_Registered):
         kept, _ = self.lost_rewrite()
         owner_count.settle_rewrite(self.control, SESSION, "sam", "reset")
         self.close(kept)
-        owner_input.mark_unread(self.tconn, SESSION, ["m-2"], "gone")
-        done = self.pass_over(["m-1"])
+        done = owner_count.evidence_pass(
+            self.control,
+            [{"session": SESSION, "trace": self.trace,
+              "unread": [{"id": "m-2", "reason": "gone"}]}],
+            [{"session": SESSION, "lane": LANE, "ids": ["m-1"]}])
         self.assertTrue(done["complete"], done["reasons"])
 
     def test_a_message_in_a_custody_file_comes_back_by_capturing_it(self):

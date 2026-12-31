@@ -35,10 +35,11 @@ because a lane copying an id **and** its text produces exactly that shape the
 answer is `unattributed`. The rule lives once, in `host_log.first_use`, and the
 coverage calls the same one.
 
-**A late notice keeps its row.** A `task:` steer the close stored as a message,
+**A late notice keeps its row.** A `task:` steer a capture stored as a message,
 whose notice (same id, same hash) arrives after a resume, is still a row; the
 capture writes an event saying so and the count and pass leave it out by name.
-Other text is never excused.
+Other text is never excused. The close rebuilds every row, so a row its copy now
+certifies as a notice is thrown away and named with the rest.
 
 **A shared id.** Real host logs share message ids between sessions — a fork
 starts with the parent's messages. A mid-session capture stores what **its own**
@@ -462,26 +463,21 @@ def _stored_events(conn):
                          "host_events")}
 
 
-def _discard_rows(conn, session, ids, notices):
+def _discard_rows(conn, session, ids):
     """The close throws the store's rows away: they are an output, not an input.
 
     Every row of this session, and every row of any session whose id this log
-    carries, is deleted and named; a `task:` row the log's own notice certifies
-    (its id **and** hash) stays, because the log says the message is real. What
-    was here is never compared and never an obstacle (LED-6 R9).
+    carries, is deleted and named. A `task:` id is no exception: the close
+    rebuilds every row from the copy of the log and the governor's record
+    (LED-6 R9).
     """
-    discarded, kept = [], {}
+    discarded = []
     for message_id, row in sorted(_stored_rows(conn).items()):
-        if (row["session_id"] == session
-                and message_id.startswith("task:")
-                and (message_id, row["text_hash"]) in notices):
-            kept[message_id] = row
-            continue
         if row["session_id"] == session or message_id in ids:
             conn.execute("DELETE FROM owner_messages WHERE message_id=?",
                          (message_id,))
             discarded.append(message_id)
-    return sorted(discarded), kept
+    return sorted(discarded)
 
 
 def _stored_prompts(conn, session):
@@ -516,10 +512,10 @@ def capture(conn, session_id, log_path, *, owners=(), at=None, final=False,
     was is the record's, and a later capture may correct an `unattributed` row to
     `governor` on that proof (R20).
 
-    `fresh` is the close's own call: the store's rows are thrown away and named
-    (`discarded`) before the log is walked, so the rows the close leaves are
-    built from this log and the record — an attribution, an unread reason or a
-    session id the store already held is never an input (R9).
+    `fresh` is the close's own call: every row of the session is thrown away and
+    named (`discarded`) before the log is walked, so the rows the close leaves
+    are built from this log and the record — an attribution, an unread reason, a
+    session id or a `task:` row the store already held is never an input (R9).
     """
     session = _text(session_id, "capture", "session_id")
     stamp = _now(at)
@@ -559,8 +555,8 @@ def capture(conn, session_id, log_path, *, owners=(), at=None, final=False,
             recorded = _stored_prompts(conn, session) if proven is None \
                 else _proven_prompts(proven)
             if fresh:
-                discarded, stored = _discard_rows(conn, session, grouped,
-                                                  log.notices)
+                discarded = _discard_rows(conn, session, grouped)
+                stored = {}
             else:
                 discarded, stored = [], _stored_rows(conn)
             known_events = _stored_events(conn)

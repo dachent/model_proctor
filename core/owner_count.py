@@ -1835,12 +1835,10 @@ def _coverage_record(control_conn, session, conn, covered, unread, prompts):
     stored = [row["message_id"] for row in conn.execute(
         "SELECT message_id FROM owner_messages WHERE session_id=? "
         "ORDER BY at, message_id", (session,))]
-    stored_unread = {row["message_id"]: row["unread_reason"] for row in
-                     conn.execute("SELECT message_id, unread_reason FROM "
-                                  "owner_messages WHERE session_id=? AND "
-                                  "unread_reason IS NOT NULL", (session,))}
-    for key, value in unread.items():
-        stored_unread.setdefault(key, value)
+    # an excuse is the pass's own `unread` argument and nothing else: the
+    # store's `unread_reason` column is the session's, and a reason written
+    # there — before or after the close — is never read (T-1)
+    stated = dict(unread)
     # the trace's own prompt rows are an output, never the count's source: a row
     # the governor's record does not name, or names with another text, is said
     # out loud and attributes nothing here (R20/R24)
@@ -1860,7 +1858,7 @@ def _coverage_record(control_conn, session, conn, covered, unread, prompts):
     entry = {"session": session, "captured_ids": stored,
              "covered_ids": sorted(covered),
              "unread": [{"id": key, "reason": value}
-                        for key, value in sorted(stored_unread.items())]}
+                        for key, value in sorted(stated.items())]}
     return entry, prompts, notes
 
 
