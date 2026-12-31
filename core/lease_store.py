@@ -957,7 +957,9 @@ def lease_folders(kind, scope, tmp_dir, environ=None):
     own folder under the sessions class root -- `sessions/<sid>` -- so a class
     sweep reads a held session lease as holding that folder. The class sweep
     and the store's locked move call this one function, so they cannot disagree
-    about which folder a lease protects.
+    about which folder a lease protects. A session scope with a dot component
+    names no folder and is refused: `sessions/..\\wt\\escape` would otherwise
+    protect an arbitrary sibling under `wt/` (S4-O32 Q-6).
     """
     found = []
     for value in (tmp_dir, scope):
@@ -968,6 +970,11 @@ def lease_folders(kind, scope, tmp_dir, environ=None):
         root = paths.get("sessions", environ)
         text = scope.strip().replace("/", os.sep).replace("\\", os.sep)
         if text and not os.path.isabs(text):
+            if any(part in (".", "..") for part in text.split(os.sep)):
+                raise ifc.InterfaceRefused(
+                    INTERFACE, "lease_folders", ifc.LEASE_INVALID,
+                    f"a session scope with a dot component names no folder: "
+                    f"{scope!r}")
             found.append(str(Path(root) / text))
     return found
 
@@ -2359,8 +2366,14 @@ class LeaseStore:
             with self._writing("move_unleased") as conn:
                 for row in conn.execute(
                         "SELECT * FROM leases WHERE state='held'").fetchall():
-                    for folder in lease_folders(row["kind"], row["scope"],
-                                                row["tmp_dir"], self._environ):
+                    try:
+                        folders = lease_folders(row["kind"], row["scope"],
+                                                row["tmp_dir"], self._environ)
+                    except ifc.InterfaceRefused:
+                        # a scope that names no folder (a dot component in a
+                        # session scope) protects nothing (S4-O32 Q-6)
+                        continue
+                    for folder in folders:
                         try:
                             folder_key = _path_key(folder, "move_unleased")
                         except ifc.InterfaceRefused:

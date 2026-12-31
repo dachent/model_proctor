@@ -486,6 +486,41 @@ class Q5Cap(SweepCase):
                             for row in report["named"]), report)
 
 
+class Q6Restore(SweepCase):
+    """Q-6: no sweep during an unaccepted restore, and no `..` scope."""
+
+    def test_an_unaccepted_restore_sweeps_nothing(self):
+        import backup
+        import ledger as ledger_module
+        store = ledger_module.Ledger(conn=self.conn)
+        record = backup.take(store, self.base / "backup.db",
+                             at="2026-12-30T00:00:00")
+        self.conn.close()
+        backup.restore(record.path, self.roots.db, at="2026-12-30T00:00:01",
+                       replace=True)
+        governor = self.world()
+        cache = Path(os.environ["BVH_PATH_CACHE"])
+        stale = folder(cache, "stale-unaccepted")
+        report = self.classes_of(governor)
+        self.assertTrue(stale.is_dir(), report)
+        self.assertEqual(report["state"], "held", report)
+        self.assertTrue(any(row.get("code") == "restore_unaccepted"
+                            for row in report["named"]), report)
+
+    def test_a_session_scope_with_dotdot_is_refused(self):
+        governor = self.world()
+        wt = Path(os.environ["BVH_PATH_WT"])
+        victim = folder(wt, "escape")
+        governor.leases().acquire("session", "..\\wt\\escape", "governor",
+                                  ttl_seconds=3600)
+        report = self.classes_of(governor)
+        self.assertFalse(victim.exists(), report)
+        self.assertIn(str(victim), moved_paths(report), report)
+        self.assertTrue(any(row.get("class") == "leases"
+                            and row.get("code") == ifc.LEASE_INVALID
+                            for row in report["named"]), report)
+
+
 class Q2Trash(SweepCase):
     """Q-2: `.trash` is no entry — not planned, not counted against the cap."""
 

@@ -129,19 +129,35 @@ def _held_rows(leases):
     return [one for one in leases if str(getattr(one, "state", "")) == "held"]
 
 
-def _lease_paths(leases):
+def _lease_rows(leases):
+    """Each held lease with the folders it names, and the ones it cannot name.
+
+    A lease whose scope is refused (a dot component in a session scope) names no
+    folder: it protects nothing, and the sweep names it rather than stopping
+    (S4-O32 Q-6).
+    """
+    rows, refused = [], []
+    for one in leases:
+        try:
+            rows.append((one, lease_store.lease_folders(
+                getattr(one, "kind", None), getattr(one, "scope", None),
+                getattr(one, "tmp_dir", None))))
+        except ifc.InterfaceRefused as exc:
+            refused.append((one, exc))
+    return rows, refused
+
+
+def _lease_paths(rows):
     """The folders the held leases name, by class and scope (session ids too)."""
     out = []
-    for one in leases:
-        out.extend(lease_store.lease_folders(
-            getattr(one, "kind", None), getattr(one, "scope", None),
-            getattr(one, "tmp_dir", None)))
+    for _one, folders in rows:
+        out.extend(folders)
     return out
 
 
-def _leased(entry, leases):
+def _leased(entry, rows):
     """Why a held lease keeps this entry, or None."""
-    for scope in _lease_paths(leases):
+    for scope in _lease_paths(rows):
         if _within(entry, scope) or _within(scope, entry):
             return "a held lease names %s" % (scope,)
     return None
@@ -332,7 +348,7 @@ def _prune(common):
     return None
 
 
-def _plan_leases(leases, root):
+def _plan_leases(rows, root):
     """The held leases as `sweeper.plan` reads them: entry name -> end time.
 
     Every held lease is passed as one that never ends. A lease past its end is
@@ -341,8 +357,8 @@ def _plan_leases(leases, root):
     would evict nothing and leave the class over its cap (S4-O32 Q-5).
     """
     named = {}
-    for one in leases:
-        for folder in _lease_paths((one,)):
+    for _one, folders in rows:
+        for folder in folders:
             if _same(os.path.dirname(str(folder)), root):
                 name = Path(folder).name
                 named[name] = float("inf")
@@ -417,9 +433,9 @@ def _declared(governor):
     return environ
 
 
-def _keep_reason(entry, name, leases, sessions, held_ids):
+def _keep_reason(entry, name, rows, sessions, held_ids):
     """Why this entry stays, or None: a lease, its session, its repositories."""
-    why = _leased(entry, leases)
+    why = _leased(entry, rows)
     if why is not None:
         return why
     if name == "sessions":
@@ -429,7 +445,7 @@ def _keep_reason(entry, name, leases, sessions, held_ids):
     return None
 
 
-def _process_plan(governor, name, plan, leases, sessions, held_ids, body, now,
+def _process_plan(governor, name, plan, rows, sessions, held_ids, body, now,
                   wt_root, row, note_kept=True):
     """Keep what a plan spares, move what it names; returns the attempted set.
 
@@ -440,7 +456,7 @@ def _process_plan(governor, name, plan, leases, sessions, held_ids, body, now,
     if note_kept:
         for held_name in plan.get("kept") or ():
             held_entry = Path(plan["root"]) / str(held_name)
-            why = _leased(held_entry, leases)
+            why = _leased(held_entry, rows)
             if why is not None:
                 body["kept"].append({"path": str(held_entry), "class": name,
                                      "action": "kept", "detail": why})
@@ -450,7 +466,7 @@ def _process_plan(governor, name, plan, leases, sessions, held_ids, body, now,
         if item.get("reparse_point"):
             why = "a link or junction is never followed"
         else:
-            why = _keep_reason(entry, name, leases, sessions, held_ids)
+            why = _keep_reason(entry, name, rows, sessions, held_ids)
         if why is not None:
             body["kept"].append({"path": str(entry), "class": name,
                                  "action": "kept", "detail": why})
@@ -490,10 +506,10 @@ def _process_plan(governor, name, plan, leases, sessions, held_ids, body, now,
     return attempted
 
 
-def _container_leases(entry, leases):
+def _container_leases(entry, rows):
     """True when a held lease names a folder inside this entry, not the entry."""
     itself, inside = False, False
-    for scope in _lease_paths(leases):
+    for scope in _lease_paths(rows):
         if _same(scope, entry):
             itself = True
         elif _within(scope, entry):
@@ -518,7 +534,7 @@ def _contains_repositories(entry):
         return False
 
 
-def _sweep_containers(governor, name, root, row, leases, sessions, held_ids,
+def _sweep_containers(governor, name, root, row, rows, sessions, held_ids,
                       body, now, wt_root):
     """Sweep inside a container a descendant lease holds (S4-O32 Q-4).
 
@@ -538,23 +554,23 @@ def _sweep_containers(governor, name, root, row, leases, sessions, held_ids,
             continue
         entry = root / entry_name
         try:
-            if not _container_leases(entry, leases):
+            if not _container_leases(entry, rows):
                 continue
             if not _contains_repositories(entry):
                 continue
             plan = sweeper.plan(entry, ttl_s=row["ttl_s"], now=now, cap=None,
-                                leases=_plan_leases(leases, entry))
+                                leases=_plan_leases(rows, entry))
         except Exception as exc:              # noqa: BLE001 - named, keeps going
             body["named"].append(
                 {"class": name, "path": str(entry), "state": "held",
                  "code": getattr(exc, "code", None) or type(exc).__name__,
                  "detail": str(exc)[:200]})
             continue
-        _process_plan(governor, name, plan, leases, sessions, held_ids, body,
+        _process_plan(governor, name, plan, rows, sessions, held_ids, body,
                       now, wt_root, row)
 
 
-def _over_cap(governor, name, root, row, leases, sessions, held_ids, body,
+def _over_cap(governor, name, root, row, rows, sessions, held_ids, body,
               now, wt_root, attempted):
     """Evict until the class is under its cap, or name it (S4-O32 Q-5).
 
@@ -567,7 +583,7 @@ def _over_cap(governor, name, root, row, leases, sessions, held_ids, body,
     while True:
         try:
             plan = sweeper.plan(root, ttl_s=None, cap=cap, now=now,
-                                leases=_plan_leases(leases, root),
+                                leases=_plan_leases(rows, root),
                                 protect=sorted(attempted))
         except Exception as exc:              # noqa: BLE001 - named
             row["state"] = "held"
@@ -588,7 +604,7 @@ def _over_cap(governor, name, root, row, leases, sessions, held_ids, body,
                                % (plan.get("usage_after") or 0, cap)})
             return
         attempted.update(_process_plan(
-            governor, name, plan, leases, sessions, held_ids, body, now,
+            governor, name, plan, rows, sessions, held_ids, body, now,
             wt_root, row, note_kept=False))
 
 
@@ -625,6 +641,25 @@ def run(governor, *, now=None, keep_days=None):
                 "detail": "the sessions table cannot be read: %s"
                           % (str(exc)[:200],),
                 "moved": [], "kept": [], "named": [], "roots": []}
+    try:
+        import resume
+        restore = resume.restore_state(governor.store().connection())
+    except Exception as exc:                  # noqa: BLE001 - held, never fine
+        return {"state": "held",
+                "code": getattr(exc, "code", None) or type(exc).__name__,
+                "detail": "the restore marker cannot be read: %s"
+                          % (str(exc)[:200],),
+                "moved": [], "kept": [], "named": [], "roots": []}
+    if restore.get("state") == "unaccepted":
+        detail = ("a restore is not accepted (drill %s): the sweep deletes "
+                  "nothing until accept-restore records the act"
+                  % (restore.get("drill"),))
+        return {"state": "held", "code": "restore_unaccepted",
+                "detail": detail, "moved": [], "kept": [], "roots": [],
+                "outside": [], "trash": None,
+                "named": [{"class": "restore", "state": "held",
+                           "code": "restore_unaccepted", "detail": detail}]}
+    rows, refused = _lease_rows(leases)
     held_ids = {str(one.lease_id) for one in leases}
     environ = _declared(governor)
     table = paths.roots(environ)
@@ -637,6 +672,11 @@ def run(governor, *, now=None, keep_days=None):
         return body
     roots, wt_root = planned
     body["trash"] = str(Path(wt_root) / ".trash")
+    for one, exc in refused:
+        body["named"].append(
+            {"class": "leases", "state": "held", "code": exc.code,
+             "detail": "a held lease %s names no folder and protects nothing: %s"
+                       % (getattr(one, "lease_id", ""), exc.detail)})
     try:
         sweeper.assert_sweepable(wt_root, environ)
     except sweeper.SweepRefused as exc:
@@ -672,21 +712,21 @@ def run(governor, *, now=None, keep_days=None):
             row["state"] = "absent"
             continue
         if name == "wt":
-            _sweep_containers(governor, name, root, row, leases, sessions,
+            _sweep_containers(governor, name, root, row, rows, sessions,
                               held_ids, body, now, wt_root)
         try:
             plan = sweeper.plan(root, ttl_s=row["ttl_s"], cap=row["cap"],
-                                now=now, leases=_plan_leases(leases, root))
+                                now=now, leases=_plan_leases(rows, root))
         except Exception as exc:              # noqa: BLE001 - named, keeps going
             row["state"] = "held"
             row["code"] = getattr(exc, "code", None) or type(exc).__name__
             row["detail"] = str(exc)[:200]
             body["named"].append(dict(row))
             continue
-        attempted = _process_plan(governor, name, plan, leases, sessions,
+        attempted = _process_plan(governor, name, plan, rows, sessions,
                                   held_ids, body, now, wt_root, row)
         if row["cap"] is not None:
-            _over_cap(governor, name, root, row, leases, sessions, held_ids,
+            _over_cap(governor, name, root, row, rows, sessions, held_ids,
                       body, now, wt_root, attempted)
     if body["named"] and body["state"] == "swept":
         body["state"] = "held"
