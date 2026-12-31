@@ -899,8 +899,8 @@ class SameLine(ClosingBase):
         return governor, self.row(first)["record"]
 
     def grants(self):
-        return self.rows("SELECT id, scope, source_id, state, action_id "
-                         "FROM grants")
+        return self.rows("SELECT id, scope, source_id, state, action_id, "
+                         "consumed_at FROM grants")
 
     def test_the_same_line_twice_closes_on_the_newest(self):
         governor, record = self.asked()
@@ -910,8 +910,13 @@ class SameLine(ClosingBase):
         second = self.tick(governor)
         self.assertEqual(self.row(second)["state"], "done", second.closing)
         self.assertEqual(self.ticket_state(), "DONE")
-        # one active grant for the scope: the later comment replaced the source
-        live = [one for one in self.grants() if one["state"] == "active"]
+        # one live grant for the scope: the later comment replaced the source.
+        # S4-O20 (536181c2, READ7-C F1): a replaced grant is *spent*, not moved
+        # to a state of its own (the frozen state table has none) -- it stays
+        # active and says by `consumed_at`/`action_id` which act took it, so a
+        # live grant is one no act has spent.
+        live = [one for one in self.grants()
+                if one["state"] == "active" and not one["consumed_at"]]
         self.assertLessEqual(len(live), 1, live)
         # the Done went out on the owner's newest line
         transitions = self.rows(
