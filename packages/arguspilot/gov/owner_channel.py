@@ -325,10 +325,17 @@ def _masked(text):
 MARKER = "bvh:"
 
 
-def _is_ours(comment, own_ids):
-    """A comment the governor wrote: by its id, or by the gate's own marker."""
+def _is_ours(comment, own_ids, owner=""):
+    """A comment the governor wrote: by its id, or by the gate's own marker.
+
+    Ours is what our own account wrote (AUT-2). The marker is the key line the
+    governor's own posts carry, so it decides only for a comment that is not the
+    owner's; a marker in an owner's text says nothing.
+    """
     if str(getattr(comment, "comment_id", "")) in own_ids:
         return True
+    if owner and str(getattr(comment, "author_id", "") or "") == str(owner):
+        return False
     return MARKER in (getattr(comment, "body", "") or "")
 
 
@@ -396,7 +403,7 @@ def owner_comments(governor, ticket, *, strict=False):
     for comment in comments:
         if not getattr(comment, "comment_id", None):
             continue
-        if _is_ours(comment, own):
+        if _is_ours(comment, own, tracker_owner):
             continue
         if str(getattr(comment, "author_id", "") or "") != tracker_owner:
             continue
@@ -452,7 +459,7 @@ def owner_source(governor, source_id, *, ticket, names=()):
             INTERFACE, "owner_source", ifc.KEY_LOOKUP_MISSING,
             "there is no comment %s on %s" % (wanted, ticket))
     comment = found[0]
-    if _is_ours(comment, own):
+    if _is_ours(comment, own, tracker_owner):
         raise ifc.InterfaceRefused(
             INTERFACE, "owner_source", ifc.TRANSCRIPT_NOT_APPROVAL,
             "comment %s is the governor's own words, not the owner's" % wanted)
@@ -1323,7 +1330,7 @@ def stage(governor, at=None, report=None):
             comment_id = getattr(comment, "comment_id", None)
             if not comment_id:
                 continue
-            if _is_ours(comment, own_ids):
+            if _is_ours(comment, own_ids, owner):
                 continue                       # the governor's own words
             body = getattr(comment, "body", "") or ""
             digest = _hash(body)
