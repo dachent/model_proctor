@@ -1386,25 +1386,39 @@ def _spent_state(comment_id, acts, digest, spent, seen=None):
 
 
 def _acts_to_apply(acts, kind=""):
-    """Every act of one comment, with only the **last** scope line (J-3) and,
-    on a hold, only the last line that releases it: one comment releases a hold
-    once (W-7), and a scope line beside a GO still writes its ruling.
+    """Every act of one comment, in its order, with whether it releases a hold.
+
+    J-3: of several scope lines the last rules. AK-5: a comment is read line by
+    line, and nothing is dropped silently -- on a hold the last release line
+    releases, and a scope line that stands **before** it is applied first, as the
+    ruling it is (no release of its own, so the hold releases once). A `GO`
+    after the scope line still releases; `GO` before `SCOPE` keeps W-7's one
+    record, the scope written inside the release. An earlier release line a
+    carrier follows is named in the carrier's answer by the caller.
     """
     kept = [act for act in acts if act.kind not in ("SCOPE", "WITHDRAW")]
     scopes = [act for act in acts if act.kind in ("SCOPE", "WITHDRAW")]
-    if scopes:
-        kept.append(scopes[-1])
-    if kind == "hold":
-        releasing = [act for act in kept
-                     if act.kind in ("GO", "LAND", "SCOPE", "WITHDRAW")]
-        if len(releasing) > 1:
-            last = max(releasing, key=lambda act: (int(getattr(act, "line", 0)
-                                                       or 0), str(act.kind)))
-            kept = [act for act in kept if act is not last
-                    and act.kind not in ("GO", "LAND", "SCOPE", "WITHDRAW")]
-            kept.append(last)
-    kept.sort(key=lambda act: (getattr(act, "line", 0), act.kind))
-    return kept
+    scope_act = scopes[-1] if scopes else None
+    if kind != "hold":
+        if scope_act is not None:
+            kept.append(scope_act)
+        kept.sort(key=lambda act: (getattr(act, "line", 0), act.kind))
+        return [(act, False) for act in kept]
+    releasing = [act for act in kept if act.kind in ("GO", "LAND")]
+    carrier = None
+    if releasing:
+        carrier = releasing[-1]
+    if scope_act is not None and (carrier is None
+                                  or int(getattr(scope_act, "line", 0) or 0)
+                                  > int(getattr(carrier, "line", 0) or 0)):
+        carrier = scope_act            # the scope line is last: it releases too
+    out = []
+    if scope_act is not None and carrier is not scope_act:
+        out.append((scope_act, False))  # the ruling first, then the release
+    if carrier is not None:
+        out.append((carrier, True))
+    out.sort(key=lambda pair: (getattr(pair[0], "line", 0), pair[0].kind))
+    return out
 
 
 def _left_to_the_scope_reader(act, item):
@@ -1706,7 +1720,8 @@ def _host_edited(governor, item, comment):
             % (comment.comment_id, str(exc)[:200])) from None
 
 
-def _apply(governor, act, item, comment, owner, at, *, revision=""):
+def _apply(governor, act, item, comment, owner, at, *, revision="",
+           release=True):
     """One act, one record, with the act's own line as the source (J-3)."""
     channel = item.get("channel") or "tracker"
     suffix = _act_id(comment.comment_id, act, revision)
@@ -1746,6 +1761,13 @@ def _apply(governor, act, item, comment, owner, at, *, revision=""):
         return _withdraw_merge(governor, act, item, comment, channel)
     if item["kind"] == "hold":
         source = source_of(governor, comment.comment_id, channel)
+        if not release:
+            # AK-5: a scope line before the comment's release line is the ruling
+            # it is; the hold itself releases once, on the line that says so.
+            done = {"source": source}
+            done.update(scope_done or {})
+            done.update(done="ruling", state="scope")
+            return done
         register = grant_register.AuthorityRegister(governor.store())
         released = register.release_hold(
             item["hold"].hold_id,
@@ -2076,12 +2098,14 @@ def stage(governor, at=None, report=None):
                 read[comment_id] = digest
                 dirty = True
                 continue
-            kept = [act for act in _acts_to_apply(acts, item["kind"])
-                    if act.kind not in OPERATOR_KINDS + ("DIRECTIVE",)]
+            pairs = [(act, release) for act, release in
+                     _acts_to_apply(acts, item["kind"])
+                     if act.kind not in OPERATOR_KINDS + ("DIRECTIVE",)]
             # W-3: an act this item cannot take but the ticket's scope reader
             # does (a SCOPE on an incident's page) is left alone, not refused
-            kept = [act for act in kept
-                    if not _left_to_the_scope_reader(act, item)]
+            pairs = [(act, release) for act, release in pairs
+                     if not _left_to_the_scope_reader(act, item)]
+            kept = [act for act, _release in pairs]
             if not kept:
                 continue               # no act for this item: no error, no answer
             bad = [act for act in kept if not _answers(act, item)]
@@ -2110,7 +2134,8 @@ def stage(governor, at=None, report=None):
             try:
                 with store.unit(conn):
                     dones = [_apply(governor, act, item, comment, owner, at,
-                                    revision=revision) for act in kept]
+                                    revision=revision, release=release)
+                             for act, release in pairs]
                     for act, done in zip(kept, dones):
                         done["comment_id"] = comment_id
                         done["line"] = act.line
