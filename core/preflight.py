@@ -236,6 +236,15 @@ def _observe_gitleaks(environ):
     except OSError as exc:
         return {"error": f"{type(exc).__name__}: {exc}"}
     text = (run.stdout or "") + (run.stderr or "")
+    # L-5: the answer must be the program's own. A copied `git.exe` named
+    # gitleaks answered `git version 2.53.0...` and was read as gitleaks; a
+    # program that fails its own `version` says nothing about the version.
+    if run.returncode != 0:
+        return {"error": f"{candidate} did not answer `version` (exit "
+                         f"{run.returncode}): {text.strip()[:120]!r}"}
+    if "gitleaks" not in text.lower():
+        return {"error": f"{candidate} does not name itself gitleaks: "
+                         f"{text.strip()[:120]!r}"}
     version = None
     for token in text.replace("\n", " ").split():
         cleaned = token.strip().lower().lstrip("v")

@@ -6,10 +6,8 @@ take no readings from their caller; they read the four components from this
 machine. A test that needs a machine the lock matches therefore builds one and
 lets the **ship's own observer** read it:
 
-  * `tools/gitleaks.exe` — a copy of this machine's real `git.exe` (every runner
-    has one), so the observer's own run (`<tool> version`) answers "git version
-    2.x…" and the observer's parser names a version: the command executes a tool
-    and reads its answer, it is not told a number, and no cwd matters;
+  * `tools/gitleaks.cmd` — a batch that exits 0 and answers "gitleaks version
+    9.9.9" (L-5: the observer now requires the program's own name and exit);
   * `kimi-home/server/instances/host.json` — the host instance file the observer
     reads (`host_version`);
   * `plugins/managed/superpowers/package.json` beside a skills root — the plugin
@@ -22,8 +20,6 @@ is typed that the command would not measure itself. The roots are the
 """
 import json
 import os
-import shutil
-import subprocess
 import sys
 from pathlib import Path
 
@@ -33,54 +29,6 @@ LICENCES = {"kimi_code": "proprietary", "superpowers": "MIT",
             "gitleaks": "MIT", "python": "PSF-2.0"}
 
 
-GIT_CANDIDATES = (
-    Path("C:/Program Files/Git/mingw64/bin/git.exe"),
-    Path("C:/Program Files/Git/bin/git.exe"),
-    Path("C:/Program Files/Git/cmd/git.exe"),
-    Path("C:/Program Files (x86)/Git/mingw64/bin/git.exe"),
-    Path("C:/Program Files (x86)/Git/cmd/git.exe"),
-)
-
-
-def _answers_version(candidate):
-    """Does the file answer `version` with a version-shaped token?"""
-    try:
-        run = subprocess.run([str(candidate), "version"], capture_output=True,
-                             text=True, timeout=60)
-    except (OSError, subprocess.SubprocessError):
-        return False
-    text = ((run.stdout or "") + (run.stderr or "")).replace("\n", " ")
-    for token in text.split():
-        cleaned = token.strip().lower().lstrip("v")
-        if cleaned and cleaned[0].isdigit() and "." in cleaned:
-            return True
-    return False
-
-
-def _planted_tool(tools):
-    """Copy a real tool into `tools/gitleaks.exe` that answers `version` there.
-
-    `git.exe version` prints "git version 2.43.0.…" whatever the cwd; a copy of
-    this interpreter would need a `version` script in the caller's cwd, which the
-    command's cwd decides. Every candidate is copied and **the copy is asked**:
-    git's wrapper binary answers only inside its own install tree, so a candidate
-    that answers where it stands can still fail as a copy. The harness's managed
-    shim answers with a sentence, not a version, and fails the same test.
-    """
-    found = shutil.which("git")
-    candidates = list(GIT_CANDIDATES) + ([Path(found)] if found else [])
-    for candidate in candidates:
-        if not candidate.is_file():
-            continue
-        try:
-            shutil.copyfile(candidate, tools / "gitleaks.exe")
-        except OSError:
-            continue
-        if _answers_version(tools / "gitleaks.exe"):
-            return
-    raise AssertionError("this machine has no executable that answers `version`")
-
-
 def plant(root, *, gitleaks=None, kimi=KIMI, superpowers=SUPERPOWERS,
           skills=None):
     """Write the planted machine under `root`; return the environment for it."""
@@ -88,9 +36,11 @@ def plant(root, *, gitleaks=None, kimi=KIMI, superpowers=SUPERPOWERS,
     root.mkdir(parents=True, exist_ok=True)
     tools = root / "tools"
     tools.mkdir(parents=True, exist_ok=True)
-    # the observer runs `<tool> version` and reads the first version-shaped token
-    # of the answer: a real tool that answers it is the planted gitleaks
-    _planted_tool(tools)
+    # L-5: the observer runs `<tool> version` and requires exit 0 and the
+    # program's own name; the planted gitleaks is a batch that answers both.
+    (tools / "gitleaks.cmd").write_text(
+        "@echo gitleaks version %s\r\n@exit /b 0\r\n"
+        % (gitleaks or "9.9.9"), encoding="ascii", newline="")
     home = root / "kimi-home"
     instances = home / "server" / "instances"
     instances.mkdir(parents=True, exist_ok=True)

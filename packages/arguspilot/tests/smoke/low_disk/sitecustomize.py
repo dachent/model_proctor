@@ -63,7 +63,9 @@ if _GITLEAKS:
     def _answer(args, *rest, **kwargs):
         if isinstance(args, list) and len(args) == 2 and args[1] == "version" \
                 and os.path.basename(str(args[0])) == "gitleaks.exe":
-            return subprocess.CompletedProcess(args, 0, _GITLEAKS, "")
+            # L-5: the observer requires exit 0 and the program's own name.
+            return subprocess.CompletedProcess(args, 0,
+                                               "gitleaks version " + _GITLEAKS, "")
         return _run(args, *rest, **kwargs)
 
     subprocess.run = _answer
