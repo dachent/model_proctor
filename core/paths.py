@@ -448,25 +448,6 @@ def probe_write(path, environ=None):
     return record
 
 
-def probe_write_file(path):
-    """Attempt an append to one existing file and record it."""
-    path = Path(path)
-    record = {"target": str(path), "operation": "write", "write_attempted": True}
-    if not path.is_file():
-        record.update(outcome="unknown", method="none",
-                      detail="file does not exist; nothing was attempted")
-        return record
-    try:
-        with open(path, "a", encoding="utf-8"):
-            pass
-    except OSError as exc:
-        record.update(outcome=_outcome_for(exc), method="append",
-                      detail=f"{type(exc).__name__}: {exc}")
-        return record
-    record.update(outcome="possible", method="append", detail="")
-    return record
-
-
 def probe_place(target, channel=None, allowed=True, why=None):
     """Try one write in the place a channel names, and record what happened.
 
@@ -680,6 +661,9 @@ def main(argv=None):
         return 0
     if args.probe:
         records = probe_roots(include_global=not args.no_global)
+        # L-7: the transports are part of the probe surface, not only of
+        # `ops.py probes`; the same function answers them here.
+        records.extend(probe_channels())
         print(json.dumps(records, indent=2))
         return 0
     offenders = agent_rule_files(args.scan_agent_files)

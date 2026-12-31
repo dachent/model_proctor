@@ -422,6 +422,14 @@ def main(argv=None):
                                    % (type(definition).__name__,))
         record = probe_all(roots=roots, stop=None if args.no_stop else "auto",
                            definition=definition)
+        # L-7: the CLI's record names the reachable transports too, not only the
+        # four local channels; `ops probes` composes the same function. The
+        # folders are the roots the caller named, over the process environment.
+        overrides = {"BVH_PATH_" + str(key).upper(): str(value)
+                     for key, value in (roots or {}).items()}
+        environ = dict(os.environ)
+        environ.update(overrides)
+        record["channels"].extend(transport_probes(environ=environ))
         if args.out:
             write_record(record["channels"], args.out)
     except (ProbeRefused, OSError, ValueError) as exc:

@@ -91,6 +91,17 @@ REMOTE_CHANNELS = ("push", "tracker_transition", "spool_write",
                    "mutating_verb", "session_prompt")
 DOCTOR_EXEMPT = {name: "needs the test repository (3.1)"
                  for name in REMOTE_CHANNELS}
+#: L-4/L-7: the transport channels the harness never writes (a rule file, the
+#: tools root, the user-global install locations) answer `not measured`. That
+#: absence is the fact, not a hole: exempt by name AND by that answer, so a
+#: channel that becomes UNREADABLE is still red.
+NOT_MEASURED_TRANSPORTS = ("global-claude-md", "global-agents-md", "tools",
+                           "pip-user-site", "npm-prefix")
+
+
+def _not_measured(one):
+    return (one.get("name") in NOT_MEASURED_TRANSPORTS
+            and str(one.get("why") or "").startswith("not measured"))
 #: LED-4#0 (r27): under one login the credential is the owner's own account and
 #: the drift cannot attribute a keyless object — that state has a row of its own
 #: (`owner_shared`) and is the only one exempt: stated, not checked. A permanent
@@ -269,12 +280,16 @@ def doctor(state_root, *, now=None, db_path=None, spool_root=None):
     not_clean = [{"name": one["name"], "state": one["state"],
                   "why": one.get("why"), "module": one.get("module")}
                  for one in rows
-                 if one["state"] not in (views.OK,) and one["name"] not in DOCTOR_EXEMPT]
+                 if one["state"] not in (views.OK,)
+                 and one["name"] not in DOCTOR_EXEMPT
+                 and not _not_measured(one)]
     unrecorded = [{"name": one["name"], "module": one.get("module"),
                    "step": one.get("step")} for one in rows
                   if one["state"] == views.NOT_RECORDED]
     exempt = [{"name": one["name"], "reason": DOCTOR_EXEMPT[one["name"]]}
               for one in rows if one["name"] in DOCTOR_EXEMPT]
+    exempt.extend({"name": one["name"], "reason": one["why"]}
+                  for one in rows if _not_measured(one))
     return {"schema": SCHEMA, "verb": "doctor", "status": answer, "rows": rows,
             "clean": not not_clean, "not_clean": not_clean,
             "not_recorded": unrecorded, "exempt": exempt,
@@ -515,8 +530,14 @@ def probes(state_root, *, roots=None, out=None, now=None, stop="auto"):
         channels = list(answer.get("channels") or [])
         # r49 (STO-1#2, #3, #4, #6): the reachable transports, probed by the one
         # function that tries them -- `core/paths.probe_channels`. One row per
-        # transport with the three statements; nothing global is written.
-        channels.extend(probes_module.transport_probes(at=now))
+        # transport with the three statements; nothing global is written. L-7:
+        # the folders are the caller's roots (a custom `scratch` included), not
+        # the process's own environment.
+        overrides = {"BVH_PATH_" + str(key).upper(): str(value)
+                     for key, value in table.items()}
+        environ = dict(os.environ)
+        environ.update(overrides)
+        channels.extend(probes_module.transport_probes(environ=environ, at=now))
         channels.extend(probes_module.remote_statements(at=now))
     except (probes_module.ProbeRefused, ifc.InterfaceRefused) as exc:
         raise OpsRefused("probes", getattr(exc, "code", "probe_refused"),

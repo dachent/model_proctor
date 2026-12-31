@@ -592,8 +592,12 @@ def probe_rows(state_root, path=None):
     one `UNREADABLE` row: a probe nobody can read is not a green channel.
     """
     target = Path(path) if path else Path(state_root) / "probes.json"
-    channels = ("state", "custody", "gov", "governor_stop", "push",
-                "tracker_transition", "spool_write", "mutating_verb",
+    # L-7: the eight reachable transports are channels of the same record; a
+    # record nobody wrote is NOT_RECORDED for them too, not silent.
+    channels = ("state", "custody", "gov", "governor_stop",
+                "python-c", "claude", "kimi", "global-claude-md",
+                "global-agents-md", "tools", "pip-user-site", "npm-prefix",
+                "push", "tracker_transition", "spool_write", "mutating_verb",
                 "session_prompt")
     if not target.is_file():
         return [_row(name, "channel %s (3.1)" % (name,), NOT_RECORDED,

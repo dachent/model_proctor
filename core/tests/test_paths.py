@@ -481,7 +481,11 @@ class WiringTest(PathsEnv):
                               "--no-global"], capture_output=True, text=True, timeout=120)
         self.assertEqual(out.returncode, 0, out.stderr)
         payload = json.loads(out.stdout)
-        self.assertEqual(len(payload), len(_WRITE_ROOT_KEYS))
+        # L-7: the payload holds the root records and the transport channels.
+        roots = [one for one in payload if "root" in one]
+        channels = {one["channel"] for one in payload if one.get("channel")}
+        self.assertEqual(len(roots), len(_WRITE_ROOT_KEYS))
+        self.assertIn("python-c", channels)
 
 
 def sysconfig_user_site():
