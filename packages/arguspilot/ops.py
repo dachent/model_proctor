@@ -12,6 +12,8 @@ is a thin name over code that exists:
 | `next` | `StateCommands.next_action` — the governor's own decision order, no second table |
 | `reconcile` | `StateCommands.reconcile` — the board deviations, one per divergent ticket |
 | `pause`, `resume`, `cancel` | `state_service.write_request` into the spool (the governor is the only applier) |
+| `relay`, `resolve` | the spool verbs of `gov/relay_verb.py`: a session's words, and the owner's comment that settles a conflict |
+| `decide-grant`, `condition-met` | the spool acts of `gov/operator_verbs.py`: the owner's comment that settles a restore-held grant or meets a ruling's condition; a revocation is the operator's |
 | `export-evidence` | the snapshot's own meta, the status answer and a sha256 of the bundle |
 | `backup` | `gov/backups.hour` — the tick's own backup, taken now |
 | `restore` | `state_service.init_lock` + `core/backup.restore` (its drill, its verify-after) |
@@ -76,7 +78,8 @@ INTERFACE = "Ops"
 CONTROLS = ("ctl-s9-init-config",)
 SCHEMA = "bvh.ops/1"
 VERBS = ("init", "status", "reconcile", "next", "doctor", "pause", "resume",
-         "cancel", "relay", "resolve", "export-evidence", "backup",
+         "cancel", "relay", "resolve", "decide-grant", "condition-met",
+         "export-evidence", "backup",
          "restore", "accept-restore", "settle", "probes", "revision",
          "close-finding")
 READER_ROLE = "reader"
@@ -808,7 +811,8 @@ def revision(state_root, *, ticket=None, db_path=None):
             "register_revision": value, "door": "reader"}
 
 
-SPOOL_VERBS = ("pause", "resume", "cancel", "relay", "resolve")
+SPOOL_VERBS = ("pause", "resume", "cancel", "relay", "resolve",
+               "decide-grant", "condition-met")
 
 
 def submit(state_root, verb, *, sid=DEFAULT_SID, scope=None, ticket=None,
@@ -828,12 +832,33 @@ def submit(state_root, verb, *, sid=DEFAULT_SID, scope=None, ticket=None,
     # request the tick can only refuse later
     needed = {"relay": ("ruling", "seq", "text"),
               "resolve": ("conflict", "holds", "source", "reason"),
+              "decide-grant": ("grant", "decision"),
+              "condition-met": ("ruling", "source", "evidence"),
               "watch": ("deadline",)}.get(verb, ())
     missing = [name for name in needed
                if payload.get(name) in (None, "") or not str(payload.get(name)).strip()]
     if missing:
         raise OpsRefused("submit", "argument_missing",
                          "a %s request needs %s" % (verb, ", ".join(missing)))
+    if verb == "decide-grant":
+        decision = str(payload.get("decision") or "")
+        if decision not in ("active", "revoked"):
+            raise OpsRefused("submit", "request_invalid",
+                             "a decide-grant decision is active or revoked, "
+                             "not %r" % (decision,))
+        # nobody but the owner sets a grant back to active (a comment is read
+        # where the act runs); a revocation may be asked by the operator
+        with_source = "source" if decision == "active" else "actor"
+        if not str(payload.get(with_source) or "").strip() or \
+                not str(payload.get("reason") or "").strip():
+            raise OpsRefused(
+                "submit", "argument_missing",
+                "a %s decision needs %s and reason"
+                % (decision, "the owner's comment" if decision == "active"
+                   else "the operator's name"))
+    if verb == "condition-met" and not str(payload.get("evidence") or "").strip():
+        raise OpsRefused("submit", "argument_missing",
+                         "a condition is met with its evidence named")
     root = _state(state_root)
     spool = Path(spool_root) if spool_root else root / "spool"
     if scope:
@@ -945,6 +970,9 @@ def main(argv=None):
     parser.add_argument("--conflict")
     parser.add_argument("--holds")
     parser.add_argument("--source")
+    parser.add_argument("--grant")
+    parser.add_argument("--grant-state", dest="grant_state")
+    parser.add_argument("--evidence")
     args = parser.parse_args(argv)
     try:
         if args.verb == "init":
@@ -1006,12 +1034,17 @@ def main(argv=None):
                                    db_path=args.db)
         else:
             payload = None
-            if args.verb in ("relay", "resolve"):
+            if args.verb in ("relay", "resolve", "decide-grant",
+                             "condition-met"):
                 payload = {name: value for name, value in
                            (("ruling", args.ruling), ("seq", args.seq),
                             ("text", args.text), ("session_name", args.session_name),
                             ("conflict", args.conflict), ("holds", args.holds),
-                            ("source", args.source), ("reason", args.reason))
+                            ("source", args.source), ("reason", args.reason),
+                            ("actor", args.actor),
+                            ("grant", args.grant),
+                            ("decision", args.grant_state),
+                            ("evidence", args.evidence))
                            if value not in (None, "")}
             answer = submit(args.state, args.verb, sid=args.sid,
                             scope=args.scope, ticket=args.ticket,

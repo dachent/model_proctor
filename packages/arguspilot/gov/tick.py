@@ -687,8 +687,11 @@ class Governor:
         return entry.get("entity", "")
 
     def _spool(self, report=None):
-        """The spool's requests; `cancel` ends a lane, `child` opens a child session."""
+        """The spool's requests; `cancel` ends a lane, `child` opens a child
+        session, and the operator's `decide-grant` / `condition-met` are the
+        register's own acts."""
         import child_sessions
+        import operator_verbs
         import relay_verb
         import upkeep
         commands = state_commands.StateCommands(
@@ -699,6 +702,10 @@ class Governor:
                       relay_verb.VERB: relay_verb.handler(
                           self, report, at=self.now()),
                       relay_verb.RESOLVE: relay_verb.resolve(
+                          self, report, at=self.now()),
+                      operator_verbs.VERB: operator_verbs.decide_grant(
+                          self, report, at=self.now()),
+                      operator_verbs.CONDITION: operator_verbs.condition_met(
                           self, report, at=self.now()),
                       child_sessions.VERB: child_sessions.handler(
                           self, report, at=self.now())})
