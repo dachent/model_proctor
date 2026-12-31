@@ -379,9 +379,27 @@
           "tool.py": "CONTROLS = (\"ctl-x-one\",)\n\n\ndef main():\n    return 0\n\n\nif __name__ == \"__main__\":\n    raise SystemExit(main())\n",
           "core/tests/test_stub.py": "import unittest\n\n\nclass Stub(unittest.TestCase):\n    def test_ok(self):\n        pass\n",
           "docs/controls/registry/tool.json": "{\n  \"schema\": \"bvh.controls.registry/1\",\n  \"module\": \"tool.py\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"BAD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\"\n    }\n  ]\n}\n",
-          "docs/controls/retired.json": "{\n  \"schema\": \"bvh.controls.retired/1\",\n  \"controls\": []\n}\n",
-          "docs/controls/calibration.json": "[\n  {\n    \"gate\": \"demo\",\n    \"blocking\": true,\n    \"gate_file\": \"gate.txt\",\n    \"gate_digest\": \"99320cb46f120d9473709957eacd9893763f5e6e527a8cfbbf1e45408184fbdd\",\n    \"samples\": [\n      {\n        \"artifact_id\": \"a1\",\n        \"platform\": \"accepted\",\n        \"local\": \"accepted\",\n        \"source\": \"recorded: a clean artifact\"\n      },\n      {\n        \"artifact_id\": \"a2\",\n        \"platform\": \"rejected\",\n        \"local\": \"rejected\",\n        \"source\": \"recorded: an artifact the platform refused\"\n      }\n    ]\n  }\n]\n",
-          "gate.txt": "the demo gate\n"
+          "docs/controls/retired.json": "{\n  \"schema\": \"bvh.controls.retired/1\",\n  \"controls\": []\n}\n"
+        },
+        "files_from": {
+          "core/scan_engine.py": "core/scan_engine.py",
+          "docs/controls/calibration.json": "docs/controls/calibration.json",
+          "docs/controls/calibration-corpus/cases.json": "docs/controls/calibration-corpus/cases.json",
+          "docs/controls/calibration-corpus/cases/clean-citation.txt": "docs/controls/calibration-corpus/cases/clean-citation.txt",
+          "docs/controls/calibration-corpus/cases/clean-report.txt": "docs/controls/calibration-corpus/cases/clean-report.txt",
+          "docs/controls/calibration-corpus/cases/secret-assignment.txt": "docs/controls/calibration-corpus/cases/secret-assignment.txt",
+          "docs/controls/calibration-corpus/cases/secret-aws.txt": "docs/controls/calibration-corpus/cases/secret-aws.txt",
+          "docs/controls/calibration-corpus/cases/secret-bearer.txt": "docs/controls/calibration-corpus/cases/secret-bearer.txt"
+        },
+        "files_from_digest": {
+          "core/scan_engine.py": "eb44486c8e7121ee47bc72eedf205ae70004a0203c4cf2047319788b650e728b",
+          "docs/controls/calibration.json": "a24a5fb30f96bedcdbc613ed25c66341fc062f6356c9bb9113416096150ca32e",
+          "docs/controls/calibration-corpus/cases.json": "17cb0ccc802c83d9e9847c09e80cc21e40ca358ba8a7dd6f65f23a1f2965e272",
+          "docs/controls/calibration-corpus/cases/clean-citation.txt": "974b32a4e351334f93f043ddd67045705714ad7db7fd8f142ccf72f42dc6777c",
+          "docs/controls/calibration-corpus/cases/clean-report.txt": "5513ce1f57f3f64dc0139e259b1c5b5d68e7bf59c1bf52b59d18531cd77a7e55",
+          "docs/controls/calibration-corpus/cases/secret-assignment.txt": "\u0061c0acda432ddc6799dea867907b5c5f83c47f6fb88d153ca8d39abd8b06e7421",
+          "docs/controls/calibration-corpus/cases/secret-aws.txt": "\u0035622fcb4dd2c4545b3849800da34c62b182a85c453223bc6507fd206195385b9",
+          "docs/controls/calibration-corpus/cases/secret-bearer.txt": "\u0033899c7d1663e0953e51bcd0690de584776a51736e896d837e75857edd4cf132c"
         },
         "dirs": [
           "docs/controls/exempt"
