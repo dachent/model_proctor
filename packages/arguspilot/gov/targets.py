@@ -15,7 +15,10 @@ defaulted:
   * a lane name the outbound gate would refuse is refused here too, so a target
     that could never write is not dispatched to;
   * `extra` keys are refused by name: a config the reader does not understand is
-    a config it cannot honour.
+    a config it cannot honour;
+  * a `base_ref` is normalised to its bare branch name (one known prefix removed
+    by `refs.normalise`), so every reader after the target is loaded sees the
+    same name; a spelling no branch name can be read from is refused by name.
 
 One validator, not two: the policy is checked by
 `interfaces.validate_data_policy` (S1b's engine), the same call the gate makes.
@@ -28,7 +31,8 @@ from typing import NamedTuple, Optional
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _REPO = os.path.dirname(os.path.dirname(os.path.dirname(_HERE)))
-for _path in (os.path.join(_REPO, "core"), _HERE):
+_PKG = os.path.dirname(_HERE)
+for _path in (os.path.join(_REPO, "core"), _HERE, os.path.join(_PKG, "bar")):
     if _path not in sys.path:
         sys.path.insert(0, _path)
 
@@ -88,6 +92,51 @@ def _lane(value, call="read"):
     return lane
 
 
+def base_name(value, *, call="read"):
+    """The bare branch name a base spelling names; an unreadable one refuses.
+
+    BC-1: the one reading of a target's base. `refs.normalise` removes one known
+    prefix (`refs/heads/`, `refs/remotes/<remote>/`, `<remote>/`) and refuses
+    what no branch name can be read from, so a tag or a pull-request ref is a
+    refusal here rather than a branch nothing else recognises.
+    """
+    import refs as refs_module
+    try:
+        return refs_module.normalise(value, call)
+    except Exception as exc:                   # noqa: BLE001 - named below
+        raise TargetRefused(
+            call, ifc.REQUEST_INVALID,
+            "the base %r cannot be read as a branch name (%s)"
+            % (value, getattr(exc, "detail", "") or exc)) from None
+
+
+def loaded(document, *, call="load"):
+    """The same target document with its base bare (BC-1).
+
+    A base branch is normalised once, where the target is loaded: every reader
+    after that -- the open pull requests' filter, the owner channel's declared
+    names, the bar -- sees the one bare name, whatever spelling the config used.
+    """
+    if not isinstance(document, dict):
+        return document
+    ref = document.get("base_ref")
+    if not isinstance(ref, str) or not ref.strip():
+        return document
+    name = base_name(ref, call=call)
+    if name == ref.strip():
+        return document
+    body = dict(document)
+    body["base_ref"] = name
+    return body
+
+
+def load_all(documents, *, call="load"):
+    """Every target document with its base bare; the first unreadable one refuses."""
+    if not isinstance(documents, (list, tuple)):
+        return documents
+    return tuple(loaded(one, call=call) for one in documents)
+
+
 def read(document, *, call="read"):
     """Validate one target document and return the target."""
     if not isinstance(document, dict):
@@ -114,7 +163,7 @@ def read(document, *, call="read"):
     lane = _lane(document["lane"], call)
     repo = _text(document["repo"], call, "repo")
     ticket = _text(document["tracker_ticket"], call, "tracker_ticket")
-    base = _text(document["base_ref"], call, "base_ref")
+    base = base_name(_text(document["base_ref"], call, "base_ref"), call=call)
     policy = document["data_policy"]
     if policy is None:
         raise TargetRefused(
