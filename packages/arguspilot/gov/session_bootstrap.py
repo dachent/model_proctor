@@ -16,10 +16,10 @@ when the store holds a restore that was not accepted.
 
 **Only a session of this workspace is taken.** Its own title must be the entry's
 name exactly (a title-less session is not taken), and the host must show it in a
-folder of this governor's workspace: the checkout, or the worktree root the
-lane folders live under. A bad entry is named and stops only itself. The row
-itself is written by the session host's one row writer, so the lane is the full
-`sprint/lane` and the instance is the host read back now.
+folder of this governor's workspace: the checkout, or one of that repository's
+own worktrees (git's list of them). A bad entry is named and stops only itself.
+The row itself is written by the session host's one row writer, so the lane is
+the full `sprint/lane` and the instance is the host read back now.
 
 The file is read and never written: it is evidence of what the handover made, not
 state of the harness.
@@ -28,7 +28,7 @@ Stdlib only, Python 3.10.
 """
 import hashlib
 import json
-import os
+import subprocess
 from pathlib import Path
 
 import interfaces as ifc
@@ -39,6 +39,8 @@ FILE = "bootstrap.json"
 TAKEOVER_ENTITY = "bootstrap"
 TAKEOVER_ID = "bootstrap.json"
 NAME_PREFIX = ">> "
+#: One git reading of the checkout's worktrees; a hang is not a takeover.
+GIT_LIMIT_S = 60
 
 
 class BootstrapRefused(RuntimeError):
@@ -90,25 +92,34 @@ def read(state):
     return body, digest
 
 
-def _within(cwd, roots):
-    """Is the host's folder one of this workspace's folders, or below one?"""
-    name = os.path.normcase(os.path.abspath(str(cwd)))
-    for root in roots:
-        base = os.path.normcase(os.path.abspath(str(root)))
-        if name == base or name.startswith(base + os.sep):
-            return True
-    return False
+def _worktrees(checkout):
+    """This repository's own worktrees, from git's list of the checkout."""
+    try:
+        done = subprocess.run(
+            ["git", "-C", checkout, "worktree", "list", "--porcelain"],
+            capture_output=True, text=True, timeout=GIT_LIMIT_S)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise BootstrapRefused(
+            "stage", ifc.ADAPTER_UNKNOWN,
+            "the checkout's worktrees cannot be read (%s); nothing was taken"
+            % (type(exc).__name__,)) from None
+    if done.returncode != 0:
+        raise BootstrapRefused(
+            "stage", ifc.ADAPTER_UNKNOWN,
+            "the checkout's worktrees cannot be read (git exit %d); nothing "
+            "was taken" % (done.returncode,))
+    return [line[len("worktree "):] for line in done.stdout.splitlines()
+            if line.startswith("worktree ")]
 
 
 def _workspace(governor):
-    """The governor's own workspace: its checkout, and the worktree root."""
-    roots = []
+    """The governor's own workspace: its checkout and that repository's own
+    worktrees. Without a checkout the configured worktree root is all it has."""
     checkout = getattr(governor, "checkout", None)
     if isinstance(checkout, str) and checkout.strip():
-        roots.append(checkout)
+        return tuple([checkout] + _worktrees(checkout))
     import paths
-    roots.append(str(paths.get("wt")))
-    return tuple(roots)
+    return (str(paths.get("wt")),)
 
 
 def _taken(conn):
@@ -179,95 +190,6 @@ def _record(governor, digest, answer, at):
                                "file again" % (type(exc).__name__,)) from None
 
 
-def _checked(entries, adapter, roots, conn):
-    """Each entry, alone: `(good, rejected, unreadable)`, never all-or-nothing.
-
-    A name the maker could not have made, a missing or repeated id and a line
-    number that is not a whole number never reach the host. A session the host
-    does not have, a title that is not the name (and no title at all), and a
-    folder outside this workspace are named and not taken. A host that cannot
-    be read at all is a refusal of the act, not a bad entry.
-    """
-    import session_import
-    good, rejected, unreadable, seen = [], [], [], set()
-    for entry in entries or ():
-        if not isinstance(entry, dict):
-            rejected.append({"name": None, "host_session_id": None,
-                             "why": "an entry is an object, not %r"
-                                    % (type(entry).__name__,)})
-            continue
-        name = entry.get("name")
-        try:
-            session_import.lane_of_title(name)
-        except ValueError as exc:
-            rejected.append({"name": name,
-                             "host_session_id": entry.get("host_session_id"),
-                             "why": str(exc)})
-            continue
-        host_id = entry.get("host_session_id")
-        if not (isinstance(host_id, str) and host_id.strip()):
-            rejected.append({"name": name, "host_session_id": host_id,
-                             "why": "no host_session_id"})
-            continue
-        if host_id in seen:
-            rejected.append({"name": name, "host_session_id": host_id,
-                             "why": "the id is listed twice; nothing was "
-                                    "written for this line"})
-            continue
-        seen.add(host_id)
-        line = entry.get("bootstrap_line")
-        if line is not None and (isinstance(line, bool)
-                                 or not isinstance(line, int)):
-            rejected.append({"name": name, "host_session_id": host_id,
-                             "why": "bootstrap_line is a line number, not %r"
-                                    % (line,)})
-            continue
-        row = conn.execute(
-            "SELECT name, bootstrap_line FROM sessions WHERE sid=?",
-            (host_id,)).fetchone()
-        if row is not None and not (row["name"] == name
-                                    and row["bootstrap_line"] == line):
-            rejected.append({"name": name, "host_session_id": host_id,
-                             "why": f"{host_id} is already imported with "
-                                    f"other data"})
-            continue
-        try:
-            one = adapter.session(host_id)
-        except Exception as exc:                # noqa: BLE001 - the host's answer
-            if getattr(exc, "code", None) == ifc.KEY_LOOKUP_MISSING:
-                unreadable.append({"host_session_id": host_id, "name": name,
-                                   "why": "the host does not have this "
-                                          "session"})
-                continue
-            raise BootstrapRefused(
-                "stage", getattr(exc, "code", None) or ifc.ADAPTER_UNKNOWN,
-                "the host could not be read for %s (%s); nothing was taken"
-                % (host_id, type(exc).__name__)) from None
-        if not one.title:
-            unreadable.append({"host_session_id": host_id, "name": name,
-                               "why": "the host gives it no title; a session "
-                                      "is taken only by its own title"})
-            continue
-        if one.title != name:
-            unreadable.append({"host_session_id": host_id, "name": name,
-                               "why": f"the host calls it {one.title!r}"})
-            continue
-        cwd = getattr(one, "cwd", None)
-        if not cwd:
-            unreadable.append({"host_session_id": host_id, "name": name,
-                               "why": "the host names no folder for it; a "
-                                      "session outside this workspace is not "
-                                      "taken"})
-            continue
-        if not _within(cwd, roots):
-            unreadable.append({"host_session_id": host_id, "name": name,
-                               "why": "the host shows it in %r, not this "
-                                      "workspace" % (str(cwd)[:120],)})
-            continue
-        good.append(entry)
-    return good, rejected, unreadable
-
-
 def _named_in(report, answer):
     """The reconciliation and the refusals reach the tick's own list (O-7)."""
     for one in answer.get("rejected") or []:
@@ -295,16 +217,19 @@ def stage(governor, report, at=None):
     import resume
     path = path_of(governor.state)
     entries, digest = read(governor.state)
+    store = governor.store()
+    conn = store.connection()
     if entries is None:
-        return {"state": "absent", "file": str(path)}
+        taken = _taken(conn)
+        if taken is None:
+            return {"state": "absent", "file": str(path)}
+        return dict(_closed(conn, taken), state="closed", file=str(path))
     adapter = getattr(getattr(governor, "adapters", None), "session_host", None)
     if adapter is None or not hasattr(adapter, "bootstrap"):
         raise BootstrapRefused("stage", ifc.ADAPTER_UNKNOWN,
                                "the %r family wires no session host to import "
                                "the handover list into"
                                % (getattr(governor.adapters, "family", "?"),))
-    store = governor.store()
-    conn = store.connection()
     try:
         unaccepted = resume.unaccepted_restore(conn)
     except Exception as exc:                    # noqa: BLE001 - unreadable marker
@@ -328,12 +253,8 @@ def stage(governor, report, at=None):
                 % (taken.get("at"), str(taken.get("digest"))[:16],
                    digest[:16]))
         return dict(_closed(conn, taken), state="closed", file=str(path))
-    good, rejected, unreadable = _checked(entries, adapter, _workspace(governor),
-                                          conn)
-    answer = adapter.bootstrap(good)
-    merged = dict(answer, state="imported", file=str(path), digest=digest,
-                  rejected=rejected + list(answer.get("rejected") or []),
-                  unreadable=unreadable + list(answer.get("unreadable") or []))
+    answer = adapter.bootstrap(entries, roots=_workspace(governor))
+    merged = dict(answer, state="imported", file=str(path), digest=digest)
     _record(governor, digest, merged, at or report.at)
     _named_in(report, merged)
     return merged
