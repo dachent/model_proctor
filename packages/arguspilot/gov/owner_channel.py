@@ -1415,6 +1415,30 @@ def _acts_to_apply(acts, kind=""):
     return out
 
 
+def _folded_acts(acts, item, pairs):
+    """The comment's other lines the item's one answer covers (AK-5).
+
+    On a hold the applied release line answers the whole comment: a scope line
+    before it is its own ruling, and a second release line is that comment's own
+    order (one comment releases once, W-7). Those lines are spent with the
+    comment, so the ticket's own scope reader does not read them a second time
+    and page the owner about a line the hold already answered.
+    """
+    applied = {id(act) for act, _release in pairs}
+    out = []
+    for act in acts:
+        if id(act) in applied:
+            continue
+        if act.kind in OPERATOR_KINDS + ("DIRECTIVE",):
+            continue
+        if _left_to_the_scope_reader(act, item):
+            continue
+        if act.kind in ("GO", "LAND", "SCOPE", "WITHDRAW") \
+                and _answers(act, item):
+            out.append(act)
+    return out
+
+
 def _left_to_the_scope_reader(act, item):
     """A SCOPE/WITHDRAW for this item's ticket that this item cannot take (W-3).
 
@@ -2115,6 +2139,9 @@ def stage(governor, at=None, report=None):
             kept = [act for act, _release in pairs]
             if not kept:
                 continue               # no act for this item: no error, no answer
+            # AK-5: the hold's one answer covers the comment's other release and
+            # scope lines; they are spent with it (below)
+            folded = _folded_acts(acts, item, pairs) if item["kind"] == "hold"                 else []
             bad = [act for act in kept if not _answers(act, item)]
             if bad:
                 # J-3: all acts of one comment together or none -- one act for
@@ -2147,6 +2174,7 @@ def stage(governor, at=None, report=None):
                         done["comment_id"] = comment_id
                         done["line"] = act.line
                         pending_said.append(done)
+                    for act in kept + folded:
                         pending_acted.append(_act_key(comment_id, act, digest))
                     _record(governor, item, at,
                             {"seen": pending_read, "acted": pending_acted,
@@ -2170,6 +2198,7 @@ def stage(governor, at=None, report=None):
             dirty = False
             for act, done in zip(kept, dones):
                 answer["acts"].append(done)
+            for act in kept + folded:
                 spent.add(_act_key(comment_id, act, digest))
             if edited:
                 # J-6: the edited act is a new act, and it is named
