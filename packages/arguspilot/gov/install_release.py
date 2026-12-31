@@ -1657,14 +1657,16 @@ def _write_definition(root, definition):
     """The task definition beside the release: built and compared, never registered.
 
     A file that already holds the definition is not written again (BA-1): the
-    repeat install compares before it puts anything right.
+    repeat install compares before it puts anything right. A file that cannot be
+    read as UTF-8 is built again, as one that is not JSON already is: the
+    comparison has nothing to keep (`_definition_principal` reads it the same way).
     """
     target = Path(root) / "task.json"
     text = json.dumps(definition, indent=2, sort_keys=True) + "\n"
     try:
         if target.read_text(encoding="utf-8") == text:
             return str(target)
-    except OSError:
+    except (OSError, ValueError):
         pass
     temporal = target.with_suffix(".json.tmp")
     temporal.write_text(text, encoding="utf-8")
