@@ -16,7 +16,7 @@ fake host:
 | 7 | `a_future_watch_with_no_child_sleeps` | the watch is asked with no dependency (AG-4) |
 | 8 | `a_child_with_a_live_process_on_its_lease_is_open` | a lease's live process is a dependency, for closer and turn (AG-5) |
 | 9 | `a_finished_child_spends_the_watch_it_was_waited_on` | the close spends the watch (AG-6) |
-| 10 | `a_watch_is_one_sleep` | a due watch and the turn's go-on are one wake (AG-11) |
+| 10 | `any_wake_spends_the_watch` | any wake spends the armed watch; a spent one sleeps no later turn (AG-6/AG-7a) |
 | 11 | `a_same_lane_childs_watch_does_not_replace_the_parents` | a watch belongs to its session (AG-7b) |
 | 12 | `another_lanes_watch_costs_one_sleep` | the cross-lane watch costs one sleep, named as a limit (AG-7a) |
 | 13 | `a_running_turn_is_not_judged` | only an ENDED turn is judged (AG-8) |
@@ -26,6 +26,7 @@ fake host:
 Run: python -m unittest discover -s packages/arguspilot/tests -p "test_o43_watch_sleep.py" -v
 """
 import hashlib
+import json
 import subprocess
 import sys
 import time
@@ -40,21 +41,130 @@ for _path in (_HERE, _PKG, str(_PKG / "gov"), str(_REPO / "core"),
     if str(_path) not in sys.path:
         sys.path.insert(0, str(_path))
 
+import adapter_doubles  # noqa: E402
 import gov_kit  # noqa: E402
 import interfaces as ifc  # noqa: E402
 import state_service  # noqa: E402
-import test_o31_state as o31  # noqa: E402 - the pinned table's harness
+from gov_kit import GovCase  # noqa: E402
 
-LANE = o31.LANE
-LANE_B = o31.LANE_B
-TICKET = o31.TICKET
-OTHER_TICKET = o31.OTHER_TICKET
-NORMAL = o31.NORMAL
+LANE = "s7a/lane-a"
+LANE_B = "s7a/lane-b"
+TICKET = adapter_doubles.TICKET
+OTHER_TICKET = "PROJ-2"
+NORMAL = "I passed it on; the child carries it."
 EMPTY = ""
 
 
-class Base(o31.Base):
-    """The o31 harness (the shipped start path) plus what these rows need."""
+class Base(GovCase):
+    """The kit's start path and the helpers these rows need (no other test file)."""
+
+    def start_lane(self, **over):
+        governor = self.governor(**over)
+        report = self.tick(governor)
+        for one in report.dispatch.get("started") or ():
+            if one.get("lane") == LANE:
+                return governor, one["session_id"]
+        raise AssertionError("the lane did not start: %s" % (report.dispatch,))
+
+    def start_two(self):
+        other = dict(gov_kit.TARGET)
+        other.update(key="t-2", lane=LANE_B, tracker_ticket=OTHER_TICKET,
+                     selection={"keys": [OTHER_TICKET]})
+        governor = self.governor(targets=[dict(gov_kit.TARGET), other])
+        report = self.tick(governor)
+        sids = {one["lane"]: one["session_id"]
+                for one in report.dispatch.get("started") or ()}
+        self.assertIn(LANE, sids, report.dispatch)
+        self.assertIn(LANE_B, sids, report.dispatch)
+        return governor, sids
+
+    def open_child(self, governor, parent_sid, sid, state="active", lane=LANE):
+        conn = governor.store().connection()
+        conn.execute("INSERT INTO sessions(sid, name, lane, parent_sid, state) "
+                     "VALUES(?, ?, ?, ?, ?)",
+                     (sid, ">> " + lane, lane, parent_sid, state))
+        conn.commit()
+
+    def close_child(self, governor, sid, state="closed"):
+        conn = governor.store().connection()
+        conn.execute("UPDATE sessions SET state=? WHERE sid=?", (state, sid))
+        conn.commit()
+
+    def end_turn(self, governor, sid, text=NORMAL):
+        fake = governor.host.fake
+        one = fake.sessions[sid]
+        fake.finish(sid, "completed")
+        fake._prompt(one, "p-%d" % time.monotonic_ns(),
+                     {"content": [{"type": "text", "text": text}]})
+        fake.finish(sid, "completed")
+
+    def child_state(self, governor, sid):
+        row = governor.store().connection().execute(
+            "SELECT state FROM sessions WHERE sid=?", (sid,)).fetchone()
+        return None if row is None else row["state"]
+
+    def last_effect(self, report, lane=LANE):
+        found = [row for row in (report.turns or {}).get("turns") or ()
+                 if row.get("lane") == lane and row.get("effect")]
+        return found[-1]["effect"] if found else None
+
+    def woken(self, report, lane=None):
+        return [str(one.get("reason_id"))
+                for one in (report.dispatch or {}).get("woken") or ()
+                if lane is None or one.get("lane") == lane]
+
+    def reasons(self, lane=LANE):
+        out = []
+        for row in gov_kit.events(self.conn, "wake_reason"):
+            if str(row["entity_id"]) != lane:
+                continue
+            try:
+                body = json.loads(row["payload"] or "{}")
+            except ValueError:
+                continue
+            if isinstance(body, dict):
+                out.append(body)
+        return out
+
+    def held_ids(self, lane=LANE):
+        import reasons as reasons_module
+        return [str(one.get("reason_id"))
+                for one in reasons_module.held(self.conn, lane)]
+
+    def arm(self, governor, watch_id, deadline):
+        import reasons as reasons_module
+        return reasons_module.arm_watch(governor.store(), self.conn, LANE,
+                                        watch_id, deadline)
+
+    def watch_state(self, watch_id, lane=LANE):
+        state = None
+        for row in gov_kit.events(self.conn, "watch"):
+            if str(row["entity_id"]) != lane:
+                continue
+            body = json.loads(row["payload"] or "{}")
+            if body.get("watch_id") == watch_id:
+                state = body.get("state")
+        return state
+
+    def submit_watch(self, sid, payload):
+        import ops
+        return ops.submit(str(self.roots.state), "watch", sid=sid,
+                          spool_root=str(self.roots.spool), payload=payload)
+
+    def answer(self, sid, request):
+        return state_service.read_answer(Path(self.roots.spool), sid,
+                                         request["request_id"])
+
+    def watch(self, governor, sid, payload):
+        request = self.submit_watch(sid, payload)
+        report = self.tick(governor)
+        return report, self.answer(sid, request)
+
+    @staticmethod
+    def stamp(seconds=0):
+        from datetime import datetime, timedelta, timezone
+        moment = datetime.now(timezone.utc) + timedelta(seconds=seconds)
+        return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
 
     def new_turn(self, governor, sid, text=NORMAL, error=None,
                  outcome="completed"):
@@ -168,7 +278,7 @@ class MissingRows(Base):
         "a_future_watch_with_no_child_sleeps",
         "a_child_with_a_live_process_on_its_lease_is_open",
         "a_finished_child_spends_the_watch_it_was_waited_on",
-        "a_watch_is_one_sleep",
+        "any_wake_spends_the_watch",
         "a_same_lane_childs_watch_does_not_replace_the_parents",
         "another_lanes_watch_costs_one_sleep",
         "a_running_turn_is_not_judged",
@@ -415,25 +525,34 @@ class MissingRows(Base):
                          "the spent watch slept a later turn: %s" % (effect,))
         self.assertIn("ch2-unwatched", str(effect.get("reason_id")), effect)
 
-    # 10 — AG-11: the due watch and the turn's go-on are ONE wake.
-    def test_a_watch_is_one_sleep(self):
+    # 10 — one sleep, one watch: ANY wake spends the armed watch, and who wants
+    # to sleep again arms again, so a spent watch never sleeps a later turn.
+    # (AG-11's second wake of a recorded deadline reason is named as a limit in
+    # the lane's report: the pinned E-3/E-5 and the o31 crash node require a
+    # recorded deadline wake to survive a go-on, so it is not withdrawn.)
+    def test_any_wake_spends_the_watch(self):
         governor, sid = self.start_lane()
-        self.arm(governor, "w-row15", "2000-01-01T00:00:00Z")
-        self.end_turn(governor, sid, NORMAL)
-        first = self.tick(governor)
-        self.assertEqual(self.watch_state("w-row15"), "fired")
-        self.assertTrue(any(one.startswith("turn:") for one in self.woken(first)),
-                        first.dispatch)
-        self.assertFalse([one for one in self.pending_ids()
-                          if one.startswith("watch:")],
-                         "the watch's reason pends after the wake: %s"
-                         % (self.pending_ids(),))
-        governor.host.fake.finish(sid, "completed")
-        second = self.tick(governor)
-        self.assertFalse([one for one in self.woken(second)
-                          if one.startswith("watch:")],
-                         "the watch woke the lane a second time: %s"
-                         % (second.dispatch,))
+        self.open_child(governor, sid, "c-watch")
+        self.arm(governor, "w-one", self.stamp(3600))
+        self.end_turn(governor, sid)
+        slept = self.tick(governor)
+        self.assertEqual((self.last_effect(slept) or {}).get("kind"),
+                         "watches", slept.turns)
+        self.assertEqual(self.watch_state("w-one"), "armed")
+        self.record_directive(governor)
+        woken = self.tick(governor)
+        self.assertTrue(any(one.startswith("directive:")
+                            for one in self.woken(woken)), woken.dispatch)
+        self.assertEqual(self.watch_state("w-one"), "fired",
+                         "a wake left the watch armed")
+        self.close_child(governor, "c-watch")
+        self.open_child(governor, sid, "c-next")
+        self.end_turn(governor, sid)
+        report = self.tick(governor)
+        effect = self.last_effect(report) or {}
+        self.assertEqual(effect.get("kind"), "resume",
+                         "the spent watch slept a later turn: %s" % (effect,))
+        self.assertIn("c-next", str(effect.get("reason_id")), effect)
 
     # 11 — AG-7b: a same-lane child's watch never replaces the parent's.
     def test_a_same_lane_childs_watch_does_not_replace_the_parents(self):

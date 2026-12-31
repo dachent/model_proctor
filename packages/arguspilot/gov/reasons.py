@@ -531,22 +531,21 @@ def _spend_watch(store, conn, lane, watch_id, *, at=None, why=""):
 
 def spend_watches(governor, lane, sid, *, at=None,
                   why="the lane woke; the watch is spent"):
-    """One sleep, one wake: spend every armed watch of the lane's own session.
+    """One sleep, one watch: spend every armed watch of the lane's own session.
 
     `GOV-2`'s watch is for **one** sleep: a wake of the lane — for whatever
     reason — or the close of the child it waited for spends it. Who wants to
     sleep again arms again. Only a row this session armed is spent
     (`watch_belongs`), so another session's row is left alone.
 
-    A watch's own reason that the **same tick** recorded is part of that same
-    decision and is dropped with the spend (the turn's go-on and the watch are
-    one wake, AG-11). A reason recorded by an earlier tick is a wake that
-    survived a kill, and is never withdrawn: it still wakes its lane once (the
-    crash rule).
+    A reason already recorded is not withdrawn by the spend: R24's deadline
+    wake stands as the ledger holds it, and the crash rule keeps it (nothing
+    withdrawn). What the spend stops is the watch sleeping the lane again
+    (AG-6) and, for a row spent before its deadline, its deadline wake
+    altogether (AG-7a's bound).
     """
     conn = governor.store().connection()
-    stamp = clock.now(at)
-    spent, dropped = [], []
+    spent = []
     for body in watches(conn, lane):
         if not watch_belongs(body, sid):
             continue
@@ -555,14 +554,6 @@ def spend_watches(governor, lane, sid, *, at=None,
         spent.append({"watch_id": body.get("watch_id"),
                       "deadline": body.get("deadline"), "unreadable":
                       body.get("deadline") is None, "why": why})
-    for body in pending(conn, lane):
-        if body.get("kind") != "watch_due" or not body.get("reason_id"):
-            continue
-        if str(body.get("at")) != stamp:
-            continue
-        drop(governor.store(), conn, lane, body["reason_id"],
-             "the lane woke; this tick's watch wake is spent with it", at=at)
-        dropped.append(body["reason_id"])
     return spent
 
 
