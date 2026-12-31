@@ -80,8 +80,8 @@ name. A record the reader could not place, a late notice the log does not hold, 
 lost id the store does not hold, and an excused id without coverage or an unread
 reason are all named and make the pass incomplete. Coverage is then built per
 session with that session's prompts only — the governor's own record in
-`control.db`'s prompt events, never the agent's `trace.db`; a session the record
-knows no prompt for is read from its own store, and the note says so — and
+`control.db`'s prompt events, never the agent's `trace.db`, and a session the
+record holds no prompt for has none — and
 checked by `owner_coverage` (reused,
 not rebuilt); a session with no copy or no user message, an imported session left
 out, a lane input naming a session the pass does not cover, and a lane input
@@ -1680,12 +1680,16 @@ def copy_to_custody(control_conn, sid, log_path, custody_dir, *, at=None,
 
 
 def close_session(control_conn, trace_conn, sid, log_path, custody_dir, *,
-                  at=None, reader=None, screen=None):
+                  at=None, reader=None, screen=None, copy=None):
     """The session-end moment: copy, count on the copy, record the comparison.
 
-    S7a calls `owner_input.capture(..., final=True)` **before** this: the close
-    counts what the store holds against the copy, so a message the final capture
-    has not stored yet is a named difference, not a message the close invents.
+    The close builds its rows from the copy: S7a makes `copy_to_custody` first
+    and hands the copy here (`copy=`), and `owner_input.capture(..., fresh=True)`
+    walks that copy before this call, so the store the count reads is what the
+    copy holds, never what the session had written. Without `copy` this call
+    makes it from `log_path` (a caller that has not copied yet). A message the
+    final capture has not stored yet is a named difference, not a message the
+    close invents.
 
     STO-4: `screen` is handed the staging path of the bytes just read and answers
     `{"state": "clean"}` or the incident; a copy that is not clean is withheld —
@@ -1699,8 +1703,9 @@ def close_session(control_conn, trace_conn, sid, log_path, custody_dir, *,
     comparison fails, and 0 only when it holds.
     """
     session = session_component(sid, "close_session")
-    copy = copy_to_custody(control_conn, session, log_path, custody_dir,
-                           at=at, reader=reader, screen=screen)
+    if copy is None:
+        copy = copy_to_custody(control_conn, session, log_path, custody_dir,
+                               at=at, reader=reader, screen=screen)
     info = copy["count"] if copy["count"] is not None \
         else read_log(copy["path"], final=True)
     try:
@@ -1794,10 +1799,10 @@ def _control_prompts(control_conn, session):
     """The governor's own prompts for one session, from its control store (LED-6).
 
     The session's `trace.db` is the agent's; the record of what the governor sent
-    is here. Returns how many prompt events the record holds for the session and
-    the prompts they name: one entry per prompt id, from the host's own answer
-    that it was taken, and an id whose event names no text hash attributes
-    nothing (R24).
+    is here, and nothing else is: a session the record holds no prompt event for
+    has none. One entry per prompt id, from its **first** event — the attempt is
+    the send, and a later settlement never moves its time (T-4) — and an id whose
+    event names no text hash of the SHA-256 form attributes nothing (R24).
     """
     try:
         rows = control_conn.execute(
@@ -1805,7 +1810,7 @@ def _control_prompts(control_conn, session):
             "ORDER BY seq").fetchall()
     except sqlite3.Error as exc:
         raise _store_refusal("evidence_pass", exc) from None
-    events, out = 0, {}
+    out = {}
     for row in rows:
         try:
             body = json.loads(row["payload"] or "{}")
@@ -1813,24 +1818,16 @@ def _control_prompts(control_conn, session):
             continue
         if not isinstance(body, dict) or str(body.get("sid")) != session:
             continue
-        events += 1
         prompt_id = str(body.get("prompt_id") or "")
         digest = body.get("text_sha256")
         if not prompt_id or not isinstance(digest, str) \
-                or not _SHA256.match(digest) or body.get("state") != "sent":
+                or not _SHA256.match(digest):
             continue
+        if prompt_id in out:
+            continue                       # the first attempt's time stands
         out[prompt_id] = {"id": prompt_id, "text_sha256": str(digest),
                           "session": session, "at": body.get("at")}
-    return events, [out[prompt_id] for prompt_id in sorted(out)]
-
-
-def _trace_prompts(conn, session):
-    """This session's own prompt rows, for a session the record knows nothing of."""
-    return [{"id": row["prompt_id"], "text_sha256": row["text_hash"],
-             "session": session, "at": row["at"]}
-            for row in conn.execute(
-                "SELECT prompt_id, text_hash, at FROM governor_prompts "
-                "WHERE session_id=? ORDER BY prompt_id", (session,))]
+    return [out[prompt_id] for prompt_id in sorted(out)]
 
 
 def _coverage_record(control_conn, session, conn, covered, unread, prompts):
@@ -2224,15 +2221,9 @@ def evidence_pass(control_conn, sessions, lane_inputs=(), **unexpected):
             unread[str(extra["id"])] = reason
         conn, own = _open_trace(item.get("trace"))
         try:
-            events, prompts = _control_prompts(control_conn, session)
-            if events == 0:
-                # the record says nothing about this session (not a lane the
-                # governor started or woke): its own store's rows are read, and
-                # the pass says so — nothing here was verified against a record
-                prompts = _trace_prompts(conn, session)
-                notes.append("session %s: the governor's record holds no prompt "
-                             "for this session; its own store's rows are read"
-                             % session)
+            # the record and nothing else: no prompt event in control.db is no
+            # governor prompt in this session, never the store's own word (R20)
+            prompts = _control_prompts(control_conn, session)
             entry, prompts, trace_notes = _coverage_record(
                 control_conn, session, conn, covered.get(session, set()),
                 unread, prompts)

@@ -41,9 +41,11 @@ capture writes an event saying so and the count and pass leave it out by name.
 Other text is never excused.
 
 **A shared id.** Real host logs share message ids between sessions — a fork
-starts with the parent's messages — so a session stores what **its own** log
-holds, whatever another session's store holds. Nothing reads another store
-inside the capture's `BEGIN IMMEDIATE` unit.
+starts with the parent's messages. A mid-session capture stores what **its own**
+log holds, whatever another session's store holds. At the close (`fresh`) the
+store's rows are thrown away and rebuilt from this session's log and the
+governor's record: a row of any session for an id this log carries is discarded
+and named, never compared and never an obstacle.
 
 **A repeat** compares a stored row on **session and hash**. The attribution may
 move only `unattributed -> owner` and `governor -> unattributed`, each with a
@@ -460,6 +462,28 @@ def _stored_events(conn):
                          "host_events")}
 
 
+def _discard_rows(conn, session, ids, notices):
+    """The close throws the store's rows away: they are an output, not an input.
+
+    Every row of this session, and every row of any session whose id this log
+    carries, is deleted and named; a `task:` row the log's own notice certifies
+    (its id **and** hash) stays, because the log says the message is real. What
+    was here is never compared and never an obstacle (LED-6 R9).
+    """
+    discarded, kept = [], {}
+    for message_id, row in sorted(_stored_rows(conn).items()):
+        if (row["session_id"] == session
+                and message_id.startswith("task:")
+                and (message_id, row["text_hash"]) in notices):
+            kept[message_id] = row
+            continue
+        if row["session_id"] == session or message_id in ids:
+            conn.execute("DELETE FROM owner_messages WHERE message_id=?",
+                         (message_id,))
+            discarded.append(message_id)
+    return sorted(discarded), kept
+
+
 def _stored_prompts(conn, session):
     out = {}
     for row in conn.execute("SELECT prompt_id, text_hash, at FROM governor_prompts "
@@ -483,7 +507,7 @@ def _proven_prompts(proven):
 
 
 def capture(conn, session_id, log_path, *, owners=(), at=None, final=False,
-            proven=None):
+            proven=None, fresh=False):
     """Read the log and write `owner_messages`, `turns` and `host_events`.
 
     `proven` is the governor's own record for the session (its `control.db`
@@ -491,6 +515,11 @@ def capture(conn, session_id, log_path, *, owners=(), at=None, final=False,
     passes it, and attribution asks it and not the trace's rows: what a prompt
     was is the record's, and a later capture may correct an `unattributed` row to
     `governor` on that proof (R20).
+
+    `fresh` is the close's own call: the store's rows are thrown away and named
+    (`discarded`) before the log is walked, so the rows the close leaves are
+    built from this log and the record — an attribution, an unread reason or a
+    session id the store already held is never an input (R9).
     """
     session = _text(session_id, "capture", "session_id")
     stamp = _now(at)
@@ -529,7 +558,11 @@ def capture(conn, session_id, log_path, *, owners=(), at=None, final=False,
         try:
             recorded = _stored_prompts(conn, session) if proven is None \
                 else _proven_prompts(proven)
-            stored = _stored_rows(conn)
+            if fresh:
+                discarded, stored = _discard_rows(conn, session, grouped,
+                                                  log.notices)
+            else:
+                discarded, stored = [], _stored_rows(conn)
             known_events = _stored_events(conn)
             seq = conn.execute("SELECT COALESCE(MAX(seq), 0) FROM host_events"
                                ).fetchone()[0]
@@ -632,6 +665,7 @@ def capture(conn, session_id, log_path, *, owners=(), at=None, final=False,
         attribution[row[0]] = row[1]
     return {"session": session, "added": added, "skipped": skipped,
             "moved": moved, "messages": len(order), "turns": turns,
+            "discarded": discarded,
             "without_id": anonymous, "host_activation": log.activations,
             "problems": problems, "late_notices": late,
             "events": conn.execute("SELECT COUNT(*) FROM host_events"

@@ -1581,11 +1581,11 @@ def prompt_events(conn, sid):
 
     `_note_prompt` writes each prompt into `control.db` **before** its send, and
     that record — never the session's own `trace.db` — is what the count asks.
-    One entry per prompt id, and only for a prompt the host answered as taken
-    (`state` sent): the note before a send that failed is not one the lane got.
-    Returns the attributable prompts and the ids whose event names no text hash
-    of the SHA-256 form: a prompt id counts once and only with the recorded hash
-    (R24), and the log's reading of a message never stands in for it — the log is
+    One entry per prompt id, from its **first** event: the attempt is the send,
+    and a later settlement never moves its time, so a message with that id and
+    text after the first attempt is the governor's (R20). A prompt event that
+    names no text hash of the SHA-256 form attributes nothing and is named
+    (R24); the log's reading of a message never stands in for it — the log is
     the agent's too.
     """
     out, unhashed = {}, []
@@ -1605,12 +1605,11 @@ def prompt_events(conn, sid):
             if prompt_id not in unhashed:
                 unhashed.append(prompt_id)
             continue
-        if body.get("state") != "sent":
-            # a note before a send that failed is not a prompt the lane got
-            continue
+        if prompt_id in out:
+            continue                       # the first attempt's time stands
         out[prompt_id] = {"prompt_id": prompt_id, "text_sha256": str(digest),
                           "at": body.get("at"), "kind": body.get("kind")}
-    return out, sorted(unhashed)
+    return out, sorted(one for one in unhashed if one not in out)
 
 
 def note_prompts_into(trace, conn, sid):
@@ -1664,10 +1663,13 @@ def touched(governor, sid, prompt_id, kind, text, send, at=None):
     """One prompt to a session: recorded before the send, marked sent after it.
 
     `send` is the host call (`host.prompt`); the record is `_note_prompt`'s and
-    `_note_sent`'s, the same functions a lane's start and wake use (G-6).
+    `_note_sent`'s, the same functions a lane's start and wake use (G-6). The
+    time is the governor's own clock — the tick's — never the wall clock behind
+    its back, and a caller that holds the tick's stamp passes it.
     """
     lane = lane_of(governor, sid)
-    note = _note_prompt(governor, lane, sid, prompt_id, kind, at, text=text)
+    note = _note_prompt(governor, lane, sid, prompt_id, kind,
+                        at if at is not None else governor.now(), text=text)
     ok, sent = _guarded("prompt %s" % sid, send, sid, text, prompt_id)
     if not ok:
         return False, sent
@@ -1707,14 +1709,31 @@ def _note_prompt(governor, lane, sid, prompt_id, kind, at=None, *,
     return body
 
 
+def _first_note(governor, lane, prompt_id):
+    """The prompt's own first record: the attempt, and the time it was made."""
+    conn = governor.store().connection()
+    for row in conn.execute("SELECT payload FROM events WHERE "
+                            "entity_type='prompt' AND entity_id=? "
+                            "ORDER BY seq", (lane,)):
+        try:
+            body = json.loads(row["payload"] or "{}")
+        except ValueError:
+            continue
+        if isinstance(body, dict) \
+                and str(body.get("prompt_id")) == str(prompt_id):
+            return body
+    return None
+
+
 def _note_sent(governor, lane, note, at=None):
     """The note's other half: the host answered that the prompt was taken.
 
-    The same row, the same hash and time, and `state` **sent** — that is what
-    `prompted` reads and what the close copies. A send that failed leaves only
-    the note before it, and the next tick sends the same order under the same id.
+    The **first** record's row — its hash, its kind, and the time of the first
+    attempt — with `state` **sent**; a settlement on a later tick never moves
+    the time forward (T-4). What `prompted` reads and what the close copies.
     """
-    body = dict(note, state="sent")
+    first = _first_note(governor, lane, note["prompt_id"]) or note
+    body = dict(first, state="sent")
     conn = governor.store().connection()
     revision = governor.store().current_revision(conn, "prompt", lane)
     try:
