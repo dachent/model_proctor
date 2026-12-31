@@ -206,6 +206,8 @@ class StageFaults(Base):
         self.assertTrue(report.heartbeat, "the tick did not reach its beat")
 
     def test_the_lease_sweep_of_an_unlisted_type_is_named(self):
+        """S4-O10 (STO-1): a lease store that cannot be read answers `held`,
+        not `refused`-and-nothing-said -- named, and never fatal to the tick."""
         governor = self.governor()
         leases = governor.leases()
         original = type(leases).sweep_trash
@@ -215,7 +217,7 @@ class StageFaults(Base):
             raise RuntimeError("an unlisted fault")
         type(leases).sweep_trash = boom
         report = self.tick(governor)
-        self.assertEqual(report.sweep.get("state"), "refused", report.sweep)
+        self.assertEqual(report.sweep.get("state"), "held", report.sweep)
         self.assertTrue(report.heartbeat, "the tick did not reach its beat")
 
     def test_a_page_writer_of_an_unlisted_type_is_named(self):
