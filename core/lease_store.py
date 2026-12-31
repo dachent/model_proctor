@@ -746,6 +746,29 @@ def _repo_scope(value, call):
     return text
 
 
+def lease_folders(kind, scope, tmp_dir, environ=None):
+    """The folders one lease names, by its class and its scope (S4-O18 D-3).
+
+    A recorded `tmp_dir` names its folder, and so does a scope that is a path.
+    A **session** lease whose scope is a name (not a path) names the session's
+    own folder under the sessions class root -- `sessions/<sid>` -- so a class
+    sweep reads a held session lease as holding that folder. The class sweep
+    and the store's locked move call this one function, so they cannot disagree
+    about which folder a lease protects.
+    """
+    found = []
+    for value in (tmp_dir, scope):
+        if isinstance(value, str) and value.strip() and _looks_like_path(value):
+            found.append(value.strip())
+    if kind == "session" and isinstance(scope, str) and scope.strip() \
+            and not _looks_like_path(scope):
+        root = paths.get("sessions", environ)
+        text = scope.strip().replace("/", os.sep).replace("\\", os.sep)
+        if text and not os.path.isabs(text):
+            found.append(str(Path(root) / text))
+    return found
+
+
 # ---------------------------------------------------------------------------
 # Processes: liveness by pid plus creation time, and the tree below them.
 # ---------------------------------------------------------------------------
@@ -2102,6 +2125,74 @@ class LeaseStore:
                  else "worktree moved to the trash", lease_id))
         return self._lease(lease_id)
 
+    def move_unleased(self, entry, target, move=None):
+        """Move one class-sweep entry into `.trash` under the write lock.
+
+        `lease_held` when a held lease names the entry, contains it, or lies
+        inside it; `lease_invalid` when the entry is a link or a junction, or
+        is not the entry that was checked; `lock_held` when the store is busy.
+        The lease read, the second link and identity check and the rename share
+        one short `BEGIN IMMEDIATE`, as `close_worktree` does, so no lease can
+        be taken between the check and the move (S4-O18 D-5). A failed commit
+        renames the entry back; `move` is the rename itself (the class sweep
+        passes its own seam, so its kill test still stops between two moves).
+        """
+        if not entry or not target:
+            raise ifc.InterfaceRefused(INTERFACE, "move_unleased",
+                                       ifc.ARGUMENT_MISSING)
+        source, destination = Path(entry), Path(target)
+        key = _path_key(source, "move_unleased")
+        if sweeper.is_reparse_point(source):
+            raise ifc.InterfaceRefused(
+                INTERFACE, "move_unleased", ifc.LEASE_INVALID,
+                f"{source} is a link or a junction; a sweep never moves one")
+        ident = _file_id(source)
+        if ident is None:
+            raise ifc.InterfaceRefused(
+                INTERFACE, "move_unleased", ifc.LEASE_INVALID,
+                f"{source} cannot be read; nothing was moved")
+        moved = False
+        try:
+            with self._writing("move_unleased") as conn:
+                for row in conn.execute(
+                        "SELECT * FROM leases WHERE state='held'").fetchall():
+                    for folder in lease_folders(row["kind"], row["scope"],
+                                                row["tmp_dir"], self._environ):
+                        try:
+                            folder_key = _path_key(folder, "move_unleased")
+                        except ifc.InterfaceRefused:
+                            raise ifc.InterfaceRefused(
+                                INTERFACE, "move_unleased", ifc.LEASE_HELD,
+                                f"a held lease ({row['id']}) names a folder that "
+                                f"cannot be read: {folder!r}") from None
+                        if _under(key, folder_key):
+                            raise ifc.InterfaceRefused(
+                                INTERFACE, "move_unleased", ifc.LEASE_HELD,
+                                f"a held lease names {folder} ({row['id']})")
+                if sweeper.is_reparse_point(source) \
+                        or _file_id(source) != ident:
+                    raise ifc.InterfaceRefused(
+                        INTERFACE, "move_unleased", ifc.LEASE_INVALID,
+                        f"{source} is not the entry that was checked; nothing "
+                        f"was moved")
+                moved = True
+                try:
+                    (move or os.rename)(
+                        sweeper.extended_path(source),
+                        sweeper.extended_path(destination))
+                except OSError:
+                    moved = False
+                    raise
+        except BaseException:
+            if moved and os.path.lexists(sweeper.extended_path(destination)) \
+                    and not os.path.lexists(sweeper.extended_path(source)):
+                try:
+                    os.rename(sweeper.extended_path(destination),
+                              sweeper.extended_path(source))
+                except OSError:
+                    pass
+            raise
+
     def sweep_trash(self, older_than_days=14):
         """Delete only what `.trash` holds with a sidecar, after its limit (B).
 
@@ -2249,8 +2340,12 @@ class LeaseStore:
             return "the name does not belong to its class"
         if sweeper.is_reparse_point(entry):
             return "a link or junction is never followed"
-        if not entry.is_dir():
-            return "not a real folder"
+        try:
+            info = os.lstat(sweeper.extended_path(entry))
+        except OSError:
+            return "not a real file or folder"
+        if not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)):
+            return "not a real file or folder"
         return None
 
     def acquire_slot(self, lane, session_id, agent, ttl_seconds, lease_id=None,

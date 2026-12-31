@@ -14,11 +14,23 @@ module's, because a sweep is the one operation that cannot be undone:
 
   * only the class roots that sit in the same area as the governor's own state
     root are swept; a root declared elsewhere (the environment can name one) is
-    skipped and named, never touched;
-  * a link or junction is never followed: the entry is held and named;
+    skipped and named, never touched, and `sweeper.assert_sweepable` is asked
+    before every class root;
+  * a link or junction is never followed: it is held and named, at the plan and
+    again at the move;
   * an entry any held lease names, contains, or lies inside is held and named;
-  * a worktree with uncommitted or unpushed work is held and named, and so is
-    one whose git cannot be read;
+    a lease names its class and scope, so a session lease keeps its
+    `sessions/<sid>` folder;
+  * a worktree with a repository anywhere under it is held while that
+    repository has uncommitted or untracked work, or commits no remote holds
+    (`rev-list HEAD --all --not --remotes`, which covers a stash and a detached
+    HEAD); an unreadable tree, one past the time limit, or one whose git cannot
+    be read is held and named;
+  * the lease read and the move share the lease store's write lock
+    (`LeaseStore.move_unleased`, the same shape as `close_worktree`), so a lease
+    taken while the sweep runs keeps its entry;
+  * the sidecar carries the store's own time format, so `sweep_trash` can read
+    the moment the entry left its root;
   * a lease store that cannot be read stops the sweep: held and named, never
     "fine".
 
@@ -31,33 +43,70 @@ import subprocess
 import time
 from pathlib import Path
 
+import interfaces as ifc
+import lease_store
 import sweeper
 
 #: The classes this module sweeps, in the sweeper's own list.
 CLASSES = sweeper.SWEEPABLE_CLASSES
 
-TIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
+#: The store's one time format (UTC with `Z`); a sidecar is read by the store.
+TIME_FORMAT = lease_store.TIME_FORMAT
 
-#: How much of a worktree entry is walked for repositories, and how many.
-GIT_DEPTH = 3
-GIT_LIMIT = 32
+#: How many repositories one worktree entry may hold before it is held unread.
+GIT_LIMIT = 64
+
+#: How long the git reading of one worktree entry may take before it is held.
+GIT_WALK_S = 120
 
 #: One move, as a seam: a test replaces it to stop the sweep in the middle.
 MOVE = os.replace
 
 
 def _norm(path):
-    return os.path.normcase(os.path.realpath(os.path.abspath(str(path))))
+    """One spelling of a path: extended prefix, 8.3 names, case and links."""
+    text = os.path.abspath(str(path))
+    if text.startswith("\\\\?\\"):
+        text = text[4:]
+        if text[:4].upper() == "UNC\\":
+            text = "\\\\" + text[4:]
+    return os.path.normcase(os.path.realpath(text))
+
+
+def _same(one, two):
+    """True when both names are one path; `samefile` where both exist (D-7)."""
+    try:
+        return os.path.samefile(one, two)
+    except OSError:
+        return _norm(one) == _norm(two)
 
 
 def _within(child, root):
+    if _same(child, root):
+        return True
     child, root = _norm(child), _norm(root)
-    return child == root or child.startswith(root.rstrip(os.sep) + os.sep)
+    return child.startswith(root.rstrip(os.sep) + os.sep)
+
+
+def _epoch(stamp):
+    """A stored time as seconds, or None when it is not the store's format."""
+    try:
+        return datetime.datetime.strptime(
+            str(stamp), TIME_FORMAT).replace(
+                tzinfo=datetime.timezone.utc).timestamp()
+    except (TypeError, ValueError):
+        return None
 
 
 def _stamp(now):
+    """The moment in the store's own format, for the sidecar the store reads."""
     return datetime.datetime.fromtimestamp(
-        now, datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        now, datetime.timezone.utc).strftime(TIME_FORMAT)
+
+
+def _name_stamp(now):
+    """The same moment as a file name (a Windows name holds no colon)."""
+    return _stamp(now).replace(":", "-")
 
 
 def _sidecar(entry):
@@ -75,13 +124,12 @@ def _held_rows(leases):
 
 
 def _lease_paths(leases):
-    """The folders the held leases name: their scopes and temp dirs."""
+    """The folders the held leases name, by class and scope (session ids too)."""
     out = []
     for one in leases:
-        for value in (getattr(one, "scope", None), getattr(one, "tmp_dir", None)):
-            if isinstance(value, str) and value and (
-                    os.path.isabs(value) or os.sep in value or "/" in value):
-                out.append(value)
+        out.extend(lease_store.lease_folders(
+            getattr(one, "kind", None), getattr(one, "scope", None),
+            getattr(one, "tmp_dir", None)))
     return out
 
 
@@ -93,20 +141,62 @@ def _leased(entry, leases):
     return None
 
 
-def _repositories(entry):
-    """The repository roots under one entry, bounded; None when past the bound."""
+class _SweepSlow(Exception):
+    """The walk or the git reading of one entry passed its time limit."""
+
+
+class _TooMany(Exception):
+    """One entry holds more repositories than the sweep will read."""
+
+
+def _is_bare(items):
+    """True when a folder's own entries have the shape of a bare repository."""
+    named = {item.name.lower(): item for item in items}
+    head, objects, refs = named.get("head"), named.get("objects"), named.get("refs")
+    try:
+        return (head is not None and head.is_file(follow_symlinks=False)
+                and objects is not None
+                and objects.is_dir(follow_symlinks=False)
+                and refs is not None and refs.is_dir(follow_symlinks=False))
+    except OSError:
+        return False
+
+
+def _repositories(entry, deadline):
+    """Every repository root under one entry, at any depth.
+
+    A `.git` file or folder is a repository; a bare shape is one too. `.git`
+    folders and links are not walked: the tree is the entry, and a junction
+    below it points at something that is not this tree. An unreadable folder
+    is not an empty one (`_SweepSlow`), and neither a bound on the count nor
+    the deadline may read as "clean": both stop the whole check.
+    """
     found = []
-    base_depth = len(Path(entry).parts)
-    for base, dirs, files in os.walk(entry):
-        depth = len(Path(base).parts) - base_depth
-        if depth >= GIT_DEPTH:
-            dirs[:] = []
-        marker = os.path.join(base, ".git")
-        if os.path.lexists(marker):
+    stack = [str(entry)]
+    while stack:
+        if time.monotonic() >= deadline:
+            raise _SweepSlow()
+        base = stack.pop()
+        try:
+            with os.scandir(sweeper.extended_path(base)) as listed:
+                items = list(listed)
+        except OSError:
+            raise _SweepSlow() from None
+        if any(item.name.lower() == ".git" for item in items) \
+                or _is_bare(items):
             found.append(base)
-            dirs[:] = []
-            if len(found) > GIT_LIMIT:
-                return None
+            if len(found) >= GIT_LIMIT:
+                raise _TooMany()
+        for item in items:
+            if item.name.lower() == ".git":
+                continue
+            if sweeper.is_reparse_point(item.path):
+                continue
+            try:
+                if item.is_dir(follow_symlinks=False):
+                    stack.append(item.path)
+            except OSError:
+                raise _SweepSlow() from None
     return found
 
 
@@ -125,47 +215,77 @@ def _git(argv, folder):
 def _worktree_keeps(entry):
     """Why a worktree entry must stay, or None when it holds no work.
 
-    Uncommitted or unpushed work is work someone would lose. A repository that
-    cannot be read is not an empty one: it stays, named.
+    Any repository at any depth counts. Uncommitted or untracked work is work
+    someone would lose; so is a commit no remote holds, and `HEAD` is named
+    apart from `--all` so a detached commit and a stash both count. A
+    repository that cannot be read, a tree past the time limit, and a tree with
+    more repositories than the bound are all "not empty": they stay, named.
     """
-    repos = _repositories(entry)
-    if repos is None:
-        return "too many repositories under it to read"
+    deadline = time.monotonic() + GIT_WALK_S
+    try:
+        repos = _repositories(entry, deadline)
+    except _SweepSlow:
+        return "the worktree's git cannot be read within %ds" % (GIT_WALK_S,)
+    except _TooMany:
+        return "more than %d repositories under it; not read" % (GIT_LIMIT,)
     for repo in repos:
+        if time.monotonic() >= deadline:
+            return "the worktree's git cannot be read within %ds" % (GIT_WALK_S,)
         status = _git(["status", "--porcelain", "--untracked-files=normal"], repo)
         if status is None:
             return "the worktree's git cannot be read at %s" % (repo,)
         if status.strip():
             return "uncommitted work at %s" % (repo,)
-        ahead = _git(["rev-list", "--count", "--branches", "--not", "--remotes"],
-                     repo)
+        if time.monotonic() >= deadline:
+            return "the worktree's git cannot be read within %ds" % (GIT_WALK_S,)
+        ahead = _git(["rev-list", "HEAD", "--all", "--not", "--remotes"], repo)
         if ahead is None:
             return "the worktree's unpushed commits cannot be read at %s" % (repo,)
-        try:
-            count = int(ahead.strip() or "0")
-        except ValueError:
-            return "the worktree's unpushed commits cannot be read at %s" % (repo,)
-        if count:
-            return "%d unpushed commit(s) at %s" % (count, repo)
+        if time.monotonic() >= deadline:
+            return "the worktree's git cannot be read within %ds" % (GIT_WALK_S,)
+        if ahead.strip():
+            return "%d unpushed commit(s) at %s" % (len(ahead.splitlines()), repo)
     return None
 
 
-def _move(entry, trash, kind, reason, now):
+def _lease_end(lease):
+    """A held lease's end as seconds; an unreadable one never looks expired."""
+    moment = _epoch(getattr(lease, "ends_at", None))
+    return float("inf") if moment is None else moment
+
+
+def _plan_leases(leases, root):
+    """The held leases as `sweeper.plan` reads them: entry name -> end time."""
+    named = {}
+    for one in leases:
+        for folder in lease_store.lease_folders(
+                getattr(one, "kind", None), getattr(one, "scope", None),
+                getattr(one, "tmp_dir", None)):
+            if _same(os.path.dirname(str(folder)), root):
+                name = Path(folder).name
+                named[name] = _lease_end(one)
+                named.setdefault(os.path.normcase(name), named[name])
+    return named
+
+
+def _move(entry, trash, kind, reason, now, governor):
     """Move one entry into the trash, sidecar first; returns the trash path."""
     trash.mkdir(parents=True, exist_ok=True)
-    target = trash / ("%s-%s-%s" % (kind, Path(entry).name, _stamp(now)))
+    target = trash / ("%s-%s-%s" % (kind, Path(entry).name, _name_stamp(now)))
     count = 1
     while os.path.lexists(sweeper.extended_path(target)):
         count += 1
         target = trash / ("%s-%s-%s-%d" % (kind, Path(entry).name,
-                                           _stamp(now), count))
+                                           _name_stamp(now), count))
     side = _sidecar(target)
     side.write_text(json.dumps({"swept": kind, "at": _stamp(now),
                                 "origin": str(entry), "reason": reason},
                                sort_keys=True), encoding="utf-8")
     try:
-        MOVE(sweeper.extended_path(entry), sweeper.extended_path(target))
-    except OSError:
+        governor.leases().move_unleased(
+            sweeper.extended_path(entry), sweeper.extended_path(target),
+            move=MOVE)
+    except BaseException:
         try:
             os.remove(sweeper.extended_path(side))
         except OSError:
@@ -178,7 +298,7 @@ def _areas(governor, table):
     """The class roots this governor may sweep, and the ones it may not."""
     area = Path(os.path.abspath(str(governor.state))).parent
     wt_root = Path(table["wt"])
-    if os.path.dirname(_norm(wt_root)) != _norm(area):
+    if not _same(os.path.dirname(str(wt_root)), area):
         return None, [{"class": "wt", "root": str(wt_root), "state": "held",
                        "code": "trash_outside_the_state_area",
                        "detail": "the trash the sweeper deletes from is "
@@ -187,7 +307,7 @@ def _areas(governor, table):
     outside = []
     for name in CLASSES:
         root = Path(table[name])
-        if os.path.dirname(_norm(root)) != _norm(area):
+        if not _same(os.path.dirname(str(root)), area):
             outside.append({"class": name, "root": str(root),
                             "state": "outside_the_state_area"})
             continue
@@ -198,16 +318,28 @@ def _areas(governor, table):
 def run(governor, *, now=None, keep_days=None):
     """Sweep the class roots this governor owns; never raises past a fault."""
     import paths
-    now = time.time() if now is None else float(now)
+    if now is None:
+        try:
+            now = _epoch(governor.now())
+        except Exception as exc:              # noqa: BLE001 - held, never fine
+            return {"state": "held", "code": getattr(exc, "code", None)
+                    or type(exc).__name__,
+                    "detail": "the governor's clock cannot be read",
+                    "moved": [], "kept": [], "named": [], "roots": []}
+        if now is None:
+            return {"state": "held", "code": "clock_unreadable",
+                    "detail": "the governor's clock cannot be read",
+                    "moved": [], "kept": [], "named": [], "roots": []}
+    else:
+        now = float(now)
     try:
-        leases = _live_leases(governor)
+        leases = _held_rows(_live_leases(governor))
     except Exception as exc:                  # noqa: BLE001 - held, never fine
         return {"state": "held",
                 "code": getattr(exc, "code", None) or type(exc).__name__,
                 "detail": "the lease store cannot be read: %s"
                           % (str(exc)[:200],),
                 "moved": [], "kept": [], "named": [], "roots": []}
-    leases = _held_rows(leases)
     table = paths.roots()
     planned, outside = _areas(governor, table)
     body = {"state": "swept", "moved": [], "kept": [], "named": [],
@@ -218,6 +350,15 @@ def run(governor, *, now=None, keep_days=None):
         return body
     roots, wt_root = planned
     body["trash"] = str(Path(wt_root) / ".trash")
+    try:
+        sweeper.assert_sweepable(wt_root)
+    except sweeper.SweepRefused as exc:
+        body["state"] = "held"
+        body["named"].append(
+            {"class": "wt", "root": str(wt_root), "state": "held",
+             "code": exc.reason,
+             "detail": "the trash root is not a root a sweep may touch"})
+        return body
     for name, root in roots:
         row = {"class": name, "root": str(root), "state": "absent",
                "ttl_s": sweeper.CLASS_TTL_S.get(name)
@@ -225,18 +366,39 @@ def run(governor, *, now=None, keep_days=None):
                "cap": sweeper.CLASS_CAPS.get(name)
                or sweeper.CLASS_CAPS.get(name.rstrip("s"))}
         body["roots"].append(row)
-        if not root.is_dir():
-            continue
         row["state"] = "swept"
         try:
-            plan = sweeper.plan(root, ttl_s=row["ttl_s"], cap=row["cap"],
-                                now=now, leases={})
+            sweeper.assert_sweepable(root)
+        except sweeper.SweepRefused as exc:
+            row["state"] = "held"
+            row["code"] = exc.reason
+            row["detail"] = "the class root is not a root a sweep may touch"
+            body["named"].append(dict(row))
+            continue
         except Exception as exc:              # noqa: BLE001 - named, keeps going
             row["state"] = "held"
             row["code"] = getattr(exc, "code", None) or type(exc).__name__
             row["detail"] = str(exc)[:200]
             body["named"].append(dict(row))
             continue
+        if not root.is_dir():
+            row["state"] = "absent"
+            continue
+        try:
+            plan = sweeper.plan(root, ttl_s=row["ttl_s"], cap=row["cap"],
+                                now=now, leases=_plan_leases(leases, root))
+        except Exception as exc:              # noqa: BLE001 - named, keeps going
+            row["state"] = "held"
+            row["code"] = getattr(exc, "code", None) or type(exc).__name__
+            row["detail"] = str(exc)[:200]
+            body["named"].append(dict(row))
+            continue
+        for held_name in plan.get("kept") or ():
+            held_entry = root / str(held_name)
+            why = _leased(held_entry, leases)
+            if why is not None:
+                body["kept"].append({"path": str(held_entry), "class": name,
+                                     "action": "kept", "detail": why})
         for item in plan.get("removed") or ():
             entry = Path(item["path"])
             why = None
@@ -250,34 +412,28 @@ def run(governor, *, now=None, keep_days=None):
                 body["kept"].append({"path": str(entry), "class": name,
                                      "action": "kept", "detail": why})
                 continue
-            # the lease store is read again just before the move: a lease
-            # taken while this sweep ran keeps its entry
-            try:
-                again = _held_rows(_live_leases(governor))
-            except Exception as exc:          # noqa: BLE001 - held, named
-                body["state"] = "held"
-                body["named"].append(
-                    {"class": name, "path": str(entry), "state": "held",
-                     "code": getattr(exc, "code", None) or type(exc).__name__,
-                     "detail": "the lease store cannot be re-read"})
-                body["kept"].append({"path": str(entry), "class": name,
-                                     "action": "kept",
-                                     "detail": "the lease store cannot be re-read"})
-                continue
-            if _leased(entry, again):
-                body["kept"].append({"path": str(entry), "class": name,
-                                     "action": "kept",
-                                     "detail": _leased(entry, again)})
-                continue
+            # the lease read and the move are one step in the store: a lease
+            # taken while this sweep ran keeps its entry (D-5), and the link
+            # and identity checks run again inside that lock (D-6)
             try:
                 target = _move(entry, Path(wt_root) / ".trash", name,
-                               item.get("reason") or "ttl", now)
-            except OSError as exc:
+                               item.get("reason") or "ttl", now, governor)
+            except ifc.InterfaceRefused as exc:
+                detail = "%s: %s" % (exc.code, exc.detail)
+                body["kept"].append({"path": str(entry), "class": name,
+                                     "action": "kept", "detail": detail})
+                if exc.code in (ifc.LOCK_HELD, ifc.LEASE_INVALID):
+                    body["named"].append(
+                        {"class": name, "path": str(entry), "state": "held",
+                         "code": exc.code, "detail": detail})
+                continue
+            except Exception as exc:          # noqa: BLE001 - held, named
                 row["state"] = "held"
                 body["named"].append(
                     {"class": name, "path": str(entry), "state": "held",
-                     "code": "move_refused",
-                     "detail": "%s: %s" % (type(exc).__name__, str(exc)[:200])})
+                     "code": getattr(exc, "code", None) or type(exc).__name__,
+                     "detail": "%s: %s" % (type(exc).__name__,
+                                           str(exc)[:200])})
                 continue
             body["moved"].append({"path": str(entry), "class": name,
                                   "action": "moved_to_trash",

@@ -217,14 +217,28 @@ def plan(root, ttl_s=None, now=None, cap=None, leases=None, protect=(),
             continue
         entries.append({"name": name, "path": str(path), "mtime": mtime})
 
+    def lease_end_of(entry):
+        """The lease end the caller passed for this entry, or None.
+
+        Names are matched the way Windows reads them; a caller that passed
+        the row under its folder's own spelling meets the listing either way.
+        """
+        end = leases.get(entry["name"])
+        if end is None:
+            end = leases.get(os.path.normcase(entry["name"]))
+        return end
+
     planned = []
     reasons = {}
     for entry in entries:
-        lease_end = leases.get(entry["name"])
-        if lease_end is not None and lease_end <= now:
-            planned.append(entry)
-            reasons[entry["path"]] = "lease_expired"
-        elif ttl_s is not None and now - entry["mtime"] > ttl_s:
+        lease_end = lease_end_of(entry)
+        if lease_end is not None:
+            if lease_end <= now:
+                planned.append(entry)
+                reasons[entry["path"]] = "lease_expired"
+            # a live lease keeps the entry, and it is never a cap victim
+            continue
+        if ttl_s is not None and now - entry["mtime"] > ttl_s:
             planned.append(entry)
             reasons[entry["path"]] = "ttl"
 
@@ -237,7 +251,11 @@ def plan(root, ttl_s=None, now=None, cap=None, leases=None, protect=(),
         # make none (the TTL and lease removals above still stand).
         plan_rows["cap_skipped"] = "measure_failures"
     elif cap is not None and projected > cap:
-        remaining = [entry for entry in entries if entry not in planned]
+        # A live lease protects its entry from the cap too: the sweep may not
+        # take work a lease still holds, and the next unleased entry is evicted
+        # instead of leaving the class over its cap (S4-O18 D-6).
+        remaining = [entry for entry in entries
+                     if entry not in planned and lease_end_of(entry) is None]
         remaining.sort(key=lambda item: item["mtime"])
         for entry in remaining:
             if projected <= cap:
@@ -305,6 +323,15 @@ def assert_sweepable(root, environ=None):
     if not any(os.path.normcase(str(canon)) == os.path.normcase(str(place))
                for place in declared.values()):
         raise SweepRefused(root, "not_a_class_root")
+    # A root that is another declared root as well is ambiguous: pointing
+    # `cache` at `custody` would make custody ephemeral (S4-O18 D-4). Exactly
+    # one declared root may name this folder, and it is the class root.
+    aliases = sorted(
+        key for key, place in table.items()
+        if os.path.normcase(os.path.realpath(str(place)))
+        == os.path.normcase(str(canon)))
+    if len(aliases) != 1:
+        raise SweepRefused(root, "is_another_root:" + ",".join(aliases))
     if os.path.normcase(str(canon)) == os.path.normcase(
             os.path.realpath(os.path.splitdrive(str(canon))[0] + os.sep)):
         raise SweepRefused(root, "drive_root")
