@@ -85,12 +85,19 @@ class Base(GovCase):
             comment_id = str(self._comment_number)
         tracker = governor._raw_tracker
         tracker.comments.setdefault(ticket, []).append(
-            ifc.Comment(str(comment_id), author, "2026-12-30T00:00:00",
+            ifc.Comment(str(comment_id), author, self.after_now(),
                         body=body, key=ticket))
         save = getattr(tracker, "_save", None)
         if save is not None:
             save()
         return "jira:comment:%s" % (comment_id,)
+
+    @staticmethod
+    def after_now():
+        """A comment time after the rows the test wrote: the act is later."""
+        from datetime import datetime, timedelta, timezone
+        return (datetime.now(timezone.utc).replace(microsecond=0)
+                + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S")
 
     def record_grant(self, governor, grant_id, scope=TICKET, source=None):
         return governor.register().record_grant(ifc.Grant(
@@ -217,7 +224,7 @@ class DecideGrant(Base):
         governor = self.through_restore([(GRANT, TICKET, "jira:comment:701")])
         self.assertEqual(self.grant_events(governor, GRANT), [],
                          "a decide event already exists before the act")
-        source = self.comment(governor, "%s: %s" % (GRANT, REASON))
+        source = self.comment(governor, "DECIDE %s active" % GRANT)
         self.submit("decide-grant", "--grant", GRANT, "--grant-state", "active",
                     "--source", source, "--reason", REASON, "--ticket", TICKET)
         self.tick(governor)
@@ -265,7 +272,7 @@ class DecideGrant(Base):
                              % (source,))
             self.assertEqual(self.grant_events(governor, GRANT), [])
 
-        source = self.comment(governor, "%s: %s" % (GRANT, REASON), "1104")
+        source = self.comment(governor, "DECIDE %s active" % GRANT, "1104")
         self.submit("decide-grant", "--grant", GRANT, "--grant-state", "active",
                     "--source", source, "--reason", REASON)
         self.tick(governor)
@@ -299,7 +306,7 @@ class DecideGrant(Base):
                          "OUTCOME_UNKNOWN", "an unreadable thread took it out")
         self.assertEqual(self.grant_events(governor, GRANT2), [])
 
-        source = self.comment(governor, "%s: %s" % (GRANT2, REASON), "1501",
+        source = self.comment(governor, "DECIDE %s active" % GRANT2, "1501",
                               ticket=scope)
         self.submit("decide-grant", "--grant", GRANT2, "--grant-state", "active",
                     "--source", source, "--reason", REASON)
@@ -308,7 +315,7 @@ class DecideGrant(Base):
 
     def test_a_crash_inside_the_act_leaves_nothing_twice_and_the_second_tick_does_the_act_once(self):
         governor = self.through_restore([(GRANT, TICKET, 'jira:comment:701')])
-        source = self.comment(governor, "%s: %s" % (GRANT, REASON))
+        source = self.comment(governor, "DECIDE %s active" % GRANT)
         original = grant_register.AuthorityRegister.decide_grant
 
         def killed(this, *arguments, **options):
@@ -338,7 +345,7 @@ class DecideGrant(Base):
 
     def test_an_act_whose_answer_was_lost_answers_success_and_does_not_withdraw_it(self):
         governor = self.through_restore([(GRANT, TICKET, 'jira:comment:701')])
-        source = self.comment(governor, "%s: %s" % (GRANT, REASON))
+        source = self.comment(governor, "DECIDE %s active" % GRANT)
         governor.register().decide_grant(GRANT, "active", OWNER, REASON)
         self.submit("decide-grant", "--grant", GRANT, "--grant-state", "active",
                     "--source", source, "--reason", REASON)
@@ -421,7 +428,7 @@ class ConditionMet(Base):
         self.assertEqual(seen.exception.code, ifc.ADJUDICATION_OPEN)
         self.assertIn("condition", str(seen.exception))
 
-        source = self.comment(self.gov, "%s: the condition is met: %s"
+        source = self.comment(self.gov, "MET %s: %s"
                               % (RULING, EVIDENCE), "1201")
         self.submit("condition-met", "--ruling", RULING, "--source", source,
                     "--evidence", EVIDENCE, "--ticket", TICKET)
@@ -462,7 +469,7 @@ class ConditionMet(Base):
             self.assertFalse(self.ruling()["condition_met_at"],
                              "%r met the condition" % (source,))
 
-        source = self.comment(self.gov, "%s: the condition is met: %s"
+        source = self.comment(self.gov, "MET %s: %s"
                               % (RULING, EVIDENCE), "1304")
         self.submit("condition-met", "--ruling", RULING, "--source", source,
                     "--evidence", EVIDENCE, "--ticket", TICKET)
@@ -494,7 +501,7 @@ class ConditionMet(Base):
         self.assertFalse(self.ruling()["condition_met_at"],
                          "an unreadable thread met the condition")
 
-        source = self.comment(self.gov, "%s: the condition is met: %s"
+        source = self.comment(self.gov, "MET %s: %s"
                               % (RULING, EVIDENCE), "1602", ticket="PROJ-3")
         self.submit("condition-met", "--ruling", RULING, "--source", source,
                     "--evidence", EVIDENCE, "--ticket", "PROJ-3")
@@ -503,7 +510,7 @@ class ConditionMet(Base):
 
     def test_a_crash_inside_the_act_leaves_the_ruling_open_and_the_second_tick_records_once(self):
         import definitional
-        source = self.comment(self.gov, "%s: the condition is met: %s"
+        source = self.comment(self.gov, "MET %s: %s"
                               % (RULING, EVIDENCE), "1401")
         original = definitional.Definitional.record_condition_met
 

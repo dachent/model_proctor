@@ -146,6 +146,9 @@ MEANINGS = {
                                     "ordered: the owner is asked"),
     "scope_withdrawn": ("rule", "the newest scope act of the ticket withdraws "
                                 "its scope and names no new one"),
+    "scope_ruling_missing": ("rule", "the ticket has no owner scope ruling, so "
+                                     "no path is ruled: the diff is refused, "
+                                     "never judged with no scope"),
     "scope_register_unread": ("read", "the ruling register cannot be read, so no "
                                       "scope is ruled: refused, never 'none'"),
     "scope_refused": ("rule", "the ticket's own scope rule refused at dispatch"),

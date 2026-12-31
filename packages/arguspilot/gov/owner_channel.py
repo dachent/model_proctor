@@ -56,6 +56,7 @@ import grant_register  # noqa: E402
 import incidents_store  # noqa: E402
 import interfaces as ifc  # noqa: E402
 import owner_lines  # noqa: E402
+import tracker_text  # noqa: E402
 
 INTERFACE = "OwnerChannel"
 EVENT = "owner_channel"
@@ -66,9 +67,10 @@ ACTS = {
     "GO": ("hold", "ask", "pr"),
     "LAND": ("hold", "ask", "pr"),
     # AUT-4/AUT-2: the owner's scope word (and its withdrawal) is about the
-    # TICKET, so it can answer any item that stands on it -- a hold included
-    "SCOPE": ("hold", "ask", "pr"),
-    "WITHDRAW": ("hold", "ask", "pr"),
+    # TICKET, so it can answer any item that stands on it -- a hold included,
+    # and a ticket the governor watches with no item at all (`scope`)
+    "SCOPE": ("hold", "ask", "pr", "scope"),
+    "WITHDRAW": ("hold", "ask", "pr", "scope"),
     "WAIVE": ("ask", "pr"),
     "DONE": ("ask", "pr"),
     "CLOSE": ("incident",),
@@ -80,6 +82,8 @@ GRANT_TTL_SECONDS = 24 * 60 * 60
 #: The tracker kinds whose comments have a platform source form (AUT-2).
 HOSTS = {"jira": "jira", "bitbucket": "bitbucket", "github": "github"}
 COMMENT_ID = re.compile(r"[1-9][0-9]{0,19}", re.ASCII)
+#: `<host>:comment:<id>`, the whole source id: the host is checked, not skipped.
+PLATFORM = re.compile(r"([a-z]+):comment:([1-9][0-9]{0,19})", re.ASCII)
 #: A refusal the act earns by its **content** or by the register's own rules: the
 #: same comment would earn it again, so the word is spent. Everything else —
 #: `lock_held`, `adapter_unknown`, `version_conflict`, `stale_revision`,
@@ -339,32 +343,93 @@ def owner_comments(governor, ticket):
     return out
 
 
-def owner_source(governor, source_id, *, ticket, names=()):
+def _moment(text):
+    """A stored UTC moment as a datetime, or None; a string compare is no order."""
+    if not isinstance(text, str) or not text.strip():
+        return None
+    value = text.strip()
+    if value.endswith("Z"):
+        value = value[:-1] + "+00:00"
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError:
+        return None
+
+
+def _after_comment(comment, host, after):
+    """The owner's comment must be written after the thing it decides (J-1).
+
+    `after` is `(created_at, source_id)` of that thing. When the thing's own
+    source is a comment on this host, the platform's comment order decides;
+    otherwise the stored time does. An order this reader cannot establish is
+    held (`adapter_unknown`), never guessed.
+    """
+    created_at, source = after
+    match = PLATFORM.fullmatch(str(source or ""))
+    if match is not None and match.group(1) == host:
+        try:
+            written = int(str(comment.comment_id))
+            thing = int(match.group(2))
+        except (TypeError, ValueError):
+            raise ifc.InterfaceRefused(
+                INTERFACE, "owner_source", ifc.ADAPTER_UNKNOWN,
+                "comment %r and its source %r cannot be ordered"
+                % (getattr(comment, "comment_id", ""), source)) from None
+        if written <= thing:
+            raise ifc.InterfaceRefused(
+                INTERFACE, "owner_source", ifc.REQUEST_INVALID,
+                "comment %s is not written after the thing it decides "
+                "(its source is comment %s)" % (written, thing))
+        return
+    written = _moment(getattr(comment, "at", ""))
+    began = _moment(created_at)
+    if written is None or began is None:
+        raise ifc.InterfaceRefused(
+            INTERFACE, "owner_source", ifc.ADAPTER_UNKNOWN,
+            "the comment's time (%r) and the thing's (%r) cannot be compared, "
+            "so nothing is read as written after it"
+            % (getattr(comment, "at", ""), created_at))
+    if written <= began:
+        raise ifc.InterfaceRefused(
+            INTERFACE, "owner_source", ifc.REQUEST_INVALID,
+            "comment %s was written at %s, before the thing it decides (%s)"
+            % (getattr(comment, "comment_id", ""), written, began))
+
+
+def owner_source(governor, source_id, *, ticket, names=(), kind=None, after=None):
     """The owner's own comment `source_id` names, read from the tracker **now**.
 
     ONE guard for every act that rests on an owner source (AUT-2, J-b's operator
-    acts call it next): the comment exists on `ticket`, its author is the
-    account the project config names as the tracker's owner (and the channel is
-    not shared with the governor), it is never the governor's own words, and its
-    text names one of `names` — the conflict, the ruling. A deterministic fault
-    is refused by name; a thread that cannot be read returns `None` and the act
-    is held (unreadable is never "not there", and never a pass).
+    acts call it next): the id is `<host>:comment:<id>` for **this** tracker (a
+    prefix from another platform is not this comment), the comment exists on
+    `ticket`, its author is the account the project config names as the
+    tracker's owner (and the channel is not shared with the governor), it is
+    never the governor's own words, and -- J-1 -- when `kind` is given it is one
+    act line of that kind, whose own tokens name every one of `names` whole (a
+    substring of a sentence is not a name). `after` is the thing the act
+    decides, `(created_at, source_id)`: a comment written before it decides
+    nothing. A deterministic fault is refused by name; a thread or a comment
+    that cannot be read returns `None` and the act is held (unreadable is never
+    "not there", and never a pass).
 
-    Signature: `owner_source(governor, source_id, *, ticket, names=())`.
+    Signature: `owner_source(governor, source_id, *, ticket, names=(), kind=None,
+    after=None)`.
     """
     _text = str(source_id or "")
-    wanted = _text.rsplit(":", 1)[-1] if ":" in _text else ""
-    if not COMMENT_ID.fullmatch(wanted or ""):
+    tracker_owner, _code_owner, tracker_kind, _host = accounts(governor)
+    host = HOSTS.get(tracker_kind)
+    match = PLATFORM.fullmatch(_text)
+    if host is None or match is None or match.group(1) != host:
         raise ifc.InterfaceRefused(
             INTERFACE, "owner_source", ifc.ARGUMENT_MISSING,
-            "%r is not a platform comment id (`<host>:comment:<positive id>`)"
-            % (source_id,))
+            "%r is not a %s comment id (`<host>:comment:<positive id>`)"
+            % (source_id, host or "tracker"))
+    wanted = match.group(2)
     ticket = str(ticket or "").strip()
     if not ticket:
         raise ifc.InterfaceRefused(
             INTERFACE, "owner_source", ifc.ARGUMENT_MISSING,
             "an owner source is read on the ticket the act names")
-    tracker_owner = accounts(governor)[0]
     if not tracker_owner:
         raise ifc.InterfaceRefused(
             INTERFACE, "owner_source", ifc.ADAPTER_REFUSED,
@@ -396,13 +461,37 @@ def owner_source(governor, source_id, *, ticket, names=()):
             INTERFACE, "owner_source", ifc.TRANSCRIPT_NOT_APPROVAL,
             "comment %s was written by %r, not by the project's owner account"
             % (wanted, getattr(comment, "author_id", "")))
-    body = str(getattr(comment, "body", "") or "")
+    try:
+        body = tracker_text.flatten(getattr(comment, "body", "") or "")
+    except tracker_text.UnreadableText:
+        return None                            # unreadable: held, named
     wanted_names = [str(one) for one in names if one]
-    if wanted_names and not any(name in body for name in wanted_names):
-        raise ifc.InterfaceRefused(
-            INTERFACE, "owner_source", ifc.REQUEST_INVALID,
-            "comment %s names none of %s"
-            % (wanted, ", ".join(sorted(wanted_names))))
+    acts = owner_lines.acts_in(comment, author_id=tracker_owner)
+    if kind is not None:
+        matching = [act for act in acts if act.kind == kind]
+        if not matching:
+            raise ifc.InterfaceRefused(
+                INTERFACE, "owner_source", ifc.REQUEST_INVALID,
+                "comment %s is not a whole %s line" % (wanted, kind))
+    else:
+        matching = acts
+    if wanted_names:
+        tokens = set()
+        for act in matching:
+            if act.ticket:
+                tokens.add(str(act.ticket))
+            if act.value:
+                tokens.add(str(act.value))
+        if kind is None:
+            tokens.update(part for part in body.split() if part)
+        missing = [name for name in wanted_names if name not in tokens]
+        if missing:
+            raise ifc.InterfaceRefused(
+                INTERFACE, "owner_source", ifc.REQUEST_INVALID,
+                "comment %s names none of %s as its own token"
+                % (wanted, ", ".join(sorted(missing))))
+    if after is not None:
+        _after_comment(comment, host, after)
     return comment
 
 
@@ -983,6 +1072,78 @@ def _scope_line(act):
     return "SCOPE %s: %s" % (key, str(getattr(act, "value", "") or ""))
 
 
+def _act_id(comment_id, act, revision=""):
+    """The act's own id: its comment id, its line, and an edit's revision (J-3)."""
+    return "%s-%d%s" % (str(comment_id), int(getattr(act, "line", 0) or 0),
+                        revision or "")
+
+
+def _act_key(comment_id, act, digest):
+    """The spent key of one act line: comment id, line and the text it stood in."""
+    return "%s:%d:%s" % (str(comment_id), int(getattr(act, "line", 0) or 0),
+                         str(digest)[:8])
+
+
+def _spent_state(comment_id, acts, digest, spent):
+    """`spent`, `edited` or `new` for one comment, and its act keys.
+
+    J-6: a spent comment whose text changed is a **new act**, never silently
+    re-cursored; an edited act is named by its caller. A comment whose own
+    lines are all spent is the same act read again, and is skipped.
+    """
+    keys = [_act_key(comment_id, act, digest) for act in acts]
+    if keys and all(key in spent for key in keys):
+        return "spent", keys
+    for key in spent:
+        text = str(key)
+        if text == str(comment_id) or text.startswith(str(comment_id) + ":"):
+            return "edited", keys
+    return "new", keys
+
+
+def _acts_to_apply(acts):
+    """Every act of one comment, with only the **last** scope line (J-3)."""
+    kept = [act for act in acts if act.kind not in ("SCOPE", "WITHDRAW")]
+    scopes = [act for act in acts if act.kind in ("SCOPE", "WITHDRAW")]
+    if scopes:
+        kept.append(scopes[-1])
+    kept.sort(key=lambda act: (getattr(act, "line", 0), act.kind))
+    return kept
+
+
+def _watched_tickets(governor):
+    """The tickets the governor watches: its targets' and its page's own."""
+    out = []
+    for document in getattr(governor, "targets", ()) or ():
+        if not isinstance(document, dict):
+            continue
+        ticket = document.get("tracker_ticket")
+        if isinstance(ticket, str) and ticket.strip():
+            out.append(ticket.strip())
+    page = governor.config.get("page_ticket")
+    if isinstance(page, str) and page.strip():
+        out.append(page.strip())
+    return out
+
+
+def _scope_items(governor, covered):
+    """One SCOPE reader per watched ticket that has no item (J-5).
+
+    The item is the ticket itself: its floor is empty (the ticket's own thread,
+    from its first comment), it takes only SCOPE/WITHDRAW, and it writes no
+    page. A ticket with an item is already read by that item's thread.
+    """
+    out, seen = [], set(covered or ())
+    for ticket in _watched_tickets(governor):
+        if ticket in seen:
+            continue
+        seen.add(ticket)
+        out.append({"id": "scope:" + ticket, "kind": "scope", "ticket": ticket,
+                    "subject": ticket, "scope": ticket, "floor": "",
+                    "channel": "tracker", "code": "scope"})
+    return out
+
+
 def _expiry(at):
     stamp = at if isinstance(at, datetime) else None
     if stamp is None:
@@ -995,19 +1156,26 @@ def _expiry(at):
 
 
 # -- applying one act --------------------------------------------------
-def _apply(governor, act, item, comment, owner, at):
-    """One act, one record, with the comment id as the source."""
+def _apply(governor, act, item, comment, owner, at, *, revision=""):
+    """One act, one record, with the act's own line as the source (J-3)."""
     channel = item.get("channel") or "tracker"
+    suffix = _act_id(comment.comment_id, act, revision)
     # AUT-4/AUT-2: the owner's SCOPE (or WITHDRAW SCOPE) act is the ticket's
     # scope ruling whatever item carried it -- a hold it answered is released
     # AND the ruling is written, in the wording `closure_scope` reads
     scope_done = None
     if act.kind in ("SCOPE", "WITHDRAW"):
+        if act.kind == "SCOPE" and not owner_lines.scope_paths(act.value):
+            # J-4: an empty path list is no scope, and it is refused by name
+            raise ifc.InterfaceRefused(
+                INTERFACE, "scope", ifc.REQUEST_INVALID,
+                "SCOPE %s names no path: an empty scope is no scope"
+                % (act.ticket,))
         source = source_of(governor, comment.comment_id, channel)
         register = grant_register.AuthorityRegister(governor.store())
         text = _scope_line(act)
         ruling = register.record_ruling(ifc.Ruling(
-            ruling_id="ruling-" + str(comment.comment_id), kind="scope",
+            ruling_id="ruling-" + suffix, kind="scope",
             text=text, text_hash=_hash(text), source_id=source,
             author_kind="owner"))
         scope_done = {"scope_ruling": ruling.ruling_id,
@@ -1048,7 +1216,7 @@ def _apply(governor, act, item, comment, owner, at):
         done.update(done="ruling", state="scope", **scope_done)
     elif item["kind"] in ("ask", "pr") or act.kind in GRANTS:
         grant = register.record_grant(ifc.Grant(
-            grant_id="grant-" + str(comment.comment_id), scope=scope,
+            grant_id="grant-" + suffix, scope=scope,
             state="pending", source_id=source, source_kind="owner_comment",
             expires_at=_expiry(at), action_id=action))
         active = register.activate_grant(grant.grant_id)
@@ -1057,11 +1225,13 @@ def _apply(governor, act, item, comment, owner, at):
     else:
         text = act.value or act.kind
         ruling = register.record_ruling(ifc.Ruling(
-            ruling_id="ruling-" + str(comment.comment_id), kind=act.kind,
+            ruling_id="ruling-" + suffix, kind=act.kind,
             text=text, text_hash=_hash(text), source_id=source,
             author_kind="owner"))
         done.update(done="ruling", state=ruling.kind)
-    if item["kind"] == "ask":
+    if item["kind"] == "ask" and act.kind not in ("SCOPE", "WITHDRAW"):
+        # J-5: a SCOPE line on an ask is the ticket's scope, never a DONE; the
+        # question stays open until the owner answers the question itself
         _answer_ask(governor, item, comment, at)
     return done
 
@@ -1091,6 +1261,10 @@ def _lines_for(item):
                 if item.get("record_hash") else [])
     if item["kind"] == "incident":
         return ["CLOSE " + str(item.get("subject") or "<incident id>")]
+    if item["kind"] == "scope":
+        return ["SCOPE " + str(item.get("subject") or "<ticket>")
+                + ": <path>[, <path>]",
+                "WITHDRAW SCOPE " + str(item.get("subject") or "<ticket>")]
     return ["GO " + str(item.get("subject") or "<ticket>")]
 
 
@@ -1178,7 +1352,7 @@ def stage(governor, at=None, report=None):
     own_ids = _own_comments(governor)
     answer = {"state": "read", "items": 0, "acts": [], "unclear": [],
               "relayed": [], "refused": [], "told": [], "waiting": [],
-              "paged": [], "channels": {}, "why": None}
+              "paged": [], "channels": {}, "edited": [], "why": None}
     states = {channel: channel_state(governor, channel)
               for channel in ("tracker", "code_host")}
     answer["channels"] = states
@@ -1197,8 +1371,14 @@ def stage(governor, at=None, report=None):
               if item.get("kind") != "unreadable" and item.get("floor")}
     _figure(governor, at, (tracker_owner, code_owner), None,
             {name: state for name, state in states.items() if name in judged})
+    items = items_of(governor)
+    # J-5: a ticket the governor watches is read for SCOPE even with no item
+    items = items + _scope_items(
+        governor, {str(item.get("ticket") or "") for item in items})
+    store = governor.store()
+    conn = store.connection()
     threads = {}
-    for item in items_of(governor):
+    for item in items:
         if item["kind"] == "unreadable":
             answer["refused"].append({"item": item["id"], "code": "unreadable",
                                       "detail": item.get("why")})
@@ -1253,27 +1433,43 @@ def stage(governor, at=None, report=None):
             continue
         read = dict(cursor.get(item["id"]) or {})
         acted, said, clear, relayed, refused = [], [], [], [], []
-        changed = False
+        dirty = False
         for comment in new:
             comment_id = getattr(comment, "comment_id", None)
             if not comment_id:
                 continue
+            comment_id = str(comment_id)
             if _is_ours(comment, own_ids):
                 continue                       # the governor's own words
-            body = getattr(comment, "body", "") or ""
-            digest = _hash(body)
-            if read.get(str(comment_id)) == digest:
+            try:
+                text = tracker_text.flatten(getattr(comment, "body", "") or "")
+            except tracker_text.UnreadableText as exc:
+                # J-6: a text this reader cannot flatten is named and held; it
+                # never aborts the tick
+                note = {"item": item["id"], "comment_id": comment_id,
+                        "code": "unreadable_text",
+                        "detail": "the comment's text cannot be flattened (%s)"
+                                  % getattr(exc, "node_type", "")}
+                answer["refused"].append(note)
+                refused.append(note)
+                _page_answer(governor, item, note, report, at,
+                             "owner_unreadable")
                 continue
-            if str(comment_id) in spent:
-                changed = True
-                read[str(comment_id)] = digest
+            digest = _hash(text)
+            if read.get(comment_id) == digest:
                 continue
             author = getattr(comment, "author_id", "") or ""
             acts = owner_lines.acts_in(comment, author_id=owner)
+            spent_state, keys = _spent_state(comment_id, acts, digest, spent)
+            if acts and spent_state == "spent":
+                read[comment_id] = digest
+                dirty = True
+                continue
+            edited = bool(acts) and spent_state == "edited"
             if not acts:
-                if author != owner and owner_lines.acts_in_text(body,
+                if author != owner and owner_lines.acts_in_text(text,
                                                                 whole=False):
-                    note = {"item": item["id"], "comment_id": str(comment_id),
+                    note = {"item": item["id"], "comment_id": comment_id,
                             "author": author}
                     answer["relayed"].append(note)
                     relayed.append(note)
@@ -1281,7 +1477,7 @@ def stage(governor, at=None, report=None):
                                  "owner_relayed")
                 elif author == owner:
                     lines = _lines_for(item)
-                    note = {"item": item["id"], "comment_id": str(comment_id),
+                    note = {"item": item["id"], "comment_id": comment_id,
                             "why": "the comment is not one whole act line",
                             "possible": lines}
                     answer["unclear"].append(note)
@@ -1289,54 +1485,85 @@ def stage(governor, at=None, report=None):
                     told = _tell(governor, item, "Your comment was read and is "
                                  "not one act line. For this item write one of: "
                                  + ", ".join(one + " ..." for one in lines)
-                                 + ".", "unclear:" + str(comment_id), at)
+                                 + ".", "unclear:" + comment_id, at)
                     if told.get("state") == "told":
                         answer["told"].append(told)
-                read[str(comment_id)] = digest
-                changed = True
+                read[comment_id] = digest
+                dirty = True
                 continue
-            for act in acts:
-                if not _answers(act, item):
-                    note = {"item": item["id"], "comment_id": str(comment_id),
-                            "code": "act_not_for_this_item",
-                            "detail": "%s %r is not this item's %r"
-                                      % (act.kind, act.ticket,
-                                         item.get("subject"))}
-                    answer["refused"].append(note)
-                    refused.append(note)
-                    _page_answer(governor, item, note, report, at,
-                                 "owner_refused")
-                    read[str(comment_id)] = digest
-                    changed = True
-                    continue
-                try:
-                    done = _apply(governor, act, item, comment, owner, at)
-                except Exception as exc:       # noqa: BLE001 - final or transient
-                    code = getattr(exc, "code", None) or type(exc).__name__
-                    note = {"item": item["id"], "comment_id": str(comment_id),
-                            "code": code, "detail": str(exc)[:300]}
-                    answer["refused"].append(note)
-                    refused.append(note)
-                    _page_answer(governor, item, note, report, at,
-                                 "owner_refused")
-                    if code in FINAL:
-                        read[str(comment_id)] = digest   # spent for good
-                        changed = True
-                    continue                # transient: the next tick retries
-                done["comment_id"] = str(comment_id)
+            kept = _acts_to_apply(acts)
+            bad = [act for act in kept if not _answers(act, item)]
+            if bad:
+                # J-3: all acts of one comment together or none -- one act for
+                # another item refuses the whole comment, and nothing is spent
+                act = bad[0]
+                note = {"item": item["id"], "comment_id": comment_id,
+                        "code": "act_not_for_this_item",
+                        "detail": "%s %r is not this item's %r"
+                                  % (act.kind, act.ticket,
+                                     item.get("subject"))}
+                answer["refused"].append(note)
+                refused.append(note)
+                _page_answer(governor, item, note, report, at,
+                             "owner_refused")
+                read[comment_id] = digest
+                dirty = True
+                continue
+            revision = "-" + digest[:8] if edited else ""
+            pending_read = dict(read)
+            pending_read[comment_id] = digest
+            pending_acted = list(acted)
+            pending_said = list(said)
+            dones = []
+            try:
+                with store.unit(conn):
+                    dones = [_apply(governor, act, item, comment, owner, at,
+                                    revision=revision) for act in kept]
+                    for act, done in zip(kept, dones):
+                        done["comment_id"] = comment_id
+                        done["line"] = act.line
+                        pending_said.append(done)
+                        pending_acted.append(_act_key(comment_id, act, digest))
+                    _record(governor, item, at,
+                            {"seen": pending_read, "acted": pending_acted,
+                             "acts": pending_said, "unclear": clear,
+                             "relayed": relayed, "refused": refused})
+            except Exception as exc:           # noqa: BLE001 - final or transient
+                code = getattr(exc, "code", None) or type(exc).__name__
+                note = {"item": item["id"], "comment_id": comment_id,
+                        "code": code, "detail": str(exc)[:300]}
+                answer["refused"].append(note)
+                refused.append(note)
+                _page_answer(governor, item, note, report, at,
+                             "owner_refused")
+                if code in FINAL:
+                    read[comment_id] = digest   # spent for good
+                    dirty = True
+                continue                # transient: the next tick retries
+            read = pending_read
+            acted = pending_acted
+            said = pending_said
+            dirty = False
+            for act, done in zip(kept, dones):
                 answer["acts"].append(done)
-                spent.add(str(comment_id))     # one comment acts once
-                said.append(done)
-                acted.append(str(comment_id))
-                read[str(comment_id)] = digest
-                changed = True
-                told = _tell(governor, item, "Recorded: %s, comment %s. "
-                             "Nothing else follows from one comment."
-                             % (done.get("done"), str(comment_id)),
-                             str(comment_id), at)
-                if told.get("state") == "told":
-                    answer["told"].append(told)
-        if changed:
+                spent.add(_act_key(comment_id, act, digest))
+            if edited:
+                # J-6: the edited act is a new act, and it is named
+                note = {"item": item["id"], "comment_id": comment_id,
+                        "code": "owner_comment_edited",
+                        "detail": "the edited text is read as a new act, on its "
+                                  "own line id",
+                        "acts": [act.kind for act in kept]}
+                answer["edited"].append(note)
+                _page_answer(governor, item, note, report, at,
+                             "owner_comment_edited")
+            told = _tell(governor, item, "Recorded: %s, comment %s. "
+                         "Nothing else follows from one comment."
+                         % (", ".join(str(done.get("done")) for done in dones),
+                            comment_id), comment_id, at)
+            if told.get("state") == "told":
+                answer["told"].append(told)
+        if dirty:
             _record(governor, item, at, {"seen": read, "acted": acted,
                                          "acts": said, "unclear": clear,
                                          "relayed": relayed, "refused": refused})

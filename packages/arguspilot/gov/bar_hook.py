@@ -50,6 +50,7 @@ KEY_HEAD = re.compile(r"([0-9a-f]{40})")
 #: module's name kept so a reader can find the rule that made it.
 _SCOPE_CODES = {
     "scope_outside": "scope_outside",
+    "scope_ruling_missing": "scope_ruling_missing",
     "directive_unwritten": "directive_unwritten",
     "change_unknown": "change_unknown",
     "go_held": "go_held",
@@ -788,11 +789,11 @@ class Hook:
 
         The bar holds the diff, the head's texts and the register, so the ticket's
         rules are asked here: an owner directive not written back, a path outside
-        the owner's ruled scope, a held or untracked GO. **No ruling is not
-        judged** — the register's own answer that the ticket has no owner scope
-        ruling leaves the PR to the bar's other checks, never a refusal invented
-        from a missing row. An empty change set is not passed as an empty list:
-        the diff was already refused (`diff_unread`) if it could not be read.
+        the owner's ruled scope, a held or untracked GO. **No ruling is a
+        refusal** (J-4): a ticket the register holds no owner scope ruling for
+        has no ruled paths, and the bar refuses by that name instead of judging
+        no scope. An empty change set is not passed as an empty list: the diff
+        was already refused (`diff_unread`) if it could not be read.
         """
         import closure_scope
         import refusal
@@ -810,10 +811,6 @@ class Hook:
                 changed=list(changed), ticket_text=joined)
         except closure_scope.ScopeRefused as exc:
             code = str(getattr(exc, "code", "") or "")
-            if code == closure_scope.SCOPE_RULING_MISSING:
-                # the ticket has no owner scope ruling: nothing was ruled, so
-                # nothing is judged here (J-c's contract and the lead's rule)
-                return None, None
             return refusal.make(_SCOPE_CODES.get(code, "scope_refused"),
                                 ticket,
                                 str(getattr(exc, "detail", "") or code)[:300]), None

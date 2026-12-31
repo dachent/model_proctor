@@ -206,8 +206,10 @@ def _moment(text):
 def _scope_rulings(register):
     try:
         rows = register.connection().execute(
-            "SELECT id, kind, text, source_id, author_kind FROM rulings "
-            "WHERE kind='scope' ORDER BY rowid").fetchall()
+            "SELECT id, kind, text, source_id, author_kind, created_at, "
+            "(SELECT MAX(seq) FROM events WHERE entity_type='ruling' AND "
+            " entity_id=rulings.id AND kind='ruling') AS event_seq "
+            "FROM rulings WHERE kind='scope' ORDER BY rowid").fetchall()
     except sqlite3.Error as exc:
         raise ScopeRefused("ruled_scope", ifc.SCHEMA_REFUSED,
                            "the rulings table cannot be read: %s"
@@ -218,16 +220,18 @@ def _scope_rulings(register):
 def newest_scope_ruling(register, ticket):
     """The owner's newest scope ruling for this ticket, by the host's own order.
 
-    A ruling counts for the ticket its SCOPE line names; a line that names no ticket
-    counts for the ticket it stands on. Two candidates with one order, or an order the
-    host does not state, is refused -- never guessed.
+    A ruling counts for the ticket its SCOPE **or WITHDRAW** line names; a line
+    that names no ticket counts for the ticket it stands on. Two candidates with
+    one host order are an edited act: the register's own event order decides.
+    An order neither the host nor the register states is refused -- never
+    guessed.
     """
     candidates = []
     for row in _scope_rulings(register):
         if row["author_kind"] != "owner":
             continue
         named = [act.ticket for act in owner_lines.acts_in_text(row["text"])
-                 if act.kind == "SCOPE"]
+                 if act.kind in ("SCOPE", "WITHDRAW")]
         if named and ticket not in named:
             continue
         candidates.append((_host_order(row["source_id"]), row))
@@ -236,11 +240,19 @@ def newest_scope_ruling(register, ticket):
                            "no owner scope ruling for %s" % ticket)
     hosts = {order[0] for order, _row in candidates}
     if len(hosts) == 1:
-        if len({order for order, _row in candidates}) != len(candidates):
-            raise ScopeRefused("ruled_scope", SCOPE_ORDER_UNKNOWN,
-                               "two scope rulings of %s stand on one comment id"
-                               % ticket)
-        order, row = max(candidates, key=lambda pair: pair[0])
+        orders = [order for order, _row in candidates]
+        if len(set(orders)) != len(orders):
+            # one comment id, two acts: an edited act, ordered by the register
+            moments = [(row.get("event_seq"), row) for _order, row in candidates]
+            if any(when is None for when, _row in moments) \
+                    or len({when for when, _row in moments}) != len(moments):
+                raise ScopeRefused(
+                    "ruled_scope", SCOPE_ORDER_UNKNOWN,
+                    "two scope rulings of %s stand on one comment id and the "
+                    "register does not order them: the owner is asked" % ticket)
+            order, row = max(moments, key=lambda pair: int(pair[0]))
+        else:
+            order, row = max(candidates, key=lambda pair: pair[0])
     else:
         moments = [( _moment(row.get("created_at")), row)
                    for _order, row in candidates]
@@ -270,14 +282,33 @@ def newest_scope_ruling(register, ticket):
     return row
 
 
-def disputed_ruling(register, ticket):
-    """(ruling, relay_a, relay_b) when a ruling this ticket depends on is disputed.
+def _pin_rulings(register):
+    """The G0 pin's ruling ids; () when no pin exists, a refusal when unreadable."""
+    conn = register.connection()
+    try:
+        row = conn.execute("SELECT 1 FROM g0_manifest LIMIT 1").fetchone()
+    except sqlite3.Error as exc:
+        raise ScopeRefused("disputed_ruling", ifc.SCHEMA_REFUSED,
+                           "the manifest table cannot be read: %s"
+                           % type(exc).__name__) from None
+    if row is None:
+        return ()
+    try:
+        return tuple(register.pinned_rulings())
+    except Exception as exc:                   # noqa: BLE001 - named, not skipped
+        raise ScopeRefused("disputed_ruling", ifc.SCHEMA_REFUSED,
+                           "the pin's rulings cannot be read: %s"
+                           % (getattr(exc, "detail", None) or exc)) from None
 
-    AUT-2 R23: the work that depends on a ruling is held when two relays on it
-    differ. A ticket depends on its newest owner scope ruling and on the ruling
-    every directive of the ticket names (`record_directive`), read from the
-    register's own rows: no new field. The register's own `conflicts` name the two
-    relays; a register that cannot be read raises, and the caller holds the work.
+
+def _resting_rulings(register, ticket, ticket_text=""):
+    """Every ruling this ticket rests on: SCOPEd, directived, pinned, named (J-5).
+
+    A ticket rests on its newest scope ruling and on the ruling every directive
+    of it names (as before); on **every** ruling the G0 pin holds (the owner's
+    standing words for the build); and on every ruling whose own text names the
+    ticket, or whose id the ticket's own text names -- `owner_rule` rows (a
+    plan line, an acceptance rule) are reached this way too.
     """
     rulings = []
     try:
@@ -293,7 +324,37 @@ def disputed_ruling(register, ticket):
                   else getattr(one, "ruling_id", None))
         if isinstance(ruling, str) and ruling and ruling not in rulings:
             rulings.append(ruling)
-    for ruling in rulings:
+    for ruling in _pin_rulings(register):
+        if ruling not in rulings:
+            rulings.append(ruling)
+    try:
+        rows = register.connection().execute(
+            "SELECT id, text FROM rulings ORDER BY rowid").fetchall()
+    except sqlite3.Error as exc:
+        raise ScopeRefused("disputed_ruling", ifc.SCHEMA_REFUSED,
+                           "the rulings table cannot be read: %s"
+                           % type(exc).__name__) from None
+    for row in rows:
+        ruling = str(row["id"])
+        if ruling in rulings:
+            continue
+        if _named(str(row["text"] or ""), ticket) \
+                or (ticket_text and _named(str(ticket_text), ruling)):
+            rulings.append(ruling)
+    return rulings
+
+
+def disputed_ruling(register, ticket, *, ticket_text=""):
+    """(ruling, relay_a, relay_b) when a ruling this ticket depends on is disputed.
+
+    AUT-2 R23: the work that depends on a ruling is held when two relays on it
+    differ. J-5: the rulings are every one the ticket rests on (its newest scope
+    ruling, its directives' rulings, the G0 pin's rulings and every ruling its
+    text names), not only `scope` rows. The register's own `conflicts` name the
+    two relays; a register that cannot be read raises, and the caller holds the
+    work.
+    """
+    for ruling in _resting_rulings(register, ticket, ticket_text):
         if not register.relay_conflict_for(ruling):
             continue
         rows = [row for row in (register.conflicts(open_only=True) or ())
@@ -394,6 +455,45 @@ def _paths(changed):
         raise ScopeRefused("dispatch", CHANGE_UNKNOWN,
                            "the change names no path: an unknown change is refused")
     return out
+
+
+_FROZEN_CACHE = []
+
+
+def _frozen_files():
+    """The frozen files' repository paths, from the one freeze's own list (J-4)."""
+    if _FROZEN_CACHE:
+        return _FROZEN_CACHE[0]
+    try:
+        import interface_freeze
+        _FROZEN_CACHE.append(tuple(interface_freeze.PARTS))
+    except Exception as exc:                   # noqa: BLE001 - named, not skipped
+        raise ScopeRefused(
+            "dispatch", ifc.SCHEMA_REFUSED,
+            "the frozen files cannot be read: %s" % type(exc).__name__) from None
+    return _FROZEN_CACHE[0]
+
+
+def _protected_path(rel):
+    """A path a wildcard may not reach: verification, a workflow or a frozen file."""
+    text = str(rel).replace("\\", "/")
+    if decisions.is_verification_affecting(text):
+        return True
+    if text.startswith(".github/workflows/"):
+        return True
+    return text in _frozen_files()
+
+
+def _named_literally(rel, paths):
+    """Is `rel` one of the scope's own entries, with no glob in that entry?"""
+    text = str(rel).replace("\\", "/").strip().lower()
+    for one in paths:
+        entry = str(one).replace("\\", "/").strip().lower()
+        if any(char in entry for char in "*?"):
+            continue
+        if entry == text:
+            return True
+    return False
 
 
 def _claims(claimed):
@@ -535,14 +635,16 @@ def dispatch_verdict(register, ticket, *, scope_ruling, changed, ticket_text="")
         raise ScopeRefused("dispatch", ifc.ARGUMENT_MISSING,
                            "the ticket's text is text, not %s"
                            % type(ticket_text).__name__)
-    sensitive = [one for one in changed
-                 if decisions.is_verification_affecting(one)
-                 and not decisions.in_scope(one, paths)]
-    if sensitive:
+    # J-4: a wildcard does not reach what verification means, a workflow or a
+    # frozen file; only a scope entry that names the file itself does
+    protected = [one for one in changed
+                 if _protected_path(one) and not _named_literally(one, paths)]
+    if protected:
         raise ScopeRefused(
             "dispatch", SCOPE_OUTSIDE,
-            "%s change(s) what verification means and the scope does not name "
-            "them: %s" % (len(sensitive), sensitive))
+            "%s change(s) what verification means, a workflow or a frozen file "
+            "and the scope does not name them literally: %s"
+            % (len(protected), protected))
     violations = decisions.scope_violations(paths, changed, (), ())
     if violations:
         raise ScopeRefused(

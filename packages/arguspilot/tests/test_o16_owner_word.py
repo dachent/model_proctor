@@ -156,7 +156,8 @@ class Chain(Base):
         governor = self.build()
         self.own_page()
         self.tick(governor)                        # the hold's page
-        ruling = "ruling-1001"                     # the id the act will write
+        # the act's own id: its comment id and the line its act stands on
+        ruling = "ruling-1001-1"
         for sid, text in (("sess-alpha", ONE), ("sess-beta", OTHER)):
             self.submit("relay", sid=sid, ruling=ruling, seq=1, text=text,
                         session_name=">> s4/worker")
@@ -178,8 +179,8 @@ class Chain(Base):
         self.assertEqual(one.get("code"), "relay_conflict", one)
         self.assertIn(ruling, one.get("detail") or "", one)
         conflict = self.register.conflicts(open_only=True)[0]["id"]
-        source = self.comment("Resolve %s in favour of the first words."
-                              % conflict, comment_id="1002")
+        source = self.comment("RESOLVE %s relay-sess-alpha-1" % conflict,
+                              comment_id="1002")
         self.submit("resolve", conflict=conflict, holds="relay-sess-alpha-1", source=source,
                     reason="the owner's own comment says which side holds")
         report = self.tick(governor)
@@ -194,7 +195,7 @@ class Chain(Base):
                                     (None, "1004", OWNER)):
             if cid:
                 source = self.comment(
-                    "Resolve %s in favour of the first words." % conflict
+                    "RESOLVE %s relay-sess-alpha-1" % conflict
                     if author == MINE else "A word on something else.", author,
                     comment_id=cid)
             self.submit("resolve", conflict=conflict, holds="relay-sess-alpha-1",

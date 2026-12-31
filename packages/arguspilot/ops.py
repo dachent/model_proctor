@@ -840,6 +840,22 @@ def submit(state_root, verb, *, sid=DEFAULT_SID, scope=None, ticket=None,
     if missing:
         raise OpsRefused("submit", "argument_missing",
                          "a %s request needs %s" % (verb, ", ".join(missing)))
+    if verb == "relay":
+        # J-7(b): a sequence that is not a positive whole number is refused
+        # here, before a request exists for the tick to refuse later
+        seq = payload.get("seq")
+        if isinstance(seq, bool) or not isinstance(seq, int) or seq < 1:
+            raise OpsRefused(
+                "submit", "argument_missing",
+                "a relay sequence is a positive whole number, not %r" % (seq,))
+    if verb == "resolve":
+        # J-7(b): the source is a platform comment id, not free text
+        source = str(payload.get("source") or "")
+        if re.fullmatch(r"[a-z]+:comment:[1-9][0-9]{0,19}", source) is None:
+            raise OpsRefused(
+                "submit", "request_invalid",
+                "%r is not a platform comment id (`<host>:comment:<id>`)"
+                % (source,))
     if verb == "decide-grant":
         decision = str(payload.get("decision") or "")
         if decision not in ("active", "revoked"):

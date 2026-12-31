@@ -87,13 +87,37 @@ def decide_grant(governor, report=None, at=None):
         if decision == "active":
             source = _text(payload.get("source"), VERB, "the owner's comment")
             import owner_channel
+            import owner_lines
+            row = conn.execute(
+                "SELECT created_at, source_id FROM grants WHERE id=?",
+                (grant_id,)).fetchone()
+            after = ((str(row["created_at"] or ""), str(row["source_id"] or ""))
+                     if row is not None else None)
             comment = owner_channel.owner_source(
-                governor, source, ticket=held.scope, names=(grant_id,))
+                governor, source, ticket=held.scope, names=(grant_id,),
+                kind="DECIDE", after=after)
             if comment is None:
                 raise ifc.InterfaceRefused(
                     CALL, VERB, ifc.ADAPTER_UNKNOWN,
                     "the owner's comments on %s cannot be read, so %s stays "
                     "held" % (held.scope, grant_id))
+            owner = owner_channel.accounts(governor)[0]
+            acts = [act for act in owner_lines.acts_in(comment, author_id=owner)
+                    if act.kind == "DECIDE"
+                    and str(act.ticket or "") == grant_id]
+            states = {str(act.value or "") for act in acts}
+            if len(states) != 1:
+                raise ifc.InterfaceRefused(
+                    CALL, VERB, ifc.REQUEST_INVALID,
+                    "comment %s carries %d DECIDE line(s) for %s; one line "
+                    "names one state"
+                    % (getattr(comment, "comment_id", ""), len(acts), grant_id))
+            line_state = states.pop()
+            if line_state != decision:
+                raise ifc.InterfaceRefused(
+                    CALL, VERB, ifc.REQUEST_INVALID,
+                    "the request asks %r; the owner's line says %r"
+                    % (decision, line_state))
             actor = str(getattr(comment, "author_id", "") or "").strip()
             if not actor:
                 raise ifc.InterfaceRefused(
@@ -133,8 +157,8 @@ def condition_met(governor, report=None, at=None):
         evidence = _text(payload.get("evidence"), CONDITION, "the evidence")
         register = governor.register()
         row = conn.execute(
-            "SELECT condition_text FROM definitional_rulings WHERE id=?",
-            (ruling_id,)).fetchone()
+            "SELECT condition_text, created_at FROM definitional_rulings "
+            "WHERE id=?", (ruling_id,)).fetchone()
         if row is None:
             raise ifc.InterfaceRefused(
                 CALL, CONDITION, ifc.ARGUMENT_MISSING,
@@ -145,16 +169,34 @@ def condition_met(governor, report=None, at=None):
                 "ruling %s has no condition to meet; it is decidable as it is"
                 % (ruling_id,))
         import owner_channel
+        import owner_lines
         ticket = str(request.ticket_key or "") or str(
             getattr(governor, "config", {}).get("page_ticket") or "")
         comment = owner_channel.owner_source(
-            governor, source, ticket=ticket,
-            names=(ruling_id, evidence))
+            governor, source, ticket=ticket, names=(ruling_id,),
+            kind="MET", after=(str(row["created_at"] or ""), ""))
         if comment is None:
             raise ifc.InterfaceRefused(
                 CALL, CONDITION, ifc.ADAPTER_UNKNOWN,
                 "the owner's comments on %s cannot be read, so %s stays open"
                 % (ticket or "the project", ruling_id))
+        owner = owner_channel.accounts(governor)[0]
+        acts = [act for act in owner_lines.acts_in(comment, author_id=owner)
+                if act.kind == "MET" and str(act.ticket or "") == ruling_id]
+        values = {str(act.value or "") for act in acts}
+        if len(values) != 1:
+            raise ifc.InterfaceRefused(
+                CALL, CONDITION, ifc.REQUEST_INVALID,
+                "comment %s carries %d MET line(s) for %s; one line names one "
+                "evidence" % (getattr(comment, "comment_id", ""), len(acts),
+                              ruling_id))
+        line_evidence = values.pop()
+        if line_evidence != evidence:
+            raise ifc.InterfaceRefused(
+                CALL, CONDITION, ifc.REQUEST_INVALID,
+                "the request names evidence %r; the owner's line names %r"
+                % (evidence, line_evidence))
+        evidence = line_evidence
         when = str(at or governor.now())
         if when.endswith("Z"):
             when = when[:-1]
