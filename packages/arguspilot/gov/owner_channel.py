@@ -24,7 +24,8 @@ the rules the lead's reading of this file put in writing (OPS-B, 2026-12-26):
      governor opened, and the expiry is the plan's default (24 h) or, for the
      owner's `GRANT MERGE` line, the time written (never further away than that
      same 24 h); one use; an act for ticket A never allows more than that item
-     named, and a WAIVE of a member the ask did not name is refused.
+     named. A WAIVE answers no item this build has, and a Done ask is answered
+     by `DONE <KEY> <hash>` with the asked record's own hash alone (AK-6).
   6. **Nothing grows when nothing happens.** An item's cursor event is written
      only when a comment was read or an answer written.
   7. **The owner sees the answer.** One short comment on the item's own thread
@@ -89,7 +90,6 @@ ACTS = {
     "GRANT": ("pr",),
     "WITHDRAW_GRANT": ("pr",),
 }
-GRANTS = ("SCOPE", "WAIVE")
 #: The acts the operator's spool verbs read from the owner's own comment
 #: (`relay_verb.resolve`, `operator_verbs.decide_grant`/`condition_met`): the
 #: stage leaves their lines alone -- they answer no item, and refusing them as
@@ -1304,13 +1304,7 @@ def _answers(act, item):
     if act.kind in ("GRANT", "WITHDRAW_GRANT"):
         # the merge act names the pull request's number, not the ticket
         return str(item.get("number") or "") == str(act.ticket or "")
-    if str(act.ticket or "") != str(item.get("subject") or ""):
-        return False
-    if act.kind == "WAIVE":
-        options = [str(one) for one in (item.get("options") or ())]
-        if options and str(act.value or "") not in options:
-            return False                   # a member the ask never named
-    return True
+    return str(act.ticket or "") == str(item.get("subject") or "")
 
 
 def _scope_line(act):
@@ -1810,7 +1804,7 @@ def _apply(governor, act, item, comment, owner, at, *, revision="",
             "item": item["id"], "action": action}
     if scope_done:
         done.update(done="ruling", state="scope", **scope_done)
-    elif item["kind"] in ("ask", "pr") or act.kind in GRANTS:
+    elif item["kind"] in ("ask", "pr"):
         grant = register.record_grant(ifc.Grant(
             grant_id="grant-" + suffix, scope=scope,
             state="pending", source_id=source, source_kind="owner_comment",
