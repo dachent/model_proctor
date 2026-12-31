@@ -83,9 +83,15 @@ def measured_verdict(gate, body, spec):
     if gate == "outbound-scan":
         import scan_engine
         policy = spec.get("policy") or {}
-        engine = scan_engine.Engine(policy)
-        answer = engine.scan("write", "calibration-case", body=body,
-                             policy=policy)
+        try:
+            engine = scan_engine.Engine(policy)
+            answer = engine.scan("write", "calibration-case", body=body,
+                                 policy=policy)
+        except scan_engine.PolicyRefused as exc:
+            # L-6: a policy the gate refuses is a named refusal, never a raw
+            # traceback from a checker reading a corpus it cannot measure.
+            raise GateRefused("calibration_gate_unmeasurable",
+                              f"the gate refuses its policy: {exc}") from None
         return "accepted" if getattr(answer, "allowed", None) is True else "rejected"
     raise GateRefused("calibration_gate_unmeasurable",
                       f"no shipped check is wired for the gate {gate!r}")
