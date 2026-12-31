@@ -208,6 +208,14 @@ class AE1JunctionContainer(SweepCase):
         self.assertNotIn("backups", moved, report)
         self.assertIn("link or junction", " ".join(kept_details(report, evil)),
                       report)
+        # nothing of the junction's target is entered: no row of the class
+        # report names a path under it, judged or read (AE-1)
+        below = str(evil).lower() + os.sep
+        entered = [row.get("path") for row in
+                   list(report.get("kept") or ())
+                   + list(report.get("moved") or ())
+                   if str(row.get("path") or "").lower().startswith(below)]
+        self.assertEqual(entered, [], report)
 
     def test_a_parent_swapped_for_a_junction_is_refused_at_the_move(self):
         import sweep_classes
@@ -396,6 +404,35 @@ class AE5Sessions(SweepCase):
         (place / "trace.db").write_bytes(b"trace\n" * 100)
         old(place)
         report = self.classes_of(governor)
+        self.assertTrue(place.is_dir(), report)
+        self.assertNotIn(str(place), moved_paths(report), report)
+
+    def test_a_raced_session_under_a_config_only_root_is_kept(self):
+        import sweep_classes
+        self.keep_env(BVH_PATH_SESSIONS=None)
+        governor = self.world()
+        lease = governor.leases().acquire("session", "s7a/lane-c/deadbeef0002",
+                                          "governor", ttl_seconds=3600)
+        place = self.roots.sessions / "session_raced_cfg"
+        place.mkdir()
+        (place / "trace.db").write_bytes(b"trace\n" * 100)
+        old(place)
+        real = sweep_classes._session_rows
+        state = {"inserted": False}
+
+        def late(*args, **kwargs):
+            rows = real(*args, **kwargs)
+            if not state["inserted"]:
+                state["inserted"] = True
+                self.session_row("session_raced_cfg", "active", lease.lease_id)
+            return rows
+
+        sweep_classes._session_rows = late
+        try:
+            report = self.classes_of(governor)
+        finally:
+            sweep_classes._session_rows = real
+        self.assertTrue(state["inserted"], "the seam did not run")
         self.assertTrue(place.is_dir(), report)
         self.assertNotIn(str(place), moved_paths(report), report)
 
