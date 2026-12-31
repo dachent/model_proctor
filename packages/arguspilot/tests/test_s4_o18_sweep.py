@@ -40,7 +40,11 @@ import sweeper  # noqa: E402
 
 OLD_S = 30 * 86400
 GIT = gov_kit.real_git()
-GIT_ENV = gov_kit._git_env(GIT)
+GIT_ENV = dict(os.environ)
+GIT_ENV.update({"GIT_AUTHOR_NAME": "a fixture",
+                "GIT_AUTHOR_EMAIL": "fixture@example.invalid",
+                "GIT_COMMITTER_NAME": "a fixture",
+                "GIT_COMMITTER_EMAIL": "fixture@example.invalid"})
 
 
 def old(path, stamp=None):
@@ -359,6 +363,7 @@ class OverCap(SweepCase):
         (outside / "precious.txt").write_text("kept\n", encoding="utf-8")
         swapped = folder(cache, "swapped-to-junc")
         real = sweep_classes._leased
+        broken = {"why": None}
 
         def swap(entry, leases):
             if str(entry) == str(swapped) and os.path.isdir(str(swapped)) \
@@ -368,8 +373,7 @@ class OverCap(SweepCase):
                     ["cmd", "/c", "mklink", "/J", str(swapped), str(outside)],
                     capture_output=True, text=True, timeout=120)
                 if done.returncode != 0:
-                    raise unittest.SkipTest(
-                        "this folder cannot make a junction: %s" % done.stderr)
+                    broken["why"] = done.stderr
             return None
 
         sweep_classes._leased = swap
@@ -377,6 +381,9 @@ class OverCap(SweepCase):
         self.addCleanup(lambda: os.path.isdir(str(swapped))
                         and os.rmdir(str(swapped)))
         report = self.classes_of(governor)
+        if broken["why"] is not None:
+            self.skipTest("this folder cannot make a junction: %s"
+                          % broken["why"])
         self.assertTrue(os.path.lexists(swapped), report)
         self.assertTrue(sweeper.is_reparse_point(swapped), report)
         self.assertTrue((outside / "precious.txt").is_file(), report)
