@@ -497,14 +497,27 @@ def _kimi_code(*, conn=None, leases=None, config=None, wait=None, options=None,
     if options.get("project_sha256") is None             and config.get("project_sha256") is not None:
         options["project_sha256"] = config["project_sha256"]
     project = _project(config or {}, options)
-    # the machine's mapping is checked at start: a profile no command answers is
-    # refused here, once, and no value outlives the check
+    # the machine's mapping is checked at start: a profile the parts this call
+    # builds do not use is not resolved, so an offline recovery of one side
+    # does not fail because the other side's command is down (AB-3)
     profiles = _profiles(options.get("credential_profiles"))
     if profiles:
-        try:
-            _resolve_once(profiles)
-        except ifc.InterfaceRefused as exc:
-            raise AdapterRefused("build", exc.code, exc.detail) from None
+        needed = set()
+        if "tracker" in want:
+            name = options.get("tracker_credential_profile")
+            if isinstance(name, str) and name:
+                needed.add(name)
+        if "code_host" in want:
+            name = options.get("credential_profile")
+            if isinstance(name, str) and name:
+                needed.add(name)
+        chosen = {name: profiles[name] for name in sorted(needed)
+                  if name in profiles}
+        if chosen:
+            try:
+                _resolve_once(chosen)
+            except ifc.InterfaceRefused as exc:
+                raise AdapterRefused("build", exc.code, exc.detail) from None
     words = statuses(project)
     tracker = _tracker(project, words, options) if "tracker" in want else None
     code_host = (_code_host(project, options) if "code_host" in want else None)

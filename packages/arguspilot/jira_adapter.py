@@ -2133,9 +2133,16 @@ class JiraTrackerAdapter:
                              body_hash=_digest(body))
         if kind == "field":
             key, field = _field_of(note)
+            written = _field_value(note)
             current = self.read_field(key, field)
+            if str(current.value or "") != written:
+                raise ifc.InterfaceRefused(
+                    INTERFACE, call, ifc.ADAPTER_UNKNOWN,
+                    "the note for %s wrote %s=%r and the field is %r: it was "
+                    "overwritten after our write, so this is begun, not done"
+                    % (intent_key, field, written, current.value or ""))
             return ifc.Found(key=intent_key, remote_id=remote_id, kind=kind,
-                             body_hash=_digest(current.value or ""))
+                             body_hash=_digest(written))
         if kind == "comment":
             # r27 (2): the hash is the PLATFORM's body with this adapter's own
             # marker taken off -- the same function that puts it on -- so a
@@ -2517,6 +2524,20 @@ def _field_of(note):
                                    "a field note does not name its ticket and field") \
             from None
     return key.strip(), field.strip()
+
+
+def _field_value(note):
+    """The value our field note recorded, as it was written (`field: K F=V`)."""
+    head = note.splitlines()[0]
+    try:
+        rest = head.split(":", 1)[1].strip()
+        _key, pair = rest.split(" ", 1)
+        _field, value = pair.split("=", 1)
+    except (IndexError, ValueError):
+        raise ifc.InterfaceRefused(INTERFACE, "lookup_by_key", ifc.ADAPTER_UNKNOWN,
+                                   "a field note does not state the value it "
+                                   "wrote") from None
+    return value
 
 
 def _body_with_key(body, key):

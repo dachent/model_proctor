@@ -106,8 +106,8 @@ KIND_TABLE = {
     #  kind              tracker                 code host               listing
     "comment": (("comment",), ("comment",), True),
     "plan_publish": (("plan",), ("plan",), False),
-    "pr_open": (("pr",), ("pr",), False),
-    "pr_merge": (("merge",), ("merge",), False),
+    "pr_open": (("pr", "merge"), ("pr", "merge"), False),
+    "pr_merge": (("merge", "pr"), ("merge", "pr"), False),
     "prompt": (("comment",), ("comment",), True),
     "approval": (("approval",), ("approval",), False),
     "push": (("branch",), ("branch",), False),
@@ -138,10 +138,16 @@ CODE_HOST_KEY_PREFIXES = ("bvh:bar-approve",)
 #: so the one act that writes a row from a read (an adoption, LED-4) takes the
 #: kind from here where the key carries one and from `OBJECT_KINDS` otherwise.
 #: The findings list and the bar's approval share a prefix and are two writes.
+#: The key family a branch push is named by; the branch is the key's own tail
+#: (`bvh:push:<branch>`), so the host can find it without another placement.
+PUSH_KEY = "bvh:push:"
+
 KEY_KINDS = (
     ("bvh:bar-approve:findings:", "status_write"),
     ("bvh:bar-approve", "approval"),
     ("bvh:pr-open:", "pr_open"),
+    ("bvh:merge:", "pr_merge"),
+    (PUSH_KEY, "push"),
     ("bvh:page:", "page"),
     ("bvh:field:", "field_write"),
     ("bvh:publish-", "plan_publish"),
@@ -2515,9 +2521,11 @@ class RemoteWriter:
         try:
             found = adapter.lookup_by_key(key)
         except ifc.InterfaceRefused as exc:
+            code = (exc.code if exc.code in (ifc.KEY_LOOKUP_MISSING,
+                                             ifc.DUPLICATE_EVENT)
+                    else ifc.ADAPTER_UNKNOWN)
             raise RemoteWriteRefused(
-                "adopt", ifc.KEY_LOOKUP_MISSING if exc.code ==
-                ifc.KEY_LOOKUP_MISSING else ifc.ADAPTER_UNKNOWN,
+                "adopt", code,
                 f"the lookup answered {exc.code}: nothing is adopted") from None
         except Exception as exc:
             raise RemoteWriteRefused(
@@ -2651,6 +2659,8 @@ class RemoteWriter:
         content the host never gave.
         """
         text = str(ticket or "").strip()
+        if family == "push":
+            return self._adopt_branch(adapter, key, text)
         if not text.isdigit() or int(text) <= 0:
             raise RemoteWriteRefused(
                 "adopt", ifc.ARGUMENT_MISSING,
@@ -2680,6 +2690,32 @@ class RemoteWriter:
                     f"{number} and the object the key finds "
                     f"({getattr(found, 'remote_id', None) or 'none'}) are not "
                     f"the same pull request: nothing is adopted")
+            own = self._own_account(adapter)
+            if not own:
+                raise RemoteWriteRefused(
+                    "adopt", ifc.ADAPTER_UNKNOWN,
+                    f"the account these writes go as cannot be read, so "
+                    f"whether {number} is ours cannot be told: nothing is "
+                    f"adopted")
+            author = str(getattr(view, "author_id", "") or "").strip()
+            if not author:
+                raise RemoteWriteRefused(
+                    "adopt", ifc.ADAPTER_UNKNOWN,
+                    f"{number} states no author, so whether it is ours cannot "
+                    f"be told: nothing is adopted")
+            if author.casefold() != own.casefold():
+                raise RemoteWriteRefused(
+                    "adopt", ifc.POLICY_REFUSED,
+                    f"pull request {number} was written by {author!r}, not by "
+                    f"the account these writes go as ({own!r}): only our own "
+                    f"account's object is taken in")
+            if kind == "pr_merge" \
+                    and str(getattr(view, "state", "")).lower() != "merged":
+                raise RemoteWriteRefused(
+                    "adopt", ifc.ADAPTER_UNKNOWN,
+                    f"pull request {number} is {getattr(view, 'state', None)!r}, "
+                    f"not merged: the merge this key names did not land, so "
+                    f"nothing is adopted")
             branch = str(getattr(view, "head_ref", "") or "").strip()
             if not branch:
                 raise RemoteWriteRefused(
@@ -2700,13 +2736,30 @@ class RemoteWriter:
                 f"the host found the {kind} for {key} but stated no content "
                 f"hash, and this kind's identity is its hash: nothing is "
                 f"adopted")
-        if kind == "push":
-            if str(getattr(found, "remote_id", "")) != text:
-                raise RemoteWriteRefused(
-                    "adopt", ifc.ADAPTER_UNKNOWN,
-                    f"{text} and the branch the key finds are not the same: "
-                    f"nothing is adopted")
-            return (kind, str(digest), str(found.remote_id), text, None, "")
         # an approval and the findings check stand on the pull request the key
         # itself names; `ops.adopt` has compared that number with --ticket
         return (kind, str(digest), str(found.remote_id), str(number), None, "")
+
+    def _adopt_branch(self, adapter, key, branch):
+        """A push adoption: the branch the key's own tail names, at its head."""
+        if not branch:
+            raise RemoteWriteRefused(
+                "adopt", ifc.ARGUMENT_MISSING,
+                "a push is named by the branch it pushed (--ticket)")
+        found = self._key_object(adapter, key)
+        kind = self._object_kind(found, adapter, "push")
+        digest = getattr(found, "body_hash", None)
+        if not digest:
+            raise RemoteWriteRefused(
+                "adopt", ifc.ADAPTER_UNKNOWN,
+                f"the host found the branch for {key} but stated no content "
+                f"hash, and a push's identity is the head it names: nothing is "
+                f"adopted")
+        remote_id = str(getattr(found, "remote_id", "") or "")
+        if remote_id != branch:
+            raise RemoteWriteRefused(
+                "adopt", ifc.ADAPTER_UNKNOWN,
+                f"{branch!r} and the branch the key finds ({remote_id or 'none'!r}) "
+                f"are not the same: nothing is adopted")
+        return (kind, str(digest), branch, branch, branch,
+                f"the branch {branch} is the head the key names")

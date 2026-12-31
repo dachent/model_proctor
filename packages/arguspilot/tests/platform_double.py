@@ -401,6 +401,10 @@ class GitHub:
         s = self.state
         root = "/repos/%s" % s.repo
 
+        if method == "GET" and path == "/user":
+            # the caller's own account: the one this token writes as (a pull
+            # request's author in this fixture is the same account)
+            return Answer(200, {"id": 11, "login": "agent-bot"})
         if method == "GET" and path == "/search/issues":
             wanted = re.search(r"%22([^&]+?)%22", query)
             key = unquote(wanted.group(1)) if wanted else ""
@@ -853,7 +857,7 @@ class Bitbucket:
             return Answer(200, {
                 "id": one["number"],
                 "state": words.get(one["state"], one["state"].upper()),
-                "author": {"account_id": "acc-agent"},
+                "author": {"account_id": "acc-gov", "nickname": "gov"},
                 "source": {"branch": {"name": one["head_ref"]},
                            "commit": {"hash": named(one["head"])}},
                 "destination": {"branch": {"name": one["base_ref"]},

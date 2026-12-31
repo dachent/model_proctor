@@ -819,7 +819,10 @@ class GatedCodeHost:
               "list_merged_prs", "commit_of", "text_limit", "answer_required",
               # AUT-2 R24: the scope gate asks the base's own history where the
               # owner's G0 manifest stands; a read, forwarded as the rest are
-              "first_commit_with_path")
+              "first_commit_with_path",
+              # LED-4#0: an adoption asks which account these writes go as; a
+              # read of the platform, forwarded as the others
+              "principal_account")
 
     def __init__(self, inner, gate):
         self._inner = inner
