@@ -30,7 +30,7 @@ import re
 import tracker_text
 
 ACT_KINDS = ("DONE", "SCOPE", "GO", "WAIVE", "LAND", "WITHDRAW",
-             "CLOSE")
+             "CLOSE", "DIRECTIVE")
 #: A ticket key as the tracker writes it; the ledger's row is the authority for
 #: whether the key exists, and this is the shape a line may name.
 KEY_PATTERN = re.compile(r"[A-Za-z][A-Za-z0-9_]*-\d+")
@@ -53,6 +53,10 @@ _ACT = {
                        r"[ \t]*:[ \t]*(?P<value>\S.*)$"),
     "WITHDRAW": re.compile(r"^WITHDRAW[ \t]+SCOPE[ \t]+"
                            r"(?<![A-Za-z0-9_-])(?P<key>[A-Za-z][A-Za-z0-9_]*-\d+)(?![A-Za-z0-9_-])$"),
+    # AUT-3#1: the owner's directive for a ticket: its words follow the colon
+    # and are the directive's text, written back before the ticket is started.
+    "DIRECTIVE": re.compile(r"^DIRECTIVE[ \t]+(?<![A-Za-z0-9_-])(?P<key>[A-Za-z][A-Za-z0-9_]*-\d+)(?![A-Za-z0-9_-])"
+                            r"[ \t]*:[ \t]*(?P<value>\S.*)$"),
     # STO-4/AUT-8: the owner's answer to one incident's page. The id is the
     # store's own (`INC-<stamp>-<hex>`), and nothing else here is an incident.
     "CLOSE": re.compile(r"^CLOSE[ \t]+(?P<key>INC-[0-9A-Za-z]+"
