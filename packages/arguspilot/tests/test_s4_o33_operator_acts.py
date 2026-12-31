@@ -43,7 +43,6 @@ for _path in (_HERE, _PKG, str(_PKG / "gov"), str(_REPO / "core"),
 import adapter_doubles  # noqa: E402
 import anchor  # noqa: E402
 import durable_tracker  # noqa: E402
-import grant_register  # noqa: E402
 import interfaces as ifc  # noqa: E402
 import ledger as ledger_module  # noqa: E402
 import state_service  # noqa: E402
