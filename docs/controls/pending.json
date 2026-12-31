@@ -3811,6 +3811,50 @@
       ],
       "acceptance_test": "core/tests/test_quarantine_codes.py::SerialRunCodes::test_serial_run_timeout",
       "reason": "audit-jc6: the node below is proven — the code's own literal replaced, the named node alone `FAILED (failures=1)`; the row stays pending until the module ships an entry point"
+    },
+    {
+      "id": "ctl-gate-calibration-corpus-unreadable",
+      "module": "core/gate_calibration.py",
+      "owner_step": "S4",
+      "requirement": "CTL-6",
+      "codes": [
+        "calibration_corpus_unreadable"
+      ],
+      "acceptance_test": "core/tests/test_s4_calibration.py::Measured::test_a_typed_record_is_not_calibrated",
+      "reason": "r49: the record's corpus cannot be read or is not the corpus document; the checker refuses by name"
+    },
+    {
+      "id": "ctl-gate-calibration-gate-unmeasurable",
+      "module": "core/gate_calibration.py",
+      "owner_step": "S4",
+      "requirement": "CTL-6",
+      "codes": [
+        "calibration_gate_unmeasurable"
+      ],
+      "acceptance_test": "core/tests/test_s4_calibration.py::Measured::test_a_typed_record_is_not_calibrated",
+      "reason": "r49: no shipped check is wired for the gate, so its local verdict cannot be measured and it is not calibrated"
+    },
+    {
+      "id": "ctl-seed-runner-measured-unknown",
+      "module": "core/seed_runner.py",
+      "owner_step": "S1b",
+      "requirement": "CTL-1",
+      "codes": [
+        "seed_measured_unknown"
+      ],
+      "acceptance_test": "core/tests/test_s4_measured_lock.py::Planted::test_an_unknown_measured_kind_is_refused",
+      "reason": "r49: the plant step's `measured` names one kind; anything else is refused by name"
+    },
+    {
+      "id": "ctl-seed-runner-measured-unreadable",
+      "module": "core/seed_runner.py",
+      "owner_step": "S1b",
+      "requirement": "CTL-1",
+      "codes": [
+        "seed_measured_unreadable"
+      ],
+      "acceptance_test": "core/tests/test_s4_measured_lock.py::Planted::test_a_component_the_runner_cannot_read_is_held_and_named",
+      "reason": "r49: the machine cannot state a component, so no lock is written and the twin is held and named"
     }
   ]
 }
