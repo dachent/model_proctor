@@ -147,13 +147,41 @@ def _not_found(exc):
 
 
 def unpinned(host, ref):
-    """("held"|"free", detail): the base's manifest, when the store holds no pin."""
+    """("held"|"free", detail): the base's manifest, when the store holds no pin.
+
+    R24 (`design/HARNESS_V3_PLAN.md:162`): "S2 takes the first commit on `main`
+    that holds the manifest, from the host and not from a local note". The
+    question is therefore the base's **history**, not its tip: a manifest the
+    base carried at an earlier commit, moved or deleted since, still approves
+    nothing here. A host whose own interface states no path history (the frozen
+    `CodeHost` does not require one) is read at the tip, the only answer it has.
+    A stated absence (404) is `free`; anything else is doubt and `held`.
+    """
     if host is None or not str(ref or "").strip():
         # C-4 (n120): a store that cannot look is held, not free -- the tick
         # refuses and names what it could not read
         return ("held", "the store holds no G0 pin and the target states no code "
                         "host or no base ref, so whether the base holds the "
                         "owner's manifest cannot be read")
+    history = getattr(host, "first_commit_with_path", None)
+    if callable(history):
+        try:
+            first = history(str(ref), MANIFEST)
+        except Exception as exc:               # noqa: BLE001 - absence or doubt
+            if _not_found(exc):
+                return ("free", "the store holds no G0 pin and no commit on %r "
+                                "holds %s: no scope text was approved, and the "
+                                "store's rulings alone judge" % (ref, MANIFEST))
+            return ("held", "the history of %s at %r cannot be read (%s): a "
+                            "store with no G0 pin cannot tell whether the base "
+                            "holds the owner's manifest"
+                            % (MANIFEST, ref, getattr(exc, "code", None)
+                               or type(exc).__name__))
+        sha = str(getattr(first, "sha", None) or first)
+        return ("held", "%s holds the owner's G0 manifest at %s on %r and the "
+                        "store holds no pin: the scopes are not approved here "
+                        "until the pin is imported (scripts/pin_g0.py)"
+                        % (MANIFEST, sha, ref))
     try:
         host.read_blob(str(ref), MANIFEST)
     except Exception as exc:                   # noqa: BLE001 - absence or doubt

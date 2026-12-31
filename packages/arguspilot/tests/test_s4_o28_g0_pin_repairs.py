@@ -184,5 +184,83 @@ class M1Ref(CommandBase):
         self.assertEqual(record["pin"]["ref"], "main", record)
 
 
+class TickCase(GovCase):
+    """The real `Governor.tick()` whose code host is the recorded platform."""
+
+    def setUp(self):
+        super().setUp()
+        self._gov = None
+
+    def platform_file(self, state):
+        path = Path(self.roots.tmp) / "platform.json"
+        platform_double.save(state, path)
+        return str(path)
+
+    def build(self, targets=None):
+        if self._gov is None:
+            over = {"fake_code_host": self.platform_file(self.state_doc),
+                    "repo_checkout": None}
+            if targets is not None:
+                over["targets"] = targets
+            self._gov = GovCase.governor(self, **over)
+        return self._gov
+
+    def run_tick(self, governor=None):
+        return GovCase.tick(self, governor or self.build())
+
+    def refused(self, report, target="t-1"):
+        return [one for one in report.dispatch["refused"]
+                if one.get("target") == target]
+
+    def started(self, report):
+        return [one["target"] for one in report.dispatch["started"]]
+
+
+class M2History(TickCase):
+    """M-2: the unpinned question is the base's history, once per head."""
+
+    def setUp(self):
+        super().setUp()
+        self.state_doc = g0_platform()
+
+    def test_a_manifest_moved_off_the_tip_still_holds_the_lane(self):
+        _, blobs = manifest_parts()
+        later = {}
+        for path, text in blobs.items():
+            newpath = "docs/g0/moved/manifest.json" if path == MANIFEST else path
+            name = "blob-later-%02d" % len(later)
+            self.state_doc.blobs[name] = (
+                text + b"\n# moved after the approval\n"
+                if path == "docs/g0/scopes/S2.md" else text)
+            later[newpath] = name
+        self.state_doc.trees["tree-later"] = later
+        add_tip(self.state_doc, LATER, "tree-later", G0, branch=BASE_REF)
+        report = self.run_tick()
+        self.assertEqual(self.started(report), [], report.dispatch)
+        refused = self.refused(report)
+        self.assertEqual(len(refused), 1, report.dispatch)
+        self.assertEqual(refused[0]["code"], "scope_ruling_missing", refused[0])
+        self.assertEqual(refused[0]["subject"], "manifest", refused[0])
+
+    def test_the_history_is_asked_once_per_head(self):
+        state = platform_double.platform()
+        self.state_doc = state
+        targets = [dict(gov_kit.TARGET),
+                   dict(gov_kit.TARGET, key="t-2", lane="s7a/lane-b")]
+        governor = self.build(targets=targets)
+        questions = []
+        inner = governor._raw_code_host.first_commit_with_path
+
+        def asked(ref, path):
+            questions.append((ref, path))
+            return inner(ref, path)
+
+        governor._raw_code_host.first_commit_with_path = asked
+        report = self.run_tick(governor)
+        self.assertEqual(self.started(report), ["t-1", "t-2"], report.dispatch)
+        self.assertEqual(len(questions), 1, questions)
+        self.assertEqual(questions[0], (BASE_REF, MANIFEST), questions)
+
+
 if __name__ == "__main__":
     unittest.main()

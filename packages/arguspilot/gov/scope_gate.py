@@ -117,6 +117,24 @@ def _pinned(register):
                           % (getattr(exc, "detail", None) or exc)) from None
 
 
+def _unpinned(governor, target, cache):
+    """("held"|"free", detail): is there a G0 manifest on the target's base?
+
+    R24 asks the base's **history** (`g0_pin.unpinned`), and the tick asks one
+    base one question: the answer is remembered in the tick's own cache under
+    the base ref, so two targets on one head read it once.
+    """
+    import g0_pin
+    ref = str(getattr(target, "base_ref", "") or "")
+    key = ("g0_unpinned", ref)
+    if isinstance(cache, dict) and key in cache:
+        return cache[key]
+    answer = g0_pin.unpinned(getattr(governor, "code_host", None), ref)
+    if isinstance(cache, dict):
+        cache[key] = answer
+    return answer
+
+
 def _documents(host, ref, scope_ids, cache):
     """{scope id: (text, why)} at one ref, read once per base per tick."""
     key = ("scope_docs", ref)
@@ -154,10 +172,7 @@ def scope_drift(governor, target, register, cache=None, report=None):
     """
     pin = _pinned(register)
     if pin is None:
-        import g0_pin
-        verdict, why = g0_pin.unpinned(
-            getattr(governor, "code_host", None),
-            str(getattr(target, "base_ref", "") or ""))
+        verdict, why = _unpinned(governor, target, cache)
         if verdict == "held":
             return (SCOPE_UNPINNED, "manifest", why)
         if report is not None:
