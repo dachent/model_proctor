@@ -127,9 +127,13 @@ class IntegrationInstall(unittest.TestCase):
         self.assertEqual(manifest.get("revision_name"), BRANCH)
         self.assertTrue(str(manifest.get("source") or "").endswith("@" + self.sha),
                         manifest.get("source"))
-        authorized = json.loads((self.root / "authorized.json").read_text(
-            encoding="utf-8"))
+        # LED-1 R24: the release record stands beside the store it names
+        authorized = json.loads(
+            (self.root / "state" / "authorized.json").read_text(
+                encoding="utf-8"))
         self.assertEqual(authorized.get("revision"), self.sha)
+        self.assertEqual(Path(authorized.get("store")),
+                         self.root / "state" / "control.db")
         # ... and the installed task's OWN command ticks once, as its own process.
         #
         # A stub interpreter cannot start it, and installing a full interpreter

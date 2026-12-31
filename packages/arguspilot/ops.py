@@ -126,7 +126,7 @@ def _state(state_root):
 def _commands(state_root, *, db_path=None, spool_root=None, ledger=None,
               **options):
     root = _state(state_root)
-    db = Path(db_path) if db_path else root / "control.db"
+    db = Path(db_path) if db_path else state_service.store_path(root)
     spool = Path(spool_root) if spool_root else root / "spool"
     spool.mkdir(parents=True, exist_ok=True)
     owned = ledger is None
@@ -159,7 +159,12 @@ def _request(verb, *, sid=DEFAULT_SID, tickets=(), ticket=None, payload=None,
 
 def init(state_root, *, config_path=None, db_path=None, holder="ops-init",
          now=None):
-    """Onboard from config (required): validate it, create the store, record it."""
+    """Onboard from config (required): validate it, create the store, record it.
+
+    The governor's mutex is taken **before** the store is created or opened
+    (Y-7): a live governor's root is not given a store beside its own, even one
+    an init would then refuse.
+    """
     if config_path is None:
         raise OpsRefused("init", "config_required",
                          "OPS-1 init is onboarding from the config; no config, "
@@ -188,31 +193,36 @@ def init(state_root, *, config_path=None, db_path=None, holder="ops-init",
         raise OpsRefused("init", "already_initialized",
                          "%s exists; a second init would overwrite the record "
                          "of the first" % (target,))
-    db = Path(db_path) if db_path else root / "control.db"
-    resumed = db.exists()
-    db.parent.mkdir(parents=True, exist_ok=True)
+    db = Path(db_path) if db_path else root / "control.db"  # init creates it
     try:
-        store = state_schema.open_control(db, create=True)
-    except Exception as exc:                        # noqa: BLE001
-        raise OpsRefused("init", "store_unreadable",
-                         "%s: %s" % (db, type(exc).__name__)) from None
-    commands, ledger, _owned, _leases = _commands(
-        root, db_path=db, ledger=ledger_module.Ledger(conn=store))
-    try:
-        answer = commands.init(_request("init", payload={}))
-    finally:
-        commands.close()
-        _leases.close()
-        store.close()
-    record = {"schema": SCHEMA, "verb": "init", "initialized": True,
-              "resumed": bool(resumed),
-              "holder": answer.get("holder"), "store": str(db),
-              "config": str(config_path),
-              "config_sha256": digest,
-              "config_keys": sorted(config) if isinstance(config, dict) else [],
-              "at": now or datetime.now(timezone.utc).isoformat()}
-    target.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n",
-                      encoding="utf-8", newline="\n")
+        with state_service.init_lock(root, holder, now=now):
+            db.parent.mkdir(parents=True, exist_ok=True)
+            resumed = db.exists()
+            try:
+                store = state_schema.open_control(db, create=True)
+            except Exception as exc:                # noqa: BLE001
+                raise OpsRefused("init", "store_unreadable",
+                                 "%s: %s" % (db, type(exc).__name__)) from None
+            commands, ledger, _owned, _leases = _commands(
+                root, db_path=db, ledger=ledger_module.Ledger(conn=store))
+            try:
+                answer = commands.init(_request("init", payload={}))
+            finally:
+                commands.close()
+                _leases.close()
+                store.close()
+            record = {"schema": SCHEMA, "verb": "init", "initialized": True,
+                      "resumed": bool(resumed),
+                      "holder": answer.get("holder"), "store": str(db),
+                      "config": str(config_path),
+                      "config_sha256": digest,
+                      "config_keys": (sorted(config)
+                                      if isinstance(config, dict) else []),
+                      "at": now or datetime.now(timezone.utc).isoformat()}
+            target.write_text(json.dumps(record, indent=2, sort_keys=True)
+                              + "\n", encoding="utf-8", newline="\n")
+    except ifc.InterfaceRefused as exc:
+        raise OpsRefused("init", exc.code, exc.detail) from None
     return record
 
 
@@ -233,7 +243,7 @@ def doctor(state_root, *, now=None, db_path=None, spool_root=None):
     """
     answer = views.status(state_root, now=now, db_path=db_path,
                           spool_root=spool_root)
-    db = Path(db_path) if db_path else Path(state_root) / "control.db"
+    db = Path(db_path) if db_path else state_service.store_path(Path(state_root))
     rows = list(answer["rows"])
     try:
         bundle = views.evidence(state_root, db_path=db)
@@ -476,7 +486,7 @@ class _Settler:
     def __init__(self, body, *, db_path=None, state_root=None):
         self.body = body if isinstance(body, dict) else read_lookup(body)
         root = Path(state_root)
-        self.db = Path(db_path) if db_path else root / "control.db"
+        self.db = Path(db_path) if db_path else state_service.store_path(root)
         self.conn = state_schema.open_control(self.db, create=False)
         self.gate = outbound_gate.OutboundGate(conn=self.conn,
                                                lane=SETTLE_LANE, policy=None)
@@ -567,7 +577,7 @@ def settle(state_root, *, lookup=None, keys=(), db_path=None, holder="ops-settle
     one intent, one lookup, one row — while no governor holds the store.
     """
     root = _state(state_root)
-    db = Path(db_path) if db_path else root / "control.db"
+    db = Path(db_path) if db_path else state_service.store_path(root)
     if not db.is_file():
         raise OpsRefused("settle", "store_missing", "%s is not there" % (db,))
     commands, store, owned, leases = _commands(root, db_path=db)
@@ -599,38 +609,44 @@ def settle(state_root, *, lookup=None, keys=(), db_path=None, holder="ops-settle
                                                     list(keys) or None)
             finally:
                 settler.close()
+            # the settle event is written inside the same exclusion: the
+            # decision and its row are one act (Y-7)
+            rows = []
+            for one in outcomes:
+                verdict, note = _verdict(body, one.intent.key)
+                rows.append({"key": one.intent.key, "state": one.intent.state,
+                             "why": one.why, "lookup": verdict, "note": note,
+                             "frees_resend": False})
+            try:
+                digest = hashlib.sha256(Path(lookup).read_bytes()).hexdigest()
+            except OSError as exc:
+                raise OpsRefused("settle", "lookup_unreadable",
+                                 "%s: %s" % (lookup,
+                                             type(exc).__name__)) from None
+            commands, store, owned, leases = _commands(root, db_path=db)
+            try:
+                still_open = _open_outcome_unknown(store.connection())
+                conn = store.connection()
+                with store.unit(conn):
+                    store.append(conn, ifc.Event(
+                        event_id="settle:%s:1" % digest[:16], kind="decision",
+                        entity_type="settle", entity_id=digest[:16],
+                        at=_now_text(),
+                        payload={"by": "operator lookup",
+                                 "lookup_sha256": digest,
+                                 "settled": rows,
+                                 "still_open": still_open}), 0)
+            finally:
+                commands.close()
+                leases.close()
+                if owned:
+                    store.close()
     except ifc.InterfaceRefused as exc:
         raise OpsRefused("settle", exc.code, exc.detail) from None
     except remote_writes.RemoteWriteRefused as exc:
         raise OpsRefused("settle", exc.code, exc.detail) from None
     except state_schema.SchemaRefused as exc:
         raise OpsRefused("settle", exc.code, exc.detail) from None
-    rows = []
-    for one in outcomes:
-        verdict, note = _verdict(body, one.intent.key)
-        rows.append({"key": one.intent.key, "state": one.intent.state,
-                     "why": one.why, "lookup": verdict, "note": note,
-                     "frees_resend": False})
-    try:
-        digest = hashlib.sha256(Path(lookup).read_bytes()).hexdigest()
-    except OSError as exc:
-        raise OpsRefused("settle", "lookup_unreadable",
-                         "%s: %s" % (lookup, type(exc).__name__)) from None
-    commands, store, owned, leases = _commands(root, db_path=db)
-    try:
-        still_open = _open_outcome_unknown(store.connection())
-        conn = store.connection()
-        with store.unit(conn):
-            store.append(conn, ifc.Event(
-                event_id="settle:%s:1" % digest[:16], kind="decision",
-                entity_type="settle", entity_id=digest[:16], at=_now_text(),
-                payload={"by": "operator lookup", "lookup_sha256": digest,
-                         "settled": rows, "still_open": still_open}), 0)
-    finally:
-        commands.close()
-        leases.close()
-        if owned:
-            store.close()
     return {"schema": SCHEMA, "verb": "settle", "open": open_rows,
             "settled": rows, "still_open": still_open,
             "lookup": {"path": str(lookup), "sha256": digest,
@@ -645,25 +661,35 @@ def _store_time(text):
     return text
 
 
-def backup_now(state_root, *, db_path=None, backups_dir=None, now=None):
-    """Take the hourly backup now, through the tick's own decision (`hour`)."""
+def backup_now(state_root, *, db_path=None, backups_dir=None, now=None,
+               holder="ops-backup"):
+    """Take the hourly backup now, through the tick's own decision (`hour`).
+
+    It writes the store (its `backup` event), so it takes the governor's mutex:
+    refused while a governor holds the root (Y-7).
+    """
     root = _state(state_root)
-    db = Path(db_path) if db_path else root / "control.db"
+    db = Path(db_path) if db_path else state_service.store_path(root)
     if not db.is_file():
         raise OpsRefused("backup", "store_missing", "%s is not there" % (db,))
     try:
-        store = ledger_module.Ledger.open(db)
-    except Exception as exc:                        # noqa: BLE001
-        raise OpsRefused("backup", getattr(exc, "code", None)
-                         or "store_unreadable", str(exc)) from None
-    try:
-        conn = store.connection()
-        folder = Path(backups_dir) if backups_dir else db.parent / "backups"
-        # a zero interval means every pass is due: that is what "now" asks for
-        answer = backups_module.hour(store, conn, folder, 0,
-                                     at=_store_time(now))
-    finally:
-        store.close()
+        with state_service.init_lock(root, holder, now=now):
+            try:
+                store = ledger_module.Ledger.open(db)
+            except Exception as exc:                    # noqa: BLE001
+                raise OpsRefused("backup", getattr(exc, "code", None)
+                                 or "store_unreadable", str(exc)) from None
+            try:
+                conn = store.connection()
+                folder = Path(backups_dir) if backups_dir else db.parent / "backups"
+                # a zero interval means every pass is due: that is what "now"
+                # asks for
+                answer = backups_module.hour(store, conn, folder, 0,
+                                             at=_store_time(now))
+            finally:
+                store.close()
+    except ifc.InterfaceRefused as exc:
+        raise OpsRefused("backup", exc.code, exc.detail) from None
     if answer.get("state") == backups_module.REFUSED:
         raise OpsRefused("backup", answer.get("code") or "backup_failed",
                          answer.get("detail"))
@@ -680,7 +706,7 @@ def restore(state_root, *, backup, replace=False, drill_id=None, now=None,
     `-wal` beside the backup.
     """
     root = _state(state_root)
-    db = Path(db_path) if db_path else root / "control.db"
+    db = Path(db_path) if db_path else state_service.store_path(root)
     if backup is None:
         raise OpsRefused("restore", "argument_missing",
                          "a restore names the backup it writes")
@@ -736,7 +762,7 @@ def accept_restore(state_root, *, actor, reason, db_path=None, now=None,
     event for the governor to page once (`acceptance_unproven`).
     """
     root = _state(state_root)
-    db = Path(db_path) if db_path else root / "control.db"
+    db = Path(db_path) if db_path else state_service.store_path(root)
     stated = "%s (stated, not proven)" % (actor,)
     try:
         with state_service.init_lock(root, holder, now=now):
@@ -809,7 +835,7 @@ def adopt(state_root, *, config_path, key, ticket, actor, reason, db_path=None,
     (`config["policy"]` first, then the first target's).
     """
     root = _state(state_root)
-    db = Path(db_path) if db_path else root / "control.db"
+    db = Path(db_path) if db_path else state_service.store_path(root)
     if not config_path:
         raise OpsRefused("adopt", "config_required",
                          "an adoption builds the tick's tracker and policy from "
@@ -935,7 +961,7 @@ def revision(state_root, *, ticket=None, db_path=None):
         raise OpsRefused("revision", "argument_missing",
                          "a revision is read for one ticket (--ticket)")
     root = _state(state_root)
-    db = Path(db_path) if db_path else root / "control.db"
+    db = Path(db_path) if db_path else state_service.store_path(root)
     if not db.is_file():
         raise OpsRefused("revision", "store_unreadable",
                          "%s is not there" % (db,))
@@ -1004,7 +1030,7 @@ def export_evidence(state_root, *, out=None, now=None, db_path=None,
                     spool_root=None):
     """The ledger's own evidence rows plus the status, by id and hash."""
     root = _state(state_root)
-    db = Path(db_path) if db_path else root / "control.db"
+    db = Path(db_path) if db_path else state_service.store_path(root)
     answer = views.status(root, now=now, db_path=db,
                           spool_root=spool_root)
     try:
@@ -1045,25 +1071,29 @@ def close_finding(state_root, *, finding, by, reason, db_path=None):
                          "a close names its finding (--finding), its actor "
                          "(--actor) and its reason (--reason)")
     root = _state(state_root)
-    db = Path(db_path) if db_path else root / "control.db"
+    db = Path(db_path) if db_path else state_service.store_path(root)
     if not db.is_file():
         raise OpsRefused("close-finding", "store_missing",
                          "%s is not there" % (db,))
-    ledger = ledger_module.Ledger.open(db)
     try:
-        store = closure_store.ClosureStore(ledger)
-        conn = ledger.connection()
-        reading = store.findings(conn)
-        rows = [one for one in (reading.rows if reading.ok else ())
-                if one.finding_id == finding]
-        if not reading.ok or not rows:
-            raise OpsRefused(
-                "close-finding", "finding_unknown",
-                "%r is not a finding in %s" % (finding, db))
-        closed = store.close_finding(conn, finding, by, reason,
-                                     expected_revision=rows[0].revision)
-    finally:
-        ledger.close()
+        with state_service.init_lock(root, "ops-close-finding"):
+            ledger = ledger_module.Ledger.open(db)
+            try:
+                store = closure_store.ClosureStore(ledger)
+                conn = ledger.connection()
+                reading = store.findings(conn)
+                rows = [one for one in (reading.rows if reading.ok else ())
+                        if one.finding_id == finding]
+                if not reading.ok or not rows:
+                    raise OpsRefused(
+                        "close-finding", "finding_unknown",
+                        "%r is not a finding in %s" % (finding, db))
+                closed = store.close_finding(conn, finding, by, reason,
+                                             expected_revision=rows[0].revision)
+            finally:
+                ledger.close()
+    except ifc.InterfaceRefused as exc:
+        raise OpsRefused("close-finding", exc.code, exc.detail) from None
     return {"schema": SCHEMA, "verb": "close-finding", "ok": True,
             "finding": closed.as_dict()}
 
@@ -1103,40 +1133,45 @@ def main(argv=None):
     parser.add_argument("--source")
     args = parser.parse_args(argv)
     try:
+        # one function answers which store is in force (LED-1 R24): the release
+        # record's, else the configuration's, else the root's own control.db.
+        db = args.db
+        if db is None and args.verb not in ("init", "probes"):
+            db = str(state_service.store_path(args.state, config=args.config))
         if args.verb == "init":
-            answer = init(args.state, config_path=args.config, db_path=args.db,
+            answer = init(args.state, config_path=args.config, db_path=db,
                           now=args.now)
         elif args.verb == "status":
-            answer = status(args.state, now=args.now, db_path=args.db,
+            answer = status(args.state, now=args.now, db_path=db,
                             spool_root=args.spool)
         elif args.verb == "doctor":
-            answer = doctor(args.state, now=args.now, db_path=args.db,
+            answer = doctor(args.state, now=args.now, db_path=db,
                             spool_root=args.spool)
         elif args.verb == "next":
             answer = next_action(args.state, sid=args.sid,
                                  tickets=_tickets(args.tickets),
-                                 db_path=args.db, revision=args.revision)
+                                 db_path=db, revision=args.revision)
         elif args.verb == "reconcile":
             answer = reconcile(args.state, sid=args.sid,
                                tickets=_tickets(args.tickets),
-                               db_path=args.db, revision=args.revision,
+                               db_path=db, revision=args.revision,
                                lookup=args.lookup)
         elif args.verb == "export-evidence":
             answer = export_evidence(args.state, out=args.out, now=args.now,
-                                     db_path=args.db, spool_root=args.spool)
+                                     db_path=db, spool_root=args.spool)
         elif args.verb == "backup":
-            answer = backup_now(args.state, db_path=args.db,
+            answer = backup_now(args.state, db_path=db,
                                 backups_dir=args.backups, now=args.now)
         elif args.verb == "restore":
             answer = restore(args.state, backup=args.backup,
                              replace=args.replace, drill_id=args.drill_id,
-                             now=args.now, db_path=args.db)
+                             now=args.now, db_path=db)
         elif args.verb == "accept-restore":
             if not args.actor or not args.reason:
                 raise OpsRefused("accept-restore", "argument_missing",
                                  "an acceptance names its actor and its reason")
             answer = accept_restore(args.state, actor=args.actor,
-                                    reason=args.reason, db_path=args.db,
+                                    reason=args.reason, db_path=db,
                                     now=args.now)
         elif args.verb == "adopt":
             if not args.key or not args.ticket or not args.actor \
@@ -1147,7 +1182,7 @@ def main(argv=None):
                                  "reason (--reason)")
             answer = adopt(args.state, config_path=args.config, key=args.key,
                            ticket=args.ticket, actor=args.actor,
-                           reason=args.reason, db_path=args.db, now=args.now)
+                           reason=args.reason, db_path=db, now=args.now)
         elif args.verb == "probes":
             roots = None
             if args.roots_json:
@@ -1163,13 +1198,13 @@ def main(argv=None):
                             now=args.now, stop=None if args.no_stop else "auto")
         elif args.verb == "settle":
             answer = settle(args.state, lookup=args.lookup,
-                            keys=_tickets(args.keys), db_path=args.db)
+                            keys=_tickets(args.keys), db_path=db)
         elif args.verb == "revision":
-            answer = revision(args.state, ticket=args.ticket, db_path=args.db)
+            answer = revision(args.state, ticket=args.ticket, db_path=db)
         elif args.verb == "close-finding":
             answer = close_finding(args.state, finding=args.finding,
                                    by=args.actor, reason=args.reason,
-                                   db_path=args.db)
+                                   db_path=db)
         else:
             payload = None
             if args.verb in ("relay", "resolve"):

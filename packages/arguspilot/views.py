@@ -361,7 +361,7 @@ def _status_rows(root, db, now, spool_root=None, published=None):
     else:
         rows.append(_row("spool_oldest", "oldest spool request", UNREADABLE,
                          why="the spool folder is not there"))
-    wal = Path(root) / "control.db-wal"
+    wal = Path(str(db) + "-wal")
     try:
         if wal.exists():
             rows.append(_row("wal_bytes", "WAL bytes", OK,
@@ -557,7 +557,7 @@ def status(state_root, now=None, db_path=None, spool_root=None):
     """Every figure from the store or the file that holds it."""
     reference = _now(now)
     root = Path(state_root)
-    db = Path(db_path) if db_path else root / "control.db"
+    db = Path(db_path) if db_path else state_service.store_path(root)
     snapshot = state_service.read_snapshot(
         root, now=reference.replace(tzinfo=None).strftime("%Y-%m-%dT%H:%M:%S"))
     reread = None
@@ -684,7 +684,7 @@ def eta(state_root, remaining, now=None, db_path=None):
     if isinstance(remaining, bool) or not isinstance(remaining, int) or remaining < 0:
         raise ViewRefused("eta", "view_shape",
                           "remaining is a whole number of steps")
-    db = Path(db_path) if db_path else Path(state_root) / "control.db"
+    db = Path(db_path) if db_path else state_service.store_path(state_root)
     good, named = _runs(db)
     if not good:
         return {"schema": SCHEMA, "shown": False,
@@ -819,7 +819,7 @@ def render_tracker(answer):
 
 def evidence(state_root, db_path=None):
     """The ledger's own evidence rows, by id and hash."""
-    db = Path(db_path) if db_path else Path(state_root) / "control.db"
+    db = Path(db_path) if db_path else state_service.store_path(state_root)
 
     def read(conn):
         receipts = [dict(one) for one in conn.execute(

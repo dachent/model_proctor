@@ -52,6 +52,10 @@
    "group": "A",
    "why": ""
   },
+  "core/backup.py::change_schema": {
+   "group": "B",
+   "why": "the old R24 `prepare`/`change_schema` API: the one-pointer switch migrates its own copy and no product path calls this now (its refusal cases remain)"
+  },
   "core/cap_meter.py::wall_clock": {
    "group": "B",
    "why": "this scan's own hit; the reader's pass does not name it"
@@ -79,10 +83,6 @@
   "core/grant_register.py::incident_close_channel": {
    "group": "B",
    "why": "informational capability helper (CARRY S1b)"
-  },
-  "core/grant_register.py::mark_directive_written_back": {
-   "group": "A",
-   "why": ""
   },
   "core/grant_register.py::pinned_rulings": {
    "group": "B",
@@ -167,6 +167,10 @@
   "core/ledger.py::bind_run": {
    "group": "FALSE_POSITIVE",
    "why": "called via getattr(ledger, 'bind_run', None) at packages/arguspilot/gov/dispatch.py:2296"
+  },
+  "core/ledger.py::manifest_files": {
+   "group": "B",
+   "why": "the G0 pin's scope-path reader; no product path calls it yet (the pin reads the manifest's own event)"
   },
   "core/ledger.py::record_ab_item": {
    "group": "B",
@@ -272,10 +276,6 @@
    "group": "KNOWN",
    "why": "Known already (`RUN-2#5` / LED-3 helper)"
   },
-  "core/receipt_store.py::file_hash": {
-   "group": "KNOWN",
-   "why": "Known already (`RUN-2#5`: kept generated file byte hash)"
-  },
   "core/receipt_store.py::tracked_file_hash": {
    "group": "KNOWN",
    "why": "Known already (`RUN-2#5`: committed blob hash)"
@@ -283,10 +283,6 @@
   "core/receipt_store.py::tree_id": {
    "group": "KNOWN",
    "why": "Known already (`RUN-2#5` / LED-3 helper)"
-  },
-  "core/remote_writes.py::adopt": {
-   "group": "A",
-   "why": ""
   },
   "core/sandbox.py::assert_no_remote_writes": {
    "group": "B",
@@ -399,6 +395,10 @@
   "packages/arguspilot/bar/hosts.py::commit_of": {
    "group": "FALSE_POSITIVE",
    "why": "called via getattr(host, 'commit_of') at gov/closing.py:523 and gov/item_receipts.py:483"
+  },
+  "packages/arguspilot/bar/hosts.py::first_commit_with_path": {
+   "group": "FALSE_POSITIVE",
+   "why": "called via getattr(host, 'first_commit_with_path') at scripts/pin_g0.py:144"
   },
   "packages/arguspilot/bar/hosts.py::list_merged_prs": {
    "group": "FALSE_POSITIVE",

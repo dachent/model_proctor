@@ -115,13 +115,13 @@ def main(argv=None):
         return _answer(None, getattr(exc, "code", None) or ifc.ARGUMENT_MISSING,
                        "the governor's configuration cannot be read: %s: %s"
                        % (type(exc).__name__, exc))
-    # M-9: the configuration's own store when --db names none (the governor
-    # reads `db` the same way); the state root's control.db is the default.
-    stated_db = config.get("db")
-    db = Path(args.db) if args.db else (
-        Path(str(stated_db))
-        if isinstance(stated_db, str) and stated_db.strip()
-        else root / "control.db")
+    # M-9: the store in force comes from the one function (`state_service`):
+    # the release record's store, else the configuration's own `db`.
+    try:
+        db = Path(args.db) if args.db else state_service.store_path(
+            root, config=config)
+    except ifc.InterfaceRefused as exc:
+        return _answer(None, exc.code, exc.detail)
     if args.sha:
         if SHA.match(args.sha) is None:
             return _answer(None, ifc.ARGUMENT_MISSING,

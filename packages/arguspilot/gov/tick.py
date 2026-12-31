@@ -86,7 +86,8 @@ CONFIG_REQUIRED = ("db", "spool", "state", "custody", "gov", "manifest",
 FAKE_KEYS = ("fake_host", "fake_tracker", "fake_code_host")
 CONFIG_OPTIONAL = ("sessions", "policy", "page_ticket", "targets", "cap",
                    "bar", "instance_id", "host_pages", "installed", "roster",
-                   "seats", "lock", "fake_host", "fake_tracker", "fake_code_host",
+                   "seats", "lock", "lock_root",
+                   "fake_host", "fake_tracker", "fake_code_host",
                    "heartbeat_ticket", "retry",
                    "host_ttl_seconds", "backups", "backup_interval_seconds",
                    "wal_ceiling_bytes", "wal_read_bound_seconds", "project",
@@ -187,7 +188,7 @@ class Governor:
     """The governor of one project: its mutex, its adapters, its one tick."""
 
     def __init__(self, config, *, at=None, adapters=None, wait=None,
-                 lock=None, kernel=None):
+                 lock=None, kernel=None, config_path=None):
         if not isinstance(config, dict):
             raise GovRefused("config", ifc.ARGUMENT_MISSING,
                              "the configuration is an object")
@@ -196,6 +197,27 @@ class Governor:
         if unknown:
             raise GovRefused("config", ifc.REQUEST_INVALID,
                              "unknown configuration key(s) %s" % unknown)
+        # LED-1 R24: the store in force is the one the release record names,
+        # and the record is the one file a switch replaces. A start given the
+        # configuration of another release reads the record, sees that it names
+        # another configuration, and refuses: the release, its configuration
+        # and its store move together, or none of them does (Y-3).
+        try:
+            in_force = state_service.authorized_record(config=config)
+            store = state_service.store_path(config=config)
+        except ifc.InterfaceRefused as exc:
+            raise GovRefused("config", exc.code, exc.detail) from None
+        if in_force is not None and in_force.get("config") and config_path:
+            given = os.path.normcase(os.path.realpath(os.path.abspath(
+                os.fspath(config_path))))
+            named = os.path.normcase(os.path.realpath(os.path.abspath(
+                in_force["config"])))
+            if given != named:
+                raise GovRefused(
+                    "start", ifc.POLICY_REFUSED,
+                    "the release record in force names the configuration %s, "
+                    "and this start was given %s: another release is in force"
+                    % (in_force["config"], config_path))
         # the fake family's stand-ins are a test means, never a shipped target's:
         # a config that names one beside another family is refused here, so no
         # real governor can be pointed at a stand-in by a key
@@ -209,7 +231,7 @@ class Governor:
                     "the fake family's key(s) %s are refused for adapters %r: a "
                     "test stand-in is not a shipped target's" % (fake, name))
         self.config = dict(config)
-        self.db = _path(config, "db", True)
+        self.db = _path({"db": str(store)}, "db", True)
         self.spool = _path(config, "spool", True)
         self.state = _path(config, "state", True)
         self.custody = _path(config, "custody", True)
@@ -255,7 +277,11 @@ class Governor:
         self._conditions_seen = []
         self._raw_tracker = None
         self._raw_code_host = None
-        self.lock = lock or GovernorLock(self.state, kernel=kernel)
+        #: The copy a first tick reads is not the state root in force; its
+        #: start takes a lock of its own (`lock_root`) while the installer keeps
+        #: the root's, so no second run can land in the window (Y-4).
+        self.lock_root = config.get("lock_root") or self.state
+        self.lock = lock or GovernorLock(self.lock_root, kernel=kernel)
         if not self.lock.acquire():
             raise GovRefused(
                 "start", ifc.LEASE_HELD,
@@ -1894,7 +1920,7 @@ def main(argv=None):                       # pragma: no cover - the shipped CLI
                          sort_keys=True))
         return EXIT_REFUSED
     try:
-        governor = Governor(config)
+        governor = Governor(config, config_path=args.config)
     except GovRefused as exc:
         print(json.dumps({"state": "refused", "call": exc.call,
                           "code": exc.code, "detail": exc.detail},

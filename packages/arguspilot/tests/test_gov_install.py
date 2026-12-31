@@ -408,21 +408,34 @@ class Previous(Installed):
                          "the unconfirmed rev 2 became the previous")
 
     def test_confirm_rolls_back_a_tick_that_did_not_complete(self):
-        """Red when a failed first tick leaves the new release authorized."""
+        """The receipt's historical name: this is the failing-report case (Y-5).
+
+        A report of a tick that did not complete is **reported**; the one record
+        that names the release, its configuration and its store is the
+        installer's and is not moved back by `confirm` — the red the name
+        guarded (a failed tick leaving the new release authorized) is answered
+        by the shipped path, which writes no record before its tick
+        (`test_store_upgrade_pointer.FailedTick`).
+        """
         self.install()
         self.install(self.rev2)
         install.point(str(self.gov_root), self.rev2)
+        record = self.gov_root / "state" / "authorized.json"
+        before = record.read_bytes()
         bad = {"tick": 0, "release": {"revision": self.rev2, "ok": True}}
         rolled = install.confirm(str(self.gov_root), self.rev2, report=bad)
         self.assertFalse(rolled["switched"], rolled)
-        self.assertTrue(rolled["rolled_back"])
-        self.assertEqual(install.authorized(str(self.gov_root)), self.rev1)
+        self.assertFalse(rolled["rolled_back"], rolled)
+        self.assertEqual(rolled["authorized"], self.rev2, rolled)
+        self.assertEqual(record.read_bytes(), before,
+                         "a failing report moved the record")
 
-        install.point(str(self.gov_root), self.rev2)
         good = {"tick": 4, "release": {"revision": self.rev2, "ok": True}}
         kept = install.confirm(str(self.gov_root), self.rev2, report=good)
         self.assertTrue(kept["switched"], kept)
         self.assertEqual(install.authorized(str(self.gov_root)), self.rev2)
+        self.assertEqual(record.read_bytes(), before,
+                         "a passing report rewrote the record")
 
     def test_confirm_refuses_when_another_release_was_authorized(self):
         """Red when confirm keeps a switch for a release nobody authorized."""
@@ -532,20 +545,24 @@ class Entry(Installed):
 
 
 class Upgrade(Installed):
-    """Point 5: one verb, and the rollback is the verb's own."""
+    """Point 5: one verb; a release already in force is a repeat that runs nothing."""
 
-    def test_the_verb_points_and_its_first_tick_decides(self):
+    def test_the_verb_points_and_a_repeat_runs_nothing(self):
         """Red when `install_release` points without running the first tick, or
-        keeps the new release after a tick that did not complete."""
+        repeats a release already in force (K-4c).
+
+        The second install here is the fixture's `--no-first-tick` (the shipped
+        path always ticks first); the third names the same release and store, so
+        nothing is run or written. "A tick that does not complete writes
+        nothing" is held at the shipped path by
+        `test_store_upgrade_pointer.FailedTick`.
+        """
         self.install()
         self.install(self.rev2)
-        # the definition of the new release cannot start (the stub interpreter),
-        # so the first tick fails and the verb rolls back
         record = self.install(self.rev2, first_tick=True, family="fake")
-        self.assertEqual(record["state"], "rolled_back", record)
-        self.assertFalse(record["first_tick"]["completed"])
-        self.assertEqual(install.authorized(str(self.gov_root)), self.rev1,
-                         "a release whose first tick failed stayed authorized")
+        self.assertEqual(record["state"], "installed", record)
+        self.assertIs(record.get("repeat"), True, record)
+        self.assertEqual(install.authorized(str(self.gov_root)), self.rev2)
 
 
 class Extra(Installed):
@@ -651,10 +668,13 @@ class NeverLocked(Installed):
         self.assertEqual(install.authorized(str(self.gov_root)), self.rev1)
 
     def test_kills_before_the_rename_leave_a_partial_that_is_finished(self):
-        """Red when write_config or _write_manifest lands after the rename: a kill
-        before it would leave a folder no repeat could finish."""
-        for where, revision in (("write_config", self.rev2),
-                                ("_write_manifest", self.rev3)):
+        """Red when a file the release writes lands after the rename: a kill
+        before it would leave a folder no repeat could finish.
+
+        The configuration is not one of them any more (LED-1 R24): it is written
+        for the release after its tick, so only the manifest has to land first.
+        """
+        for where, revision in (("_write_manifest", self.rev3),):
             real = getattr(install, where)
 
             def die(*args, **kwargs):

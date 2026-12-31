@@ -2095,10 +2095,11 @@
       "codes": [
         "argument_missing",
         "lock_held",
-        "request_invalid"
+        "request_invalid",
+        "schema_refused"
       ],
       "acceptance_test": "core/tests/test_state_service.py::EnvelopeTest::test_a_request_without_a_verb_is_refused",
-      "reason": "plan 4.3 S7a: the path that ships this control refuses argument_missing, lock_held, request_invalid through core/state_service.py; the module is a library and its refusal is the code the row names"
+      "reason": "plan 4.3 S7a: the path that ships this control refuses argument_missing, lock_held, request_invalid through core/state_service.py; the module is a library and its refusal is the code the row names; schema_refused is the broken release record (LED-1 R24)"
     },
     {
       "id": "ctl-state-service-request-id-reused",
