@@ -83,6 +83,11 @@ ACTS = {
     "WITHDRAW_GRANT": ("pr",),
 }
 GRANTS = ("SCOPE", "WAIVE")
+#: The acts the operator's spool verbs read from the owner's own comment
+#: (`relay_verb.resolve`, `operator_verbs.decide_grant`/`condition_met`): the
+#: stage leaves their lines alone -- they answer no item, and refusing them as
+#: another item's act is no error (W-5).
+OPERATOR_KINDS = ("RESOLVE", "DECIDE", "MET")
 #: The plan's default for a grant (AUT-1's 24 h grant); the owner's line names
 #: no expiry, so this is the one number a grant gets.
 GRANT_TTL_SECONDS = 24 * 60 * 60
@@ -1819,16 +1824,21 @@ def stage(governor, at=None, report=None):
                             "possible": lines}
                     answer["unclear"].append(note)
                     clear.append(note)
-                    told = _tell(governor, item, "Your comment was read and is "
-                                 "not one act line. For this item write one of: "
-                                 + ", ".join(one + " ..." for one in lines)
-                                 + ".", "unclear:" + comment_id, at)
-                    if told.get("state") == "told":
-                        answer["told"].append(told)
+                    # W-5(b): a watched ticket is the owner's conversation too;
+                    # prose there answers nothing, so nothing answers it
+                    if item["kind"] != "scope":
+                        told = _tell(governor, item, "Your comment was read and "
+                                     "is not one act line. For this item write "
+                                     "one of: "
+                                     + ", ".join(one + " ..." for one in lines)
+                                     + ".", "unclear:" + comment_id, at)
+                        if told.get("state") == "told":
+                            answer["told"].append(told)
                 read[comment_id] = digest
                 dirty = True
                 continue
-            kept = _acts_to_apply(acts)
+            kept = [act for act in _acts_to_apply(acts)
+                    if act.kind not in OPERATOR_KINDS]
             # W-3: an act this item cannot take but the ticket's scope reader
             # does (a SCOPE on an incident's page) is left alone, not refused
             kept = [act for act in kept

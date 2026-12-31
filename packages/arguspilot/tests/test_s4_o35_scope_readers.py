@@ -159,5 +159,39 @@ class OpenIncident(Base):
         self.assertEqual(refused, [], report.owner)
 
 
+class OperatorActs(Base):
+    """W-5(a): the operator verbs' lines are read by the spool, not by the stage."""
+
+    def test_operator_verb_lines_on_a_watched_ticket_are_left_alone(self):
+        governor = self.build()
+        self.own_page(governor)
+        self.tick(governor)                    # the hold's page: the account
+        self.comment(governor, "DECIDE G-1 active\nRESOLVE RC-1 relay-a\n"
+                               "MET DEF-1: build-42 green", "8201")
+        report = self.tick(governor)
+        refused = [one for one in self.refused(report)
+                   if str(one.get("comment_id")) == "8201"]
+        self.assertEqual(refused, [], report.owner)
+        pages = [one for one in (report.pages or ())
+                 if one.get("code") == "owner_refused"]
+        self.assertEqual(pages, [], report.pages)
+
+
+class PlainProse(Base):
+    """W-5(b): the owner's ordinary words are no reason for an answer."""
+
+    def test_a_prose_comment_on_a_watched_ticket_is_not_answered(self):
+        governor = self.build()
+        self.own_page(governor)
+        self.tick(governor)
+        self.comment(governor, "Thanks, I will review the PR tomorrow morning.",
+                     "8301")
+        report = self.tick(governor)
+        written = [one for one in governor._raw_tracker.comments.get(TICKET, [])
+                   if "bvh:ownerchan:" in (getattr(one, "body", "") or "")]
+        self.assertEqual(written, [], [one.body for one in written])
+        self.assertEqual(list(report.owner.get("told") or ()), [], report.owner)
+
+
 if __name__ == "__main__":
     unittest.main()
