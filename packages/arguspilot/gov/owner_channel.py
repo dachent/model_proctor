@@ -69,9 +69,10 @@ STATED = "stated, not proven, under one login"
 #: What each act answers, by item kind. A kind absent here is not an answer.
 ACTS = {
     # W-6: a Done ask is answered by `DONE <KEY> <hash>` only, so GO/LAND
-    # answer a hold or a pull request and never an ask.
-    "GO": ("hold", "pr"),
-    "LAND": ("hold", "pr"),
+    # answer a hold and never an ask or a pull request: only `GRANT MERGE`
+    # makes a merge grant (AK-2).
+    "GO": ("hold",),
+    "LAND": ("hold",),
     # AUT-4/AUT-2: the owner's scope word (and its withdrawal) is about the
     # TICKET, so it can answer any item that stands on it -- a hold included,
     # and a ticket the governor watches with no item at all (`scope`)
@@ -1484,6 +1485,7 @@ def _base_names(governor):
 
 def _merge_grant(governor, act, item, comment, channel, at, suffix):
     """AUT-1#2: one typed merge grant, scoped to the pull request's own head."""
+    import refusal as bar_refusal
     import refs
     repo = _code_repo(governor)
     number = int(item.get("number") or 0)
@@ -1509,6 +1511,14 @@ def _merge_grant(governor, act, item, comment, channel, at, suffix):
     try:
         named = refs.declared(base, names=_base_names(governor),
                               call="owner_channel")
+    except bar_refusal.BarRefused as exc:
+        # AK-3(b): a base the project does not declare is refused **once**, by
+        # a documented code -- a code the frozen interface does not know would
+        # raise here and leave the comment unread for ever
+        raise ifc.InterfaceRefused(
+            INTERFACE, "grant_merge", ifc.REQUEST_INVALID,
+            "the pull request's base %r is not one this project declares (%s)"
+            % (base, getattr(exc, "detail", "") or exc)) from None
     except Exception as exc:                   # noqa: BLE001 - named
         raise ifc.InterfaceRefused(
             INTERFACE, "grant_merge",
@@ -1524,21 +1534,42 @@ def _merge_grant(governor, act, item, comment, channel, at, suffix):
     scope = "merge:%s#%d@%s" % (repo, number, head)
     source = source_of(governor, comment.comment_id, channel)
     register = grant_register.AuthorityRegister(governor.store())
+    # AK-2(b): the line is the owner's own ruling of this act, written with the
+    # comment's own time, so a store that was restored can show this comment is
+    # a new act later than the restore (a grant alone records no ruling, and the
+    # register would refuse it as possibly spent before the backup).
+    when = _moment(getattr(comment, "at", ""))
+    if when is None:
+        raise ifc.InterfaceRefused(
+            INTERFACE, "grant_merge", ifc.ADAPTER_UNKNOWN,
+            "comment %s's own time (%r) cannot be read, so the act cannot be "
+            "shown to follow a restore"
+            % (comment.comment_id, getattr(comment, "at", "")))
+    text = "GRANT MERGE #%d %s" % (number, act.value)
+    register.record_ruling(ifc.Ruling(
+        ruling_id="ruling-" + suffix, kind="grant", text=text,
+        text_hash=_hash(text), source_id=source, author_kind="owner",
+        created_at=when.strftime("%Y-%m-%dT%H:%M:%S")))
     grant = register.record_grant(ifc.Grant(
         grant_id="grant-" + suffix, scope=scope, state="pending",
         source_id=source, source_kind="owner_comment", expires_at=expires))
-    when = str(at or "")
-    if when.endswith("Z"):
-        when = when[:-1]
-    when = ledger_module.utc_text(INTERFACE, "grant_merge", "at", when)
-    active = register.activate_grant(grant.grant_id, at=when)
+    stamp_now = str(at or "")
+    if stamp_now.endswith("Z"):
+        stamp_now = stamp_now[:-1]
+    stamp_now = ledger_module.utc_text(INTERFACE, "grant_merge", "at", stamp_now)
+    active = register.activate_grant(grant.grant_id, at=stamp_now)
     return {"done": "grant", "scope": scope, "source": source, "via": "pr",
             "item": item["id"], "state": active.state,
             "expires_at": active.expires_at}
 
 
 def _withdraw_merge(governor, act, item, comment, channel):
-    """AUT-1#2: the owner's WITHDRAW GRANT MERGE ends every live grant of the PR."""
+    """AUT-1#2: the owner's WITHDRAW GRANT MERGE ends every live grant of the PR.
+
+    AK-2(b): a grant a restore held (`OUTCOME_UNKNOWN`) is live enough to be
+    withdrawn -- the owner's line answers the question the hold asks -- and the
+    register's own transition takes it to `revoked`.
+    """
     repo = _code_repo(governor)
     number = int(item.get("number") or 0)
     if number <= 0 or str(act.ticket or "") != str(item.get("number") or ""):
@@ -1549,7 +1580,8 @@ def _withdraw_merge(governor, act, item, comment, channel):
     prefix = "merge:%s#%d@" % (repo, number)
     conn = governor.store().connection()
     rows = [row for row in conn.execute(
-        "SELECT id, scope FROM grants WHERE state='active' ORDER BY rowid")
+        "SELECT id, scope FROM grants WHERE state IN ('active', "
+        "'OUTCOME_UNKNOWN') ORDER BY rowid")
         if str(row["scope"]).startswith(prefix)]
     if not rows:
         raise ifc.InterfaceRefused(
@@ -1702,8 +1734,7 @@ def _lines_for(item):
         number = item.get("number") or "<n>"
         return ["GRANT MERGE #%s <full head sha> UNTIL <time with zone>"
                 % (number,),
-                "WITHDRAW GRANT MERGE #%s" % (number,),
-                "GO " + str(item.get("subject") or "<ticket>")]
+                "WITHDRAW GRANT MERGE #%s" % (number,)]
     return ["GO " + str(item.get("subject") or "<ticket>")]
 
 
