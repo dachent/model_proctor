@@ -719,18 +719,20 @@ def _cells(block: str):
     return [cell.strip() for cell in block.strip().strip("|").split("|")]
 
 
-def _cut_column(held: str, number: int):
+def _cut_column(held: str, number: int, cells=None):
     """The cut column's index in the table this row belongs to, or None.
 
     The header is the last `|` line above the row that the next line underlines
     with a separator; a table with no such line, or a header naming no cut
-    column, has none.
+    column, has none -- unless the row has the six cells of this family's
+    headerless tables (`id | text | node | cut | red | verdict`), whose fourth
+    cell is the cut.
     """
     lines = held.splitlines()
     for i in range(number - 2, -1, -1):
         line = lines[i]
         if not line.lstrip().startswith("|"):
-            return None
+            break
         under = lines[i + 1] if i + 1 < len(lines) else ""
         marks = set(under.strip().strip("|").replace("|", "").strip())
         if marks and marks <= set("-: "):
@@ -738,6 +740,8 @@ def _cut_column(held: str, number: int):
                 if "cut" in cell.lower():
                     return index
             return None
+    if cells is not None and len(cells) == 6:
+        return 3
     return None
 
 
@@ -844,7 +848,7 @@ def _quote_state(held: str, words: str, part_id: str, row: str, review: str):
         return None, "the row's verdict cell carries no accepting verdict"
     if kind == "record" and Path(review).name.startswith("second-"):
         return READ, "a second reader's record is a reading: nobody ran it"
-    column = _cut_column(held, number) if kind == "row" else None
+    column = _cut_column(held, number, _cells(block)) if kind == "row" else None
     if column is not None:
         cells = _cells(block)
         cell = cells[column] if len(cells) > column else ""

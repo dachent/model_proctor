@@ -91,7 +91,7 @@ class CommittedChecks(unittest.TestCase):
         steps = ["S0", "S-IMP", "V1", "S3", "FS", "S-FX", "S1a", "S1b", "S2",
                  "S2-IF", "S4", "S5", "S6", "S7a", "S7b", "S8", "S9", "S10",
                  "S-PLN", "S-E2Ea", "S-E2Eb", "S11-inc", "S11f"]
-        silent, refused = [], []
+        silent, refused, seen = [], [], 0
         for at_id, entry in entries.items():
             for index, part in enumerate(entry.get("parts") or [], 1):
                 if not part.get("checked_by") or part.get("receipt") \
@@ -100,6 +100,7 @@ class CommittedChecks(unittest.TestCase):
                 notes, gaps = [], []
                 state = tr._part_state(part, at_id, index, ROOT, "", steps, (),
                                        notes, gaps, reviews=REVIEWS)
+                seen += 1
                 if state == tr.CHECKED:
                     continue
                 refused.append("%s#%d" % (at_id, index))
@@ -107,7 +108,7 @@ class CommittedChecks(unittest.TestCase):
                     silent.append("%s#%d" % (at_id, index))
         self.assertEqual(silent, [], "a refused check with no reason: %s"
                          % ", ".join(silent))
-        self.assertTrue(refused, "the registry holds no recorded check at all")
+        self.assertTrue(seen, "the registry holds no recorded check at all")
 
 
 class Quoting(unittest.TestCase):
@@ -346,6 +347,44 @@ class CutColumn(unittest.TestCase):
         text = header + "\n" + self.SEP + "\n" + row + "\n"
         state, why = self.state(text, row, "the row at rev.md:3")
         self.assertEqual(state, tr.READ)
+
+
+class HeaderlessCut(unittest.TestCase):
+    """n115: a table with no header keeps this family's shape.
+
+    Every audit of the ja22..jb26 family writes `id | text | node | cut | red |
+    verdict` with no header line. With no header, a six-cell row's fourth cell
+    is the cut column: a non-empty cell there is the cut (n112's rule), an empty
+    one is a reading, and the naming and text rules are untouched.
+    """
+
+    REF = Quoting.REF
+
+    def state(self, review_text, words, row, at="A", index=1):
+        return Quoting.state(self, review_text, words, row, at=at, index=index)
+
+    def test_a_headerless_six_cell_row_has_its_cut_at_the_fourth(self):
+        row = ("| part A#1 | a clause of the plan | `core/x.py::T.m` | "
+               "`core/x.py:278` `matches` returns `True` | `FAILED` | "
+               "**PROVEN** |")
+        text = row + "\n| part A#2 | other | `core/y.py::T.m` | cut | `FAILED` | "
+        text += "**PROVEN** |\n"
+        state, why = self.state(text, row, "the row at rev.md:1")
+        self.assertEqual((state, why), (tr.CHECKED, ""))
+
+    def test_a_headerless_row_with_an_empty_cut_cell_is_a_reading(self):
+        row = ("| part A#1 | a clause of the plan | `core/x.py::T.m` | none | "
+               "`FAILED` | **PROVEN** |")
+        state, why = self.state(row + "\n", row, "the row at rev.md:1")
+        self.assertEqual(state, tr.READ)
+
+    def test_a_headerless_row_naming_another_part_is_refused(self):
+        row = ("| part A#2 | a clause of the plan | `core/x.py::T.m` | "
+               "`core/x.py:278` `matches` returns `True` | `FAILED` | "
+               "**PROVEN** |")
+        state, why = self.state(row + "\n", row, "the row at rev.md:1")
+        self.assertEqual(state, tr.SHOWN_NAMED)
+        self.assertIn("another part", why)
 
 
 if __name__ == "__main__":
