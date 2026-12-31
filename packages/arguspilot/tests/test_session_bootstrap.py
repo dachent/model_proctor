@@ -59,6 +59,11 @@ class BootstrapList(gov_kit.GovCase):
         host_server.publish(self.instances, self.host)
         self.host.add(ALPHA, ">> s1/alpha")
         self.host.add(BETA, ">> s1/beta")
+        # SES-1 (O-1): a session is taken only when the host shows it in this
+        # workspace; the fixture's host answers the folder the governor knows
+        for sid in (ALPHA, BETA):
+            self.host.sessions[sid]["workspace_id"] = "wd_fixture_0123456789ab"
+            self.host.sessions[sid]["cwd"] = str(self.wt)
         self.file = Path(self.roots.state) / "bootstrap.json"
 
     # -- the fixture -----------------------------------------------------

@@ -1195,48 +1195,64 @@ class SessionHost:
             raise _refuse("release", exc.code, exc.detail) from None
 
     def _write_row(self, *, sid, title, lane, instance, parent_sid, lease_id,
-                   slot_key, read_back, agent_id=None, previous_sid=None):
+                   slot_key, read_back, agent_id=None, previous_sid=None,
+                   state="active", bootstrap_line=None):
+        """One session row, the one writer a start and the handover share.
+
+        A start passes its held lease; the bootstrap import (`lease_id=None`,
+        `state="imported"`, its `bootstrap_line`) writes the same columns the
+        same way, so an imported row's lane is the full `sprint/lane` its title
+        was made for and its instance is the host read back now. A write made
+        inside the importer's own transaction joins it instead of opening one.
+        """
         if self.conn is None:
             raise _refuse("bind", ifc.ARGUMENT_MISSING,
                           "no control store to write the row in")
         stamp = self.now()
+        joined = self.conn.in_transaction
         try:
-            self.conn.execute("BEGIN IMMEDIATE")
-            row = self.conn.execute(
-                "SELECT state, scope FROM leases WHERE id=?",
-                (lease_id,)).fetchone()
-            if row is None or row["state"] != "held":
-                raise _refuse("bind", ifc.LEASE_NOT_HELD,
-                              f"{lease_id!r} is not a held lease; no row was "
-                              f"written")
-            if slot_key is not None and str(row["scope"]).casefold() != \
-                    str(slot_key).casefold():
-                raise _refuse("bind", ifc.LEASE_INVALID,
-                              "the lease belongs to another session")
+            if not joined:
+                self.conn.execute("BEGIN IMMEDIATE")
+            if lease_id is not None:
+                row = self.conn.execute(
+                    "SELECT state, scope FROM leases WHERE id=?",
+                    (lease_id,)).fetchone()
+                if row is None or row["state"] != "held":
+                    raise _refuse("bind", ifc.LEASE_NOT_HELD,
+                                  f"{lease_id!r} is not a held lease; no row was "
+                                  f"written")
+                if slot_key is not None and str(row["scope"]).casefold() != \
+                        str(slot_key).casefold():
+                    raise _refuse("bind", ifc.LEASE_INVALID,
+                                  "the lease belongs to another session")
             self.conn.execute(
                 "INSERT INTO sessions(sid, name, lane, sprint, "
                 "host_instance_id, host_session_id, agent_id, parent_sid, "
                 "lease_id, bootstrap_line, imported_at, read_back, state) "
-                "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, 'active')",
+                "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (sid, title, lane, None, instance.server_id, sid, agent_id,
-                 parent_sid, lease_id, stamp, read_back))
+                 parent_sid, lease_id, bootstrap_line, stamp, read_back, state))
             if previous_sid is not None:
                 self.conn.execute("UPDATE sessions SET state='missing' "
                                   "WHERE sid=?", (previous_sid,))
-            self.conn.execute("COMMIT")
+            if not joined:
+                self.conn.execute("COMMIT")
         except sqlite3.IntegrityError:
-            self._rollback()
+            if not joined:
+                self._rollback()
             raise _refuse("bind", ifc.REQUEST_ID_REUSED,
                           f"{sid!r} already has a row, or its parent has none; "
                           f"nothing was written") from None
         except sqlite3.OperationalError as exc:
-            self._rollback()
+            if not joined:
+                self._rollback()
             if "locked" in str(exc).lower() or "busy" in str(exc).lower():
                 raise _refuse("bind", ifc.LOCK_HELD,
                               "the store is busy; nothing was written") from None
             raise
         except BaseException:
-            self._rollback()
+            if not joined:
+                self._rollback()
             raise
 
     def _rollback(self):
@@ -1558,48 +1574,122 @@ class SessionHost:
         return None if row is None else row["scope"]
 
     # -- the bootstrap file -----------------------------------------------
-    def bootstrap(self, entries, instance=None):
-        """Import the whole list, then reconcile it against the host and the table.
+    def _bootstrap_parent(self, title):
+        """The row a child's title names, as `(sid, lane)`, or None."""
+        row = self.conn.execute(
+            "SELECT sid, lane FROM sessions WHERE name=? AND parent_sid IS NULL "
+            "ORDER BY imported_at DESC, sid LIMIT 1", (title,)).fetchone()
+        return None if row is None else (row["sid"], row["lane"])
 
-        Each entry is read back from the host first, inside
-        `session_import.import_bootstrap`. An entry whose name breaks the naming
-        rule (`session_import.check_name`) is refused here, before any host call,
-        and the others are imported: a bad line is named, never a reason to drop
-        the list. A row already imported with the same data is skipped, so the
-        same file imported twice writes nothing the second time.
+    def bootstrap(self, entries, instance=None):
+        """Import the whole list through the start's own writer, then reconcile.
+
+        Each entry is read back from the host first, and its row is written by
+        `_write_row` — the writer a start uses — with the lane its title was
+        made for (`sprint/lane`, from `session_import.lane_of_title`), the
+        parent the list or the table holds, and the instance read back now. So
+        an imported row is the row a start would have written, and a reader of
+        the table (a stop by lane, a wake, an incident) finds it.
+
+        A bad entry is named and stops only itself: a name the maker could not
+        have made, a missing id, an id listed twice, a child without its parent,
+        a session the host does not have, and one whose own title is not the
+        name exactly (a title-less session is never taken). A row already
+        imported with the same data is skipped, so a second pass over a list
+        whose rows landed writes nothing twice.
+
+        The reconciliation reads the host's listing at **both** archived values
+        (the host hides archived sessions by default) and names a host session
+        the naming rule makes that is in neither the list nor the table.
         """
         if self.conn is None:
             raise _refuse("bootstrap", ifc.ARGUMENT_MISSING,
                           "no control store to import the file into")
         inst = self._instance(instance)
-
-        def reader(host_id):
-            one = self.session(host_id, instance=inst)
-            return {"session_id": one.session_id, "name": one.title}
-
-        rejected, wanted = [], []
+        rejected, unreadable, wanted, listed = [], [], [], set()
+        cache, planned = {}, {}
         for entry in entries or ():
             if not isinstance(entry, dict):
                 rejected.append({"name": None, "host_session_id": None,
                                  "why": "an entry is an object, not %r"
                                         % (type(entry).__name__,)})
                 continue
-            why = session_import.check_name(entry.get("name"))
-            if why is None and not (isinstance(entry.get("host_session_id"), str)
-                                    and entry.get("host_session_id").strip()):
-                why = "no host_session_id"
-            if why is not None:
-                rejected.append({"name": entry.get("name"),
+            name = entry.get("name")
+            try:
+                lane, parent_title = session_import.lane_of_title(name)
+            except ValueError as exc:
+                rejected.append({"name": name,
                                  "host_session_id": entry.get("host_session_id"),
-                                 "why": why})
+                                 "why": str(exc)})
                 continue
-            wanted.append(entry)
-        file_ids = [one.get("host_session_id") for one in wanted]
-        imported = session_import.import_bootstrap(self.conn, wanted, reader)
+            host_id = entry.get("host_session_id")
+            if not (isinstance(host_id, str) and host_id.strip()):
+                rejected.append({"name": name, "host_session_id": host_id,
+                                 "why": "no host_session_id"})
+                continue
+            if host_id in listed:
+                rejected.append({"name": name, "host_session_id": host_id,
+                                 "why": "the id is listed twice; nothing was "
+                                        "written for this line"})
+                continue
+            listed.add(host_id)
+            parent_sid = None
+            if parent_title is not None:
+                found = planned.get(parent_title) \
+                    or self._bootstrap_parent(parent_title)
+                if found is None:
+                    rejected.append({"name": name, "host_session_id": host_id,
+                                     "why": "a child session needs its parent "
+                                            "%r: neither the table nor an "
+                                            "earlier line of the list holds it"
+                                            % (parent_title,)})
+                    continue
+                parent_sid, lane = found
+            try:
+                one = self.session(host_id, instance=inst)
+            except SessionHostRefused as exc:
+                if exc.code != ifc.KEY_LOOKUP_MISSING:
+                    raise
+                unreadable.append({"host_session_id": host_id, "name": name,
+                                   "why": "the host does not have this session"})
+                continue
+            cache[host_id] = one
+            if not one.title:
+                unreadable.append({"host_session_id": host_id, "name": name,
+                                   "why": "the host gives it no title; a "
+                                          "session is taken only by its own "
+                                          "title"})
+                continue
+            if one.title != name:
+                unreadable.append({"host_session_id": host_id, "name": name,
+                                   "why": f"the host calls it {one.title!r}"})
+                continue
+            wanted.append(dict(entry, _lane=lane, _parent_sid=parent_sid))
+            planned[name] = (host_id, lane)
+
+        def reader(host_id):
+            return {"session_id": host_id, "name": cache[host_id].title}
+
+        def writer(conn, entry, name, host_id, read_back):
+            self._write_row(sid=host_id, title=name, lane=entry["_lane"],
+                            instance=inst, parent_sid=entry["_parent_sid"],
+                            lease_id=None, slot_key=None, read_back=read_back,
+                            state="imported",
+                            bootstrap_line=entry.get("bootstrap_line"))
+
+        imported = session_import.import_bootstrap(self.conn, wanted, reader,
+                                                   writer=writer)
+        # every id the file names (a valid line, whatever became of it): a row
+        # whose id is here and whose session the host lacks reads "the file but
+        # not the host", not "neither"
+        file_ids = sorted(listed)
         listing = {}
-        for has_prompt in (False, True):
-            for one in self.list_sessions(instance=inst, has_prompt=has_prompt):
-                listing[one.session_id] = one
+        for archived in (False, True):
+            for has_prompt in (False, True):
+                for one in self.list_sessions(instance=inst,
+                                              has_prompt=has_prompt,
+                                              archived=archived):
+                    listing[one.session_id] = one
         table = {}
         for row in self.conn.execute(
                 "SELECT sid, name, lease_id FROM sessions").fetchall():
@@ -1615,17 +1705,22 @@ class SessionHost:
         for sid, one in sorted(listing.items()):
             if sid in table or sid in file_ids:
                 continue
+            if session_import.check_name(one.title) is not None:
+                # a session the naming rule does not make is no lane's: it is
+                # named by its own ledger (`lane_view`), never as a stray here
+                continue
             named.append({"session_id": sid, "name": one.title,
                           "where": "the host but neither the file nor the "
                                    "table",
                           "lease_id": one.lease_id})
         return {"imported": imported["imported"],
                 "skipped": imported["skipped"],
-                "unreadable": imported["unreadable"],
+                "unreadable": unreadable + imported["unreadable"],
                 "rejected": rejected,
                 "named": named,
-                "counts": {"file": len([one for one in file_ids if one]),
-                           "table": len(table), "host": len(listing)}}
+                "instance": inst.server_id,
+                "counts": {"file": len(listed), "table": len(table),
+                           "host": len(listing)}}
 
     # -- a wake is a start too --------------------------------------------
     def wake(self, sid, text, prompt_id, *, lane, slot_key, lease_id,

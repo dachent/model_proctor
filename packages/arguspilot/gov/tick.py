@@ -576,6 +576,10 @@ class Governor:
         report.standing = standing_rules.read(self, report, at=report.at)
         import plan_pause
         report.plan_pause = plan_pause.stage(self, report, at=report.at)
+        # SES-1: the handover list is taken over **before** anything reads the
+        # sessions table (the turn end and the dispatch): the row a handover
+        # created exists before a wake or a stop looks for it
+        report.bootstrap = self._bootstrap(report)
         # the turn end runs **before** the dispatch: a turn's own record decides
         # what the lane is told once, and a turn the scan has not seen gets no
         # wake this tick (one answer per ended turn, decided in one place)
@@ -592,7 +596,6 @@ class Governor:
                                                           at=report.at)
         report.bar = self._bar(report)
         report.sweep = self._sweep()
-        report.bootstrap = self._bootstrap(report)
         report.sessions = self._sessions(report)
         report.asks = self._asks(report)
         report.closing = closing.stage(self, report, at=report.at)
@@ -1145,6 +1148,12 @@ class Governor:
                             "cut", "code")},
                    "dispatch": report.dispatch.get("state"),
                    "sweep": report.sweep.get("state"),
+                   # SES-1: the handover list's one act (or its closed state),
+                   # with its findings: the answer is in the tick's own record
+                   "bootstrap": {key: report.bootstrap.get(key) for key in
+                                 ("state", "code", "digest", "instance",
+                                  "imported", "skipped", "rejected",
+                                  "unreadable", "named")},
                    "sessions": len(report.sessions),
                    "pages": len(report.pages),
                    "bytecode": report.env,
@@ -1346,7 +1355,7 @@ class Governor:
         return named
 
     def _bootstrap(self, report):
-        """SES-1: the handover list, imported once, before the sessions stage.
+        """SES-1: the handover list, taken over once, **before** the dispatch.
 
         The file is the caller's (`state/bootstrap.json`); this method only gives
         it the tick's one boundary, so a fault is named in the record and the
