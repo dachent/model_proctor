@@ -20,8 +20,10 @@ version is what is checked, and that limit is stated in the report rather than
 papered over.
 
 CLI:
-  python core/preflight.py [--lock PATH] [--observed PATH] [--json]
+  python core/preflight.py [--lock PATH] [--json]
 Exit 0 = all four match; 4 = refused (every problem printed); 2 = bad usage.
+The readings are always taken from this machine; there is no option that lets a
+caller state them (r49). A test injects them through `check(lock, observed)`.
 
 Stdlib only, Python 3.10.
 """
@@ -286,8 +288,6 @@ def main(argv=None):
     argv = sys.argv[1:] if argv is None else list(argv)
     parser = argparse.ArgumentParser(description="Refuse launch on a version mismatch.")
     parser.add_argument("--lock", default=None, help="versions.lock.json to check")
-    parser.add_argument("--observed", default=None,
-                        help="a JSON file of readings instead of probing this machine")
     parser.add_argument("--json", action="store_true", help="print the report as JSON")
     args = parser.parse_args(argv)
     try:
@@ -295,16 +295,11 @@ def main(argv=None):
     except LockRefused as exc:
         problems = exc.problems
     else:
-        if args.observed:
-            try:
-                observed = json.loads(Path(args.observed).read_text(encoding="utf-8"))
-            except (OSError, ValueError) as exc:
-                problems = [f"observed: {args.observed} cannot be read: {exc}"]
-            else:
-                problems = check(lock, observed)
-        else:
-            observed = observe_all()
-            problems = check(lock, observed)
+        # r49 (RUN-1#3, RUN-5#1): the command measures this machine. A reading
+        # handed in by the caller is not a measurement, and the seam tests use
+        # is the function's `check(lock, observed)` -- never a command option.
+        observed = observe_all()
+        problems = check(lock, observed)
     report = {"ok": not problems, "problems": problems,
               # The refusal's code, beside the same problems and exit code: a
               # seed in docs/controls/registry names it (CTL-1 R11).

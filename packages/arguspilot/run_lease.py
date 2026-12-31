@@ -337,7 +337,11 @@ def start(argv, *, kind, owner, ttl_seconds=None, config=None, db=None, tree=Non
           limits=None, target=None, observed=None, lock=None, environ=None,
           store=None, child_log=None, sandbox_root=None, perf_claim_id=None,
           perf_statement=None):
-    """Gate, lease, brief, child, record, release. Returns the run's report."""
+    """Gate, lease, brief, child, record, release. Returns the run's report.
+
+    `observed` is a readings mapping for a test or a CI node: a CLI invocation
+    never takes one (r49) — the shipped command measures this machine.
+    """
     try:
         return _start(argv, kind=kind, owner=owner, ttl_seconds=ttl_seconds,
                       perf_claim_id=perf_claim_id,
@@ -801,7 +805,6 @@ def main(given=None):
     runner.add_argument("--session-id", default=None)
     runner.add_argument("--output", default=None)
     runner.add_argument("--limit", action="append", default=[])
-    runner.add_argument("--observed", default=None)
     runner.add_argument("--lock", default=None,
                         help="versions.lock.json: the file that gates the run "
                              "and says what the child may run with (RUN-1, RUN-4)")
@@ -888,13 +891,14 @@ def main(given=None):
                 raise brief_mod.BriefRefused(
                     "brief_unreadable",
                     f"{args.brief_file}: {type(exc).__name__}: {exc}") from None
-        observed = launch_gate.readings(args.observed) if args.observed else None
+        # r49 (RUN-1#3, RUN-5#1): the start measures this machine; the readings
+        # are `start(observed=...)`, the function seam, never a CLI option.
         report = start(argv, kind=args.kind, owner=args.owner,
                        ttl_seconds=args.ttl_seconds, config=args.config,
                        db=args.db, tree=args.tree, out=args.out,
                        brief_text=brief_text, session_id=args.session_id,
                        output_file=args.output, limits=limits,
-                       target=args.target, observed=observed, lock=args.lock,
+                       target=args.target, lock=args.lock,
                        child_log=args.child_log, sandbox_root=args.sandbox,
                        perf_claim_id=args.perf_claim,
                        perf_statement=args.perf_statement)
