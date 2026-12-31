@@ -65,6 +65,7 @@ import gate_base  # noqa: E402
 import interfaces as ifc  # noqa: E402
 import paths as paths_module  # noqa: E402
 import release as release_module  # noqa: E402
+import store_upgrade  # noqa: E402
 
 INTERFACE = "Install"
 MANIFEST_NAME = "release-manifest.json"
@@ -454,11 +455,34 @@ def write_config(root, folder, at=None, family="kimi-code",
         Path(body[key]).parent.mkdir(parents=True, exist_ok=True)
         if key != "db":
             Path(body[key]).mkdir(parents=True, exist_ok=True)
+    if _store_step("write_config", lambda: store_upgrade.older(body["db"]),
+                   None):
+        # LED-2#2: a store of an earlier schema is not opened here and nothing
+        # is written to it. It stays the store in force until a later release's
+        # tick has proven the migrated copy; `store_upgrade` records the switch
+        # on the same decision and the record on the copy, not on this file.
+        pass
+    else:
+        _record_no_incident_source(body["db"], folder)
+    where = config_path(root)
+    where.parent.mkdir(parents=True, exist_ok=True)
+    path = where
+    temporal = path.with_suffix(".json.tmp")
+    temporal.write_text(json.dumps(body, indent=2, sort_keys=True) + chr(10),
+                        encoding="utf-8")
+    os.replace(str(temporal), str(path))
+    return str(path)
+
+
+def _record_no_incident_source(db, folder):
+    """Open `db` (a fresh one is created) and record that nothing was imported.
+
+    A fresh store is "unmigrated" and the gate refuses every outbound write from
+    it. The installer runs as the owner (S7a), so it records the one fact a
+    machine with no incidents.json has to state: there was nothing to import.
+    """
     import state_schema
-    store = state_schema.open_control(body["db"], create=True)
-    # A fresh store is "unmigrated" and the gate refuses every outbound write
-    # from it. The installer runs as the owner (S7a), so it records the one fact
-    # a machine with no incidents.json has to state: there was nothing to import.
+    store = state_schema.open_control(db, create=True)
     try:
         import incidents_migrate
         import incidents_store as incidents_store_module
@@ -481,14 +505,6 @@ def write_config(root, folder, at=None, family="kimi-code",
                 "absent" % (type(exc).__name__, str(exc)[:300])) from None
     finally:
         store.close()
-    where = config_path(root)
-    where.parent.mkdir(parents=True, exist_ok=True)
-    path = where
-    temporal = path.with_suffix(".json.tmp")
-    temporal.write_text(json.dumps(body, indent=2, sort_keys=True) + chr(10),
-                        encoding="utf-8")
-    os.replace(str(temporal), str(path))
-    return str(path)
 
 
 def _settings_block(value):
@@ -1338,7 +1354,13 @@ def _finish_ready(record, root, sha, principal, first_tick, at=None):
         else:
             record.update(_point(str(root), sha, current, at=at))
     else:
-        return record                    # installed, authorized, nothing owed
+        if not first_tick:
+            return record                # installed, authorized, nothing owed
+        owed = _store_step("prepare", lambda: store_upgrade.record(root), record)
+        older = _store_step("prepare", lambda: store_upgrade.older(
+            _config_store(root)), record)
+        if owed is None and not older:
+            return record                # installed, authorized, nothing owed
     record["task"] = task_definition(final, principal)
     record["definition"] = _write_definition(root, record["task"])
     return _maybe_first_tick(record, root, sha, principal, first_tick, at)
@@ -1439,14 +1461,33 @@ def run_first_tick(root, revision, definition, at=None):
 
 def _maybe_first_tick(record, root, sha, principal, first_tick, at=None):
     """One tick from the new release; a tick that did not complete authorizes
-    nothing and the folder stays (P4)."""
+    nothing and the folder stays (P4).
+
+    A store of an earlier schema is carried across first (LED-2#2): the tick of
+    the new release reads a **migrated copy**, and the store in force is replaced
+    only on the same completed tick that ends the standing switch — so the
+    release and the store can never come apart.
+    """
     if not first_tick:
         return record
-    tick = run_first_tick(root, sha, record["task"], at=at)
+    store = _config_store(root)
+    plan = _store_step("prepare", lambda: store_upgrade.prepare(
+        root, store, revision=sha, at=at), record)
+    task = record["task"]
+    if plan is not None and not plan["switched"]:
+        config = store_upgrade.upgrade_config(root, plan["copy"])
+        _record_no_incident_source(str(plan["copy"]), Path(record["folder"]))
+        task = task_definition(record["folder"], principal, config=config)
+        record["store"] = {"from": plan["from"], "to": plan["to"],
+                           "copy": str(plan["copy"]), "config": str(config)}
+    tick = run_first_tick(root, sha, task, at=at)
     record["first_tick"] = tick
     if tick["completed"]:
         record["state"] = ("upgraded" if record.get("previous") is not None
                            else "installed")
+        record["store_switch"] = _store_step("complete", lambda:
+                                            store_upgrade.complete(root, store),
+                                            record)
         _write_switch(root, sha, (record.get("pointed") or {}).get("previous"),
                       switched=True, at=at)
         return record
@@ -1460,8 +1501,45 @@ def _maybe_first_tick(record, root, sha, principal, first_tick, at=None):
     record.update(state="rolled_back", rolled_back=True,
                   authorized=authorized(str(root)), exit_code=4,
                   why="the release's first tick did not complete")
+    record["store_switch"] = _store_step("rollback", lambda:
+                                         store_upgrade.rollback(root, store),
+                                         record)
     _write_switch(root, sha, back, switched=False, at=at)
     return record
+
+
+def _store_step(call, action, record):
+    """One `store_upgrade` step, its refusal by name (`store_unreadable` too).
+
+    A store that cannot be read is a refusal, never "nothing to migrate": the
+    installer says which call refused and on what.
+    """
+    try:
+        return action()
+    except store_upgrade.StoreRefused as exc:
+        raise InstallRefused("store_upgrade", exc.code,
+                             "%s: %s" % (call, exc.detail), record=record
+                             ) from None
+
+
+def _config_store(root):
+    """The store the configuration in force names: `db` from `config.json`.
+
+    The configuration is where the install put the store (`--state-root` is
+    honoured there), so the switch is made on that file and not on a guess.
+    """
+    path = config_path(root)
+    try:
+        body = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise InstallRefused("store_upgrade", ifc.SCHEMA_REFUSED,
+                             "%s cannot be read (%s): the store in force is "
+                             "unknown" % (path, type(exc).__name__)) from None
+    db = body.get("db") if isinstance(body, dict) else None
+    if not isinstance(db, str) or not db:
+        raise InstallRefused("store_upgrade", ifc.SCHEMA_REFUSED,
+                             "%s names no store" % (path,))
+    return Path(db)
 def _standing_switch(root, strict=False):
     """The switch standing at `root`: a pointed release nobody confirmed yet.
 
@@ -1525,10 +1603,13 @@ def confirm(root, revision, report=None, at=None):
             % (authorized(str(root)), revision))
     ran = _report(report) if report is not None else None
     completed = _completed_tick(ran, revision)
+    store = _config_store(root)
     if completed and state["ready"]:
+        switch = _store_step("complete", lambda: store_upgrade.complete(
+            root, store), {})
         return {"switched": True, "rolled_back": False, "revision": revision,
                 "previous": body.get("previous"), "tick": ran["tick"],
-                "at": _stamp(at)}
+                "store_switch": switch, "at": _stamp(at)}
     back = body.get("previous")
     if back is not None:
         _authorize(str(root), back)
@@ -1537,6 +1618,9 @@ def confirm(root, revision, report=None, at=None):
               "why": "; ".join(state["why"]) or
                      "the tick did not complete on the new revision",
               "at": _stamp(at)}
+    record["store_switch"] = _store_step("rollback", lambda:
+                                         store_upgrade.rollback(root, store),
+                                         record)
     _write_switch(root, revision, back, switched=False, at=at)
     return record
 

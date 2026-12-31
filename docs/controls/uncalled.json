@@ -44,10 +44,6 @@
       "group": "B",
       "why": "query helper for assignment nonce inspection"
     },
-    "core/backup.py::change_schema": {
-      "group": "A",
-      "why": ""
-    },
     "core/backup.py::rebuild_table": {
       "group": "A",
       "why": ""
