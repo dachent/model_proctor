@@ -719,6 +719,28 @@ def _cells(block: str):
     return [cell.strip() for cell in block.strip().strip("|").split("|")]
 
 
+def _cut_column(held: str, number: int):
+    """The cut column's index in the table this row belongs to, or None.
+
+    The header is the last `|` line above the row that the next line underlines
+    with a separator; a table with no such line, or a header naming no cut
+    column, has none.
+    """
+    lines = held.splitlines()
+    for i in range(number - 2, -1, -1):
+        line = lines[i]
+        if not line.lstrip().startswith("|"):
+            return None
+        under = lines[i + 1] if i + 1 < len(lines) else ""
+        marks = set(under.strip().strip("|").replace("|", "").strip())
+        if marks and marks <= set("-: "):
+            for index, cell in enumerate(_cells(line)):
+                if "cut" in cell.lower():
+                    return index
+            return None
+    return None
+
+
 def _own_label(block: str, kind: str):
     """The label the block gives itself: a row's first id-bearing cell, a
     record's `part:` line. None when it gives none."""
@@ -822,6 +844,17 @@ def _quote_state(held: str, words: str, part_id: str, row: str, review: str):
         return None, "the row's verdict cell carries no accepting verdict"
     if kind == "record" and Path(review).name.startswith("second-"):
         return READ, "a second reader's record is a reading: nobody ran it"
+    column = _cut_column(held, number) if kind == "row" else None
+    if column is not None:
+        cells = _cells(block)
+        cell = cells[column] if len(cells) > column else ""
+        plain = cell.strip().strip("`*_ ").strip(".").lower()
+        if NEGATED_CUT.search(cell):
+            plain = ""
+        if plain and plain not in ("none", "-", "\u2014", "\u2013", "n/a",
+                                   "not measured"):
+            return CHECKED, None
+        return READ, "the cut column says none or no cut: a reading, not a check"
     if CUT.search(NEGATED_CUT.sub(" ", block)) is None:
         return READ, "the row names no cut: a reading, not a check"
     return CHECKED, None

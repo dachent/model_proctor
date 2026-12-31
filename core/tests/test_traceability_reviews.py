@@ -278,8 +278,8 @@ class QuotingTight(unittest.TestCase):
         self.assertEqual(state, tr.SHOWN_NAMED)
 
     def test_the_words_no_cut_are_not_a_cut(self):
-        row = ("| part A#1 | the clause | no cut was made here | `FAILED` | "
-               "**PROVEN** |")
+        row = ("| part A#1 | the clause | `core/x.py::T.m` | no cut was made "
+               "here | **PROVEN** |")
         text = self.HEADER + "\n" + self.SEP + "\n" + row + "\n"
         state, why = self.state(text, row, "the row at rev.md:3")
         self.assertEqual(state, tr.READ)
@@ -307,6 +307,45 @@ class QuotingTight(unittest.TestCase):
         text = self.HEADER + "\n" + self.SEP + "\n" + row + "\n"
         state, why = self.state(text, row, "the row at rev.md:3")
         self.assertEqual((state, why), (tr.CHECKED, ""))
+
+
+class CutColumn(unittest.TestCase):
+    """n112: a table that names a cut column is read by that column.
+
+    A non-empty cut cell other than "none", a dash or "not measured" IS the cut,
+    whatever words it uses; a table without such a column keeps the word rule.
+    """
+
+    REF = Quoting.REF
+    SEP = Quoting.SEPARATOR
+
+    def state(self, review_text, words, row, at="A", index=1, name="rev.md"):
+        return Quoting.state(self, review_text, words, row, at=at, index=index,
+                             name=name)
+
+    def test_a_cut_column_with_prose_is_a_cut(self):
+        header = "| part | text | node | cut | red line | verdict |"
+        row = ("| part A#1 | a clause of the plan | `core/x.py:1` | disable the "
+               "gate in wiring | `FAILED` | **PROVEN** |")
+        text = header + "\n" + self.SEP + "\n" + row + "\n"
+        state, why = self.state(text, row, "the row at rev.md:3")
+        self.assertEqual((state, why), (tr.CHECKED, ""))
+
+    def test_an_empty_cut_cell_is_a_reading_even_with_the_word_cut_in_the_red_line(self):
+        header = "| part | text | node | cut | red line | verdict |"
+        row = ("| part A#1 | a clause of the plan | `core/x.py:1` | none | the "
+               "cut was not needed; the node asserts it | **AGREE** |")
+        text = header + "\n" + self.SEP + "\n" + row + "\n"
+        state, why = self.state(text, row, "the row at rev.md:3")
+        self.assertEqual(state, tr.READ)
+
+    def test_a_table_without_a_cut_column_keeps_the_word_rule(self):
+        header = "| part | text | node | result | verdict |"
+        row = ("| part A#1 | a clause of the plan | `core/x.py:1` | the node "
+               "asserts it | **AGREE** |")
+        text = header + "\n" + self.SEP + "\n" + row + "\n"
+        state, why = self.state(text, row, "the row at rev.md:3")
+        self.assertEqual(state, tr.READ)
 
 
 if __name__ == "__main__":
