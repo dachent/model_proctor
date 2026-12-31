@@ -206,7 +206,7 @@ def _seen(view, account):
 
 
 def approve_one(host, read, verdict, *, writer=None, outcome_path=None,
-                settle=None, account=None):
+                settle=None, account=None, grant_register=None):
     """The whole act, in the order the rules fix; nothing is written on doubt."""
     if read is None or getattr(read, "pr", None) is None:
         return record(outcome_path, Attempt(
@@ -217,7 +217,7 @@ def approve_one(host, read, verdict, *, writer=None, outcome_path=None,
         with _act(writer, settle):
             return _approve(host, read, verdict, writer=writer,
                             outcome_path=outcome_path, settle=settle,
-                            account=account)
+                            account=account, grant_register=grant_register)
     except Exception as exc:                       # noqa: BLE001 - the act's own
         return record(outcome_path, Attempt("unknown", "", pr.head_sha,
                                             (_act_refusal(exc),),
@@ -225,7 +225,7 @@ def approve_one(host, read, verdict, *, writer=None, outcome_path=None,
 
 
 def _approve(host, read, verdict, *, writer=None, outcome_path=None,
-             settle=None, account=None):
+             settle=None, account=None, grant_register=None):
     """The approval's body: the check, the look-up and the send, under one act."""
     cfg_account = account if isinstance(account, str) else ""
     pr = read.pr
@@ -303,6 +303,38 @@ def _approve(host, read, verdict, *, writer=None, outcome_path=None,
 
     def call(gated, intent_key):
         return gated.approve(int(pr.number), head, intent_key)
+
+    grant = getattr(verdict, "grant", None)
+    if grant:
+        # AUT-1#2: the exception is spent once, here, before the send. The same
+        # act may go on under its own action id (a crash after the spend); a
+        # second merge, on this or another head, may not.
+        if grant_register is None:
+            return record(outcome_path, Attempt(
+                "refused", key, head,
+                (refusal.make("grant_unread", pr.number,
+                              "no grant register was handed in, so no grant can "
+                              "be spent"),), host_says(read)))
+        try:
+            held = grant_register.grant(str(grant["grant_id"]))
+            if held.consumed_at is None:
+                grant_register.consume_grant(
+                    str(grant["grant_id"]), key,
+                    "grant:%s:consume:%s" % (grant["grant_id"], key))
+            elif str(held.action_id or "") != key:
+                return record(outcome_path, Attempt(
+                    "refused", key, head,
+                    (refusal.make("grant_consumed", pr.number,
+                                  "the grant was spent by another act"),),
+                    host_says(read)))
+        except Exception as exc:                   # noqa: BLE001 - named
+            code = getattr(exc, "code", None) or ifc.ADAPTER_UNKNOWN
+            return record(outcome_path, Attempt(
+                "refused", key, head,
+                (refusal.make("grant_unread", pr.number,
+                              "the grant could not be read or spent (%s: %s)"
+                              % (code, str(exc)[:200])),),
+                host_says(read)))
 
     try:
         delivery = writer.send(host, call, kind="approval",

@@ -3133,6 +3133,50 @@
       "reason": "the seed needs a repository with two commits and an evidence folder; core/seed_runner.py's build_tree cannot make one"
     },
     {
+      "id": "s10-ab-shared-state-unsafe",
+      "requirement": "AB-1",
+      "module": "core/ab_files.py",
+      "owner_step": "S10",
+      "codes": [
+        "state_unsafe"
+      ],
+      "acceptance_test": "core/tests/test_ab_shared_state.py::Guards::test_a_relative_path",
+      "reason": "the seed needs a repository with two commits and an evidence folder; core/seed_runner.py's build_tree cannot make one"
+    },
+    {
+      "id": "s10-ab-restore-unproven",
+      "requirement": "AB-1",
+      "module": "core/ab_files.py",
+      "owner_step": "S10",
+      "codes": [
+        "restore_unproven"
+      ],
+      "acceptance_test": "core/tests/test_ab_shared_state.py::Stage::test_a_before_b_without_a_taken_state_is_refused",
+      "reason": "the seed needs a repository with two commits and an evidence folder; core/seed_runner.py's build_tree cannot make one"
+    },
+    {
+      "id": "s10-ab-snapshot-changed",
+      "requirement": "AB-1",
+      "module": "core/ab_files.py",
+      "owner_step": "S10",
+      "codes": [
+        "snapshot_changed"
+      ],
+      "acceptance_test": "core/tests/test_ab_shared_state.py::Stage::test_a_restore_that_cannot_finish_leaves_the_snapshot_and_refuses_b",
+      "reason": "the seed needs a repository with two commits and an evidence folder; core/seed_runner.py's build_tree cannot make one"
+    },
+    {
+      "id": "s10-ab-restore-failed-state",
+      "requirement": "AB-1",
+      "module": "core/ab_files.py",
+      "owner_step": "S10",
+      "codes": [
+        "restore_failed"
+      ],
+      "acceptance_test": "core/tests/test_ab_shared_state.py::Collected::test_a_state_with_no_restore_record_is_not_restored",
+      "reason": "the seed needs a repository with two commits and an evidence folder; core/seed_runner.py's build_tree cannot make one"
+    },
+    {
       "id": "s10-ab-stale-a",
       "requirement": "AB-1",
       "module": "packages/arguspilot/ab_spec.py",

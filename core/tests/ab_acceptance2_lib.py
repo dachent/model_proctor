@@ -26,6 +26,9 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 CORE = Path(os.environ.get("AB_CORE") or HERE.parent).resolve()
 TOOL = CORE / "sprint_ab.py"
+if str(CORE) not in sys.path:
+    sys.path.insert(0, str(CORE))
+import ab_files  # noqa: E402 - the shared state's own acts (AB-1#9)
 WORKERS = 2
 LIMIT_S = 60
 ENV = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
@@ -332,6 +335,18 @@ class Scene:
     def _write(path, data):
         path.write_text(json.dumps(data), encoding="utf-8")
         return str(path)
+    def _shared_state(self):
+        """The state the arms share: taken by the product before A, put back (AB-1#9)."""
+        state = self.dir / "shared-state"
+        state.mkdir()
+        (state / "ledger.txt").write_text("before A\n", encoding="utf-8")
+        snapshot = self.dir / "shared-snapshot"
+        ab_files.take_state(state, snapshot, self.repo.path)
+        (state / "ledger.txt").write_text("A wrote here\n", encoding="utf-8")
+        (state / "cache.bin").write_bytes(b"a run's leftovers")
+        ab_files.restore_state(state, snapshot, self.repo.path)
+        return {"path": str(state), "snapshot": str(snapshot)}
+
     def write(self):
         """Every file of the evidence; the path of the spec."""
         self.dir = Path(tempfile.mkdtemp(prefix="s-", dir=self.repo.dir))
@@ -361,7 +376,8 @@ class Scene:
             "sprint": self.sprint,
             "repo": {"path": str(repo.path), "base_ref": repo.shas[self.base],
                      "head_ref": repo.shas[self.head]},
-            "admission": {"main_ref": repo.shas[self.base]}, "shared_state": {"ok": True},
+            "admission": {"main_ref": repo.shas[self.base]},
+            "shared_state": self._shared_state(),
             "host": {"runs": self._write(self.dir / "runs.json",
                                          self._host_files(self.dir / "attempts")),
                      "attempts": str(self.dir / "attempts"),
