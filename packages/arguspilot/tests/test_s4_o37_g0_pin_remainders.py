@@ -178,5 +178,63 @@ class A1ProtectedBase(TickCase):
         self.assertEqual(refused[0]["subject"], "manifest", refused[0])
 
 
+class A2Tick(TickCase):
+    """AA-2: a protected base the host does not hold is held, not free."""
+
+    def test_a_protected_base_the_host_does_not_hold_holds_the_lane(self):
+        self.seed_base({})
+        del self.state_doc.branches["main"]
+        report = self.run_tick()
+        self.assertEqual(self.started(report), [], report.dispatch)
+        refused = self.refused(report)
+        self.assertEqual(len(refused), 1, report.dispatch)
+        self.assertEqual(refused[0]["code"], "scope_ruling_missing", refused[0])
+        self.assertEqual(refused[0]["subject"], "manifest", refused[0])
+        self.assertIn("main", refused[0]["detail"], refused[0])
+
+
+class A2RefAbsence(unittest.TestCase):
+    """AA-2: a ref the host does not hold is held, on both shipped hosts.
+
+    `g0_pin.unpinned` treated every 404 of the path's history as "the branch
+    holds no manifest", so a misspelled or removed base ref (`origin/main`,
+    `no-such-branch`) answered `free`. The branch's absence is a different
+    answer: the base cannot be read, so the store is held.
+    """
+
+    def setUp(self):
+        import hosts
+        self.hosts = hosts
+        self.state = platform_double.platform()
+        self.github = hosts.GitHubHost(platform_double.github(self.state), REPO)
+        self.bitbucket = hosts.BitbucketHost(
+            platform_double.bitbucket(self.state), REPO, principal="gov-bot")
+
+    def test_a_ref_the_host_does_not_hold_is_held_on_github(self):
+        for ref in ("origin/main", "no-such-branch"):
+            verdict, why = g0_pin.unpinned(self.github, ref)
+            self.assertEqual(verdict, "held", (ref, why))
+            self.assertIn(ref, why)
+
+    def test_a_ref_the_host_does_not_hold_is_held_on_bitbucket(self):
+        for ref in ("origin/main", "no-such-branch"):
+            verdict, why = g0_pin.unpinned(self.bitbucket, ref)
+            self.assertEqual(verdict, "held", (ref, why))
+            self.assertIn(ref, why)
+
+    def test_a_real_404_is_held(self):
+        def not_there(method, url, headers, payload):
+            return self.hosts.Reply(404, b'{"message": "Not Found"}')
+        host = self.hosts.GitHubHost(not_there, REPO)
+        verdict, why = g0_pin.unpinned(host, "origin/integration/s1")
+        self.assertEqual(verdict, "held", why)
+        self.assertIn("origin/integration/s1", why)
+
+    def test_an_existing_ref_without_the_manifest_is_still_free(self):
+        for host in (self.github, self.bitbucket):
+            verdict, why = g0_pin.unpinned(host, BASE_REF)
+            self.assertEqual(verdict, "free", why)
+
+
 if __name__ == "__main__":
     unittest.main()

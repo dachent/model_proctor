@@ -160,6 +160,31 @@ def _not_found(exc):
         getattr(exc, "code", None) == ifc.KEY_LOOKUP_MISSING
 
 
+def _exists(host, ref):
+    """The held answer when the host does not hold `ref`, or None.
+
+    A 404 for the ref itself is the host stating that the branch is not there
+    -- not that the branch holds no manifest. The two answers differ (doubt
+    about the base versus a stated absence of the path), so the ref resolves
+    before its path history is read.
+    """
+    read = getattr(host, "read_head", None)
+    if not callable(read):
+        return None
+    try:
+        read(str(ref))
+    except Exception as exc:                   # noqa: BLE001 - absence or doubt
+        if _not_found(exc):
+            return ("held", "the ref %r does not exist at the host: a store "
+                            "with no G0 pin cannot tell whether it holds the "
+                            "owner's manifest" % (ref,))
+        return ("held", "the ref %r cannot be read (%s): a store with no G0 "
+                        "pin cannot tell whether it holds the owner's manifest"
+                        % (ref, getattr(exc, "code", None)
+                           or type(exc).__name__))
+    return None
+
+
 def _tip(host, ref):
     """The manifest at `ref`'s tip: held when there, free when stated absent."""
     try:
@@ -193,6 +218,9 @@ def at_tip(host, ref):
         return ("held", "the store holds no G0 pin and no code host or ref is "
                         "stated, so whether the protected base holds the "
                         "owner's manifest cannot be read")
+    doubt = _exists(host, ref)
+    if doubt is not None:
+        return doubt
     return _tip(host, str(ref))
 
 
@@ -213,6 +241,9 @@ def unpinned(host, ref):
         return ("held", "the store holds no G0 pin and the target states no code "
                         "host or no base ref, so whether the base holds the "
                         "owner's manifest cannot be read")
+    doubt = _exists(host, ref)
+    if doubt is not None:
+        return doubt
     history = getattr(host, "first_commit_with_path", None)
     if callable(history):
         try:
