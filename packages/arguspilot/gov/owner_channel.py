@@ -125,7 +125,7 @@ def accounts(governor):
             str(code.get("host") or "") if isinstance(code, Mapping) else "")
 
 
-def own_account(governor, channel="tracker"):
+def own_account(governor, channel="tracker", ticket=None):
     """The account the governor itself writes as, on this channel, or "".
 
     Stated by the platform, not by us: the governor wrote a page, the store holds
@@ -148,6 +148,19 @@ def own_account(governor, channel="tracker"):
         except Exception:                      # noqa: BLE001 - unknown, not a guess
             continue
         for comment in thread or ():
+            if str(getattr(comment, "comment_id", "")) in ids:
+                author = str(getattr(comment, "author_id", "") or "")
+                if author:
+                    return author
+    if ticket:
+        # AUT-3#1: the ticket's own thread states the same author a page on an
+        # item does; a ticket with no item waiting still lets the platform say
+        # whose words are ours
+        try:
+            thread = list(governor.tracker.read_comments(ticket) or ())
+        except Exception:                      # noqa: BLE001 - unknown, not a guess
+            return ""
+        for comment in thread:
             if str(getattr(comment, "comment_id", "")) in ids:
                 author = str(getattr(comment, "author_id", "") or "")
                 if author:
@@ -320,7 +333,9 @@ def owner_comments(governor, ticket):
     tracker_owner = accounts(governor)[0]
     if not tracker_owner:
         return []
-    if channel_state(governor, "tracker") != "ok":
+    mine = own_account(governor, "tracker", ticket=ticket)
+    if not mine or mine.lower() == tracker_owner.lower():
+        # unknown, or one login for both: no owner act is taken
         return []
     own = _own_comments(governor)
     try:
