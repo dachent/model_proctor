@@ -469,6 +469,38 @@ class ConditionMet(Base):
         self.tick(self.gov)
         self.assertEqual(self.ruling()["condition_evidence"], EVIDENCE)
 
+    def test_an_unreadable_thread_holds_the_ruling_open_and_names_it(self):
+        tracker = self.gov._raw_tracker
+        readable = tracker.read_comments
+
+        def unreadable(key):
+            if key == "PROJ-3":
+                raise RuntimeError("the tracker is down")
+            return readable(key)
+
+        tracker.read_comments = unreadable
+        try:
+            self.submit("condition-met", "--ruling", RULING, "--source",
+                        "jira:comment:1601", "--evidence", EVIDENCE,
+                        "--ticket", "PROJ-3")
+            self.tick(self.gov)
+        finally:
+            tracker.read_comments = readable
+        answers = self.answers(self.gov, "condition-met")
+        self.assertEqual(answers[-1]["answer"].get("code"), "adapter_unknown",
+                         answers[-1])
+        self.assertIn("PROJ-3", answers[-1]["answer"].get("payload", {}).get(
+            "detail", ""), answers[-1])
+        self.assertFalse(self.ruling()["condition_met_at"],
+                         "an unreadable thread met the condition")
+
+        source = self.comment(self.gov, "%s: the condition is met: %s"
+                              % (RULING, EVIDENCE), "1602", ticket="PROJ-3")
+        self.submit("condition-met", "--ruling", RULING, "--source", source,
+                    "--evidence", EVIDENCE, "--ticket", "PROJ-3")
+        self.tick(self.gov)
+        self.assertEqual(self.ruling()["condition_evidence"], EVIDENCE)
+
     def test_a_crash_inside_the_act_leaves_the_ruling_open_and_the_second_tick_records_once(self):
         import definitional
         source = self.comment(self.gov, "%s: the condition is met: %s"

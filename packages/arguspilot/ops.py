@@ -856,9 +856,6 @@ def submit(state_root, verb, *, sid=DEFAULT_SID, scope=None, ticket=None,
                 "a %s decision needs %s and reason"
                 % (decision, "the owner's comment" if decision == "active"
                    else "the operator's name"))
-    if verb == "condition-met" and not str(payload.get("evidence") or "").strip():
-        raise OpsRefused("submit", "argument_missing",
-                         "a condition is met with its evidence named")
     root = _state(state_root)
     spool = Path(spool_root) if spool_root else root / "spool"
     if scope:
