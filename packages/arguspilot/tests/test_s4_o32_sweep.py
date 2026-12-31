@@ -521,6 +521,33 @@ class Q6Restore(SweepCase):
                             for row in report["named"]), report)
 
 
+class Q7Bound(SweepCase):
+    """Q-7: the bound is "more than the limit", not "the limit"."""
+
+    def test_the_repository_bound_is_more_than_the_limit(self):
+        import sweep_classes
+        governor = self.world()
+        wt = Path(os.environ["BVH_PATH_WT"])
+        saved = sweep_classes.GIT_LIMIT
+        sweep_classes.GIT_LIMIT = 3
+        self.addCleanup(setattr, sweep_classes, "GIT_LIMIT", saved)
+        at_limit = folder(wt, "three-repos")
+        for index in range(3):
+            make_repo(at_limit / ("r%d" % index),
+                      remote=make_remote(self.base, "r-at-%d" % index))
+        over = folder(wt, "four-repos")
+        for index in range(4):
+            make_repo(over / ("r%d" % index))
+        old(at_limit)
+        old(over)
+        report = self.classes_of(governor)
+        self.assertFalse(at_limit.exists(), report)
+        self.assertIn(str(at_limit), moved_paths(report), report)
+        self.assertTrue(over.is_dir(), report)
+        self.assertIn("more than 3",
+                      " ".join(kept_details(report, over)), report)
+
+
 class Q2Trash(SweepCase):
     """Q-2: `.trash` is no entry — not planned, not counted against the cap."""
 

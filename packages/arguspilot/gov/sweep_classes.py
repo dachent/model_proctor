@@ -238,7 +238,7 @@ def _repositories(entry, deadline):
         if any(item.name.lower() == ".git" for item in items) \
                 or _is_bare(items):
             found.append(base)
-            if len(found) >= GIT_LIMIT:
+            if len(found) > GIT_LIMIT:
                 raise _TooMany()
         for item in items:
             if item.name.lower() == ".git":
