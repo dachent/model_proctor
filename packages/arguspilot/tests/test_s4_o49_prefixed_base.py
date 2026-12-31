@@ -36,7 +36,9 @@ if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
 
 import test_s4_o47_merge_owner_to_approval as bed  # noqa: E402
+import test_gov_item_receipts as kit  # noqa: E402
 import gov_kit  # noqa: E402
+import project_config  # noqa: E402
 
 import adapters  # noqa: E402
 import gov  # noqa: E402
@@ -50,6 +52,10 @@ REPO = bed.REPO
 HEAD = bed.HEAD
 LANE = bed.LANE
 TICKET = bed.TICKET
+CODE_OWNER = bed.CODE_OWNER
+GOVERNOR_ACCOUNT = bed.GOVERNOR_ACCOUNT
+SCOPE_TEXT = bed.SCOPE_TEXT
+OWNER_COMMENT = bed.OWNER_COMMENT
 
 
 def after_now(hours=10):
@@ -57,11 +63,48 @@ def after_now(hours=10):
             + timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-class Prefixed(bed.Bed):
-    """The O47 bed, with the target's (and the PR's) base spelled by the node."""
+class Prefixed(kit.Base):
+    """The O47 bed's world, with the target's base spelled by the node."""
 
     SPELLING = "origin/" + BASE
     PR_BASE = BASE
+
+    def project(self, dialect):
+        """The O47 project: jira's owner, the dialect's code host."""
+        return {
+            "schema": "bvh.project-config/v1",
+            "project_id": "proj-o49",
+            "tracker": {"kind": "jira", "url": "https://tracker.invalid",
+                        "project": "DEMO", "owner": "000000000000000000000001",
+                        "statuses": {"workable": ["In Progress", "CODING"],
+                                     "done": ["DONE"], "held": ["BLOCKED"]}},
+            "code": {"host": dialect, "repo": REPO,
+                     "owner": CODE_OWNER[dialect]},
+            "selection": {"keys": [TICKET]},
+            "plan_home": {"kind": "comment"},
+            "verification": {"trusted_commands": [["make"]]},
+            "settings": {"release_refs": []},
+            "policy": {},
+            "data_policy": {"scan": "secret-engine/v1", "fail_closed": True},
+        }
+
+    def write_project(self, dialect):
+        path = self.roots.tmp / ("project-o49-%s.json" % dialect)
+        path.write_text(json.dumps(self.project(dialect)), encoding="utf-8",
+                        newline="\n")
+        project_config.load(str(path))
+        return path
+
+    def bar_block(self, dialect, project_path):
+        return {"bases": [BASE], "refs": [BASE, "main"],
+                "accounts": {"agent": ["agent-bot"],
+                             "owner": [CODE_OWNER[dialect]],
+                             "governor": [GOVERNOR_ACCOUNT[dialect]]},
+                "account": GOVERNOR_ACCOUNT[dialect], "settle": 30,
+                "project": str(project_path)}
+
+    def tracker(self, one):
+        return kit.durable_tracker.JsonTracker(str(self.tracker_path))
 
     def governor_for(self, one, dialect, project_path, checkout=None):
         documents = [dict(gov_kit.TARGET, key="t-" + LANE, lane=LANE,
@@ -74,7 +117,7 @@ class Prefixed(bed.Bed):
             policy=gov_kit.TARGET["data_policy"],
             bar=self.bar_block(dialect, project_path),
             anchor_issue=TICKET,
-            anchor_author=bed.GOVERNOR_ACCOUNT[dialect])
+            anchor_author=GOVERNOR_ACCOUNT[dialect])
         if checkout is not None:
             body["repo_checkout"] = str(checkout)
         raw = (hosts.GitHubHost(platform_double.github(one), REPO,
@@ -96,9 +139,9 @@ class Prefixed(bed.Bed):
         return governor
 
     def make_world(self, dialect):
-        one, _numbers = bed.kit.platform(merged=(), opened=())
+        one, _numbers = kit.platform(merged=(), opened=())
         base_tree = one.trees[one.commits[one.branches[BASE]]["tree"]]
-        head_tree = one.trees[bed.kit.TREE]
+        head_tree = one.trees[kit.TREE]
         for rel in ("docs/ab/manifest.json", ".bvh/prepush.json",
                     ".github/workflows/suites.yml"):
             if rel in head_tree:
@@ -117,7 +160,7 @@ class Prefixed(bed.Bed):
                 [git, "rev-parse", "HEAD"], cwd=checkout, check=True,
                 capture_output=True, text=True, env=env,
                 timeout=300).stdout.strip()
-            one.commits[head] = {"tree": bed.kit.TREE,
+            one.commits[head] = {"tree": kit.TREE,
                                  "message": "the lane's change",
                                  "parents": [one.branches[BASE]]}
         one.branches["step/" + LANE] = head
@@ -129,7 +172,7 @@ class Prefixed(bed.Bed):
                             "")
         return one, number, head, checkout
 
-    def owner_comment(self, one, number, dialect, text, phone=bed.OWNER_COMMENT,
+    def owner_comment(self, one, number, dialect, text, phone=OWNER_COMMENT,
                       at=None):
         stamp = at or after_now(1)
         if dialect == "github":
@@ -183,7 +226,7 @@ class Prefixed(bed.Bed):
                                      checkout=checkout)
         register = governor.register()
         register.record_ruling(ifc.Ruling(
-            ruling_id="ruling-o49-scope", kind="scope", text=bed.SCOPE_TEXT,
+            ruling_id="ruling-o49-scope", kind="scope", text=SCOPE_TEXT,
             text_hash="", source_id="jira:comment:700", author_kind="owner"))
         line = "GRANT MERGE #%d %s UNTIL %s" % (number, head, after_now())
         self.owner_comment(one, number, dialect, line)
@@ -288,7 +331,7 @@ class Crash(Prefixed):
         governor = self.governor_for(one, "github", project_path)
         register = governor.register()
         register.record_ruling(ifc.Ruling(
-            ruling_id="ruling-o49-scope", kind="scope", text=bed.SCOPE_TEXT,
+            ruling_id="ruling-o49-scope", kind="scope", text=SCOPE_TEXT,
             text_hash="", source_id="jira:comment:700", author_kind="owner"))
         line = "GRANT MERGE #%d %s UNTIL %s" % (number, head, after_now())
         self.owner_comment(one, number, "github", line)
