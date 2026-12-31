@@ -854,9 +854,14 @@ class Hook:
         changed = bar.get("diff_paths")
         if texts is None or changed is None:
             return None, None
-        ticket = self._ticket(texts)
-        if ticket is None and pr is not None:
+        # AK-4: the ticket of a branch is the lane's own. The head's texts are
+        # read only for a head no lane of the project names: a lane cannot reach
+        # another ticket's wider scope by writing that ticket's key.
+        ticket = None
+        if pr is not None:
             ticket = self.lanes.get(str(getattr(pr, "head_ref", "") or ""))
+        if ticket is None:
+            ticket = self._ticket(texts)
         if ticket is None:
             if not self.tickets and not self.lanes:
                 # this bar was given no ticket and no lane at all: there is no

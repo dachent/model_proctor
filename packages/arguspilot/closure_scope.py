@@ -476,15 +476,22 @@ def _frozen_files():
 
 
 def _normal_path(rel):
-    """One spelling of a changed path or a scope entry (W-2).
+    """One spelling of a changed path or a scope entry (W-2, AK-4).
 
     Case, `./` and a doubled separator are not a different path: every rule
     that reads a path compares this text, so `CONFTEST.PY`, `./conftest.py`,
-    `core//state_schema.py` and `core/state_schema.py` are one name. A scope
-    entry keeps its glob characters; only its spelling is normalised.
+    `core//state_schema.py` and `core/state_schema.py` are one name. A name a
+    Windows filesystem keeps carries no trailing dot or space either, so
+    `foo.pth ` and `conftest.py.` are `foo.pth` and `conftest.py`. A scope entry
+    keeps its glob characters; only its spelling is normalised.
     """
     text = str(rel if rel is not None else "").replace("\\", "/")
-    parts = [part for part in text.split("/") if part not in ("", ".")]
+    parts = []
+    for part in text.split("/"):
+        if part in ("", "."):
+            continue
+        stripped = part.rstrip(" .")
+        parts.append(stripped or part)
     return "/".join(parts).lower()
 
 

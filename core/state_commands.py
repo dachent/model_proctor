@@ -440,7 +440,7 @@ class StateCommands:
             if body is None or body.get("verb") not in self._handlers:
                 continue
             self._held_named.add(key)
-            self.held.append([sid, entry[1]])
+            self.held.append(key)
             named.append({"sid": sid, "request_id": entry[1],
                           "why": "held: the store holds a restore that is not "
                                  "accepted; it runs after accept_restored"})
@@ -615,7 +615,7 @@ class StateCommands:
             if (sid, request_id) not in self._held_named:
                 # named once per request, however many ticks it waits
                 self._held_named.add((sid, request_id))
-                self.held.append([sid, request_id])
+                self.held.append((sid, request_id))
             named.append({"sid": sid, "request_id": request_id,
                           "why": "held: the store holds a restore that is not "
                                  "accepted; it runs after accept_restored"})

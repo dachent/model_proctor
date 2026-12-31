@@ -825,7 +825,8 @@ class GatedCodeHost:
     #: the gate at all, which is what keeps an ungated write from being added by
     #: accident.
     BESIDE = ("approvals_at", "changed_paths", "check_authors",
-              "commit_message", "identity", "pr_text", "same_tree",
+              "commit_message", "comment_edited", "identity", "pr_text",
+              "same_tree",
               "list_merged_prs", "commit_of", "text_limit", "answer_required",
               # AUT-2 R24: the scope gate asks the base's own history where the
               # owner's G0 manifest stands; a read, forwarded as the rest are

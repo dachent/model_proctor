@@ -24,7 +24,8 @@ the rules the lead's reading of this file put in writing (OPS-B, 2026-12-26):
      governor opened, and the expiry is the plan's default (24 h) or, for the
      owner's `GRANT MERGE` line, the time written (never further away than that
      same 24 h); one use; an act for ticket A never allows more than that item
-     named, and a WAIVE of a member the ask did not name is refused.
+     named. A WAIVE answers no item this build has, and a Done ask is answered
+     by `DONE <KEY> <hash>` with the asked record's own hash alone (AK-6).
   6. **Nothing grows when nothing happens.** An item's cursor event is written
      only when a comment was read or an answer written.
   7. **The owner sees the answer.** One short comment on the item's own thread
@@ -69,22 +70,26 @@ STATED = "stated, not proven, under one login"
 #: What each act answers, by item kind. A kind absent here is not an answer.
 ACTS = {
     # W-6: a Done ask is answered by `DONE <KEY> <hash>` only, so GO/LAND
-    # answer a hold or a pull request and never an ask.
-    "GO": ("hold", "pr"),
-    "LAND": ("hold", "pr"),
+    # answer a hold and never an ask or a pull request: only `GRANT MERGE`
+    # makes a merge grant (AK-2).
+    "GO": ("hold",),
+    "LAND": ("hold",),
     # AUT-4/AUT-2: the owner's scope word (and its withdrawal) is about the
     # TICKET, so it can answer any item that stands on it -- a hold included,
     # and a ticket the governor watches with no item at all (`scope`)
     "SCOPE": ("hold", "ask", "pr", "scope"),
     "WITHDRAW": ("hold", "ask", "pr", "scope"),
-    "WAIVE": ("ask", "pr"),
-    "DONE": ("ask", "pr"),
+    # AK-6: WAIVE answers no item this build has: a Done ask is answered by
+    # DONE with the asked record's hash alone, and its member waiver waits for
+    # the reader that spends it.
+    "WAIVE": (),
+    # AK-6: DONE answers the Done ask -- with the asked record's hash.
+    "DONE": ("ask",),
     "CLOSE": ("incident",),
     # AUT-1#2: the merge exception is issued on the pull request's own item
     "GRANT": ("pr",),
     "WITHDRAW_GRANT": ("pr",),
 }
-GRANTS = ("SCOPE", "WAIVE")
 #: The acts the operator's spool verbs read from the owner's own comment
 #: (`relay_verb.resolve`, `operator_verbs.decide_grant`/`condition_met`): the
 #: stage leaves their lines alone -- they answer no item, and refusing them as
@@ -1075,10 +1080,81 @@ def ask_items(governor):
     return _open_asks(governor)
 
 
+def _lane_tickets(governor):
+    """`step/<lane>` -> the lane's ticket, from the governor's own targets (AK-1).
+
+    The branch a lane is placed on is `lane_workspace.branch_of`'s one spelling;
+    the ticket is the target's. A branch no lane names has no ticket here.
+    """
+    try:
+        import lane_workspace
+    except Exception:                          # noqa: BLE001 - no lane spelling
+        lane_workspace = None
+    out = {}
+    for document in getattr(governor, "targets", ()) or ():
+        if not isinstance(document, dict):
+            continue
+        lane, ticket = document.get("lane"), document.get("tracker_ticket")
+        if not isinstance(lane, str) or not lane.strip():
+            continue
+        if not isinstance(ticket, str) or not ticket.strip():
+            continue
+        branch = ""
+        if lane_workspace is not None:
+            try:
+                branch = str(lane_workspace.branch_of(lane) or "")
+            except Exception:                  # noqa: BLE001 - not a lane
+                branch = ""
+        out[branch or ("step/%s" % lane)] = ticket.strip()
+    return out
+
+
 def pr_items(governor):
-    """The pull requests the lane's completion read-back names: its own floor."""
+    """The pull requests the lanes' own branches stand on: the host's open list.
+
+    AK-1: the list is the code host's **open** list for the bases the project
+    declares -- an open PR is an item before the lane closes and after a fix
+    commit moves its head -- and each PR's ticket is the ticket of the lane whose
+    branch it is (`step/<lane>`). The lane's completion read-back names a ticket
+    for a PR whose branch is no lane yet (the shape older steps knew) and adds a
+    PR the host no longer lists; neither is the list itself.
+    """
+    completions = _open_completions(governor)
+    fallback = {}
+    for ticket, body in sorted(completions.items()):
+        number = str(body.get("pr") or "")
+        if number.isdigit():
+            fallback.setdefault(number, ticket)
     out, seen = [], set()
-    for ticket, body in sorted(_open_completions(governor).items()):
+    host = getattr(governor, "code_host", None)
+    lister = getattr(host, "list_prs", None)
+    if callable(lister):
+        tickets = _lane_tickets(governor)
+        for base in _base_names(governor):
+            try:
+                listed = list(lister(base) or ())
+            except Exception as exc:           # noqa: BLE001 - held, named
+                out.append({"id": "prs:" + str(base), "kind": "unreadable",
+                            "ticket": None, "why":
+                            "the open pull requests of %r were not read (%s)"
+                            % (base, getattr(exc, "code", None)
+                               or type(exc).__name__)})
+                continue
+            for view in listed:
+                number = str(getattr(view, "number", "") or "")
+                if not number.isdigit() or number in seen:
+                    continue
+                head_ref = str(getattr(view, "head_ref", "") or "")
+                ticket = tickets.get(head_ref) or fallback.get(number, "")
+                if not ticket:
+                    continue                  # no lane, no ticket: no item
+                seen.add(number)
+                out.append({"id": "pr:" + number, "kind": "pr",
+                            "ticket": ticket, "subject": ticket,
+                            "scope": ticket, "number": int(number),
+                            "action": "merge", "options": (), "floor": "",
+                            "page_text": None, "channel": "code_host"})
+    for ticket, body in sorted(completions.items()):
         number = str(body.get("pr") or "")
         if not number.isdigit() or number in seen:
             continue
@@ -1191,7 +1267,10 @@ def items_of(governor):
         item["page_text"] = _ask_text(item)
     out.extend(asks)
     out.extend(pr_items(governor))
-    return [item for item in out if item.get("ticket")]
+    # an item that could not be read is kept and named (the stage reports it);
+    # every other item must stand on a ticket to be answerable
+    return [item for item in out
+            if item.get("ticket") or item.get("kind") == "unreadable"]
 
 # -- reading one item --------------------------------------------------
 def _thread(governor, item):
@@ -1225,13 +1304,7 @@ def _answers(act, item):
     if act.kind in ("GRANT", "WITHDRAW_GRANT"):
         # the merge act names the pull request's number, not the ticket
         return str(item.get("number") or "") == str(act.ticket or "")
-    if str(act.ticket or "") != str(item.get("subject") or ""):
-        return False
-    if act.kind == "WAIVE":
-        options = [str(one) for one in (item.get("options") or ())]
-        if options and str(act.value or "") not in options:
-            return False                   # a member the ask never named
-    return True
+    return str(act.ticket or "") == str(item.get("subject") or "")
 
 
 def _scope_line(act):
@@ -1286,16 +1359,19 @@ def record_act(governor, conn, verb, comment, act, at=""):
     return key
 
 
-def _spent_state(comment_id, acts, digest, spent):
+def _spent_state(comment_id, acts, digest, spent, seen=None):
     """`spent`, `edited` or `new` for one comment, and its act keys.
 
-    J-6: a spent comment whose text changed is a **new act**, never silently
-    re-cursored; an edited act is named by its caller. A comment whose own
-    lines are all spent is the same act read again, and is skipped.
+    J-6/AK-3: a comment this item has already read whose text now stands
+    otherwise is an **edited** comment -- whether its earlier text acted (a
+    spent act key) or was only read (the item's own seen digest). A comment
+    whose own lines are all spent is the same act read again, and is skipped.
     """
     keys = [_act_key(comment_id, act, digest) for act in acts]
     if keys and all(key in spent for key in keys):
         return "spent", keys
+    if seen is not None and str(seen) != str(digest):
+        return "edited", keys
     for key in spent:
         text = str(key)
         if text == str(comment_id) or text.startswith(str(comment_id) + ":"):
@@ -1304,25 +1380,63 @@ def _spent_state(comment_id, acts, digest, spent):
 
 
 def _acts_to_apply(acts, kind=""):
-    """Every act of one comment, with only the **last** scope line (J-3) and,
-    on a hold, only the last line that releases it: one comment releases a hold
-    once (W-7), and a scope line beside a GO still writes its ruling.
+    """Every act of one comment, in its order, with whether it releases a hold.
+
+    J-3: of several scope lines the last rules. AK-5: a comment is read line by
+    line, and nothing is dropped silently -- on a hold the last release line
+    releases, and a scope line that stands **before** it is applied first, as the
+    ruling it is (no release of its own, so the hold releases once). A `GO`
+    after the scope line still releases; `GO` before `SCOPE` keeps W-7's one
+    record, the scope written inside the release. An earlier release line a
+    carrier follows is named in the carrier's answer by the caller.
     """
     kept = [act for act in acts if act.kind not in ("SCOPE", "WITHDRAW")]
     scopes = [act for act in acts if act.kind in ("SCOPE", "WITHDRAW")]
-    if scopes:
-        kept.append(scopes[-1])
-    if kind == "hold":
-        releasing = [act for act in kept
-                     if act.kind in ("GO", "LAND", "SCOPE", "WITHDRAW")]
-        if len(releasing) > 1:
-            last = max(releasing, key=lambda act: (int(getattr(act, "line", 0)
-                                                       or 0), str(act.kind)))
-            kept = [act for act in kept if act is not last
-                    and act.kind not in ("GO", "LAND", "SCOPE", "WITHDRAW")]
-            kept.append(last)
-    kept.sort(key=lambda act: (getattr(act, "line", 0), act.kind))
-    return kept
+    scope_act = scopes[-1] if scopes else None
+    if kind != "hold":
+        if scope_act is not None:
+            kept.append(scope_act)
+        kept.sort(key=lambda act: (getattr(act, "line", 0), act.kind))
+        return [(act, False) for act in kept]
+    releasing = [act for act in kept if act.kind in ("GO", "LAND")]
+    carrier = None
+    if releasing:
+        carrier = releasing[-1]
+    if scope_act is not None and (carrier is None
+                                  or int(getattr(scope_act, "line", 0) or 0)
+                                  > int(getattr(carrier, "line", 0) or 0)):
+        carrier = scope_act            # the scope line is last: it releases too
+    out = []
+    if scope_act is not None and carrier is not scope_act:
+        out.append((scope_act, False))  # the ruling first, then the release
+    if carrier is not None:
+        out.append((carrier, True))
+    out.sort(key=lambda pair: (getattr(pair[0], "line", 0), pair[0].kind))
+    return out
+
+
+def _folded_acts(acts, item, pairs):
+    """The comment's other lines the item's one answer covers (AK-5).
+
+    On a hold the applied release line answers the whole comment: a scope line
+    before it is its own ruling, and a second release line is that comment's own
+    order (one comment releases once, W-7). Those lines are spent with the
+    comment, so the ticket's own scope reader does not read them a second time
+    and page the owner about a line the hold already answered.
+    """
+    applied = {id(act) for act, _release in pairs}
+    out = []
+    for act in acts:
+        if id(act) in applied:
+            continue
+        if act.kind in OPERATOR_KINDS + ("DIRECTIVE",):
+            continue
+        if _left_to_the_scope_reader(act, item):
+            continue
+        if act.kind in ("GO", "LAND", "SCOPE", "WITHDRAW") \
+                and _answers(act, item):
+            out.append(act)
+    return out
 
 
 def _left_to_the_scope_reader(act, item):
@@ -1340,14 +1454,15 @@ def _left_to_the_scope_reader(act, item):
 
 
 def _scope_reader_covers(item):
-    """Does this item read its ticket's **tracker** thread for SCOPE? (W-3)
+    """Is this item the ticket's own SCOPE reader? (W-3, AK-8)
 
-    The decision is per channel: a pull request's item reads the PR's own
-    comments (`code_host`), and an incident takes only CLOSE; neither is the
-    ticket's scope reader.
+    Only the `scope:<ticket>` item reads a ticket's thread for SCOPE from its
+    **own** floor (the ticket's first comment). A pull request reads its own
+    comments on the code host, an incident takes only CLOSE, and a hold or an
+    ask reads its thread from its own opening: none of them hides a scope line
+    written before that opening -- the ticket's reader has it.
     """
-    return ((item.get("channel") or "tracker") == "tracker"
-            and item["kind"] in ACTS["SCOPE"])
+    return item["kind"] == "scope"
 
 
 def _watched_tickets(governor):
@@ -1409,17 +1524,16 @@ def _code_repo(governor):
 
 
 def _merge_moment(text):
-    """A time with its zone as an aware UTC moment, or None."""
+    """A time with its zone as one aware UTC moment, or None (MRG-4).
+
+    The zone is required (an expiry without one is a moment nobody named), and
+    the time itself is read by the owner channel's one reader (`_moment`), so
+    `+0000` and `+00:00` are the same instant here and everywhere else (AK-11).
+    """
     value = str(text or "").strip()
-    if value.endswith("Z"):
-        value = value[:-1] + "+00:00"
-    try:
-        moment = datetime.fromisoformat(value)
-    except ValueError:
+    if re.search(r"(?:[zZ]|[+-][0-9]{2}:?[0-9]{2})$", value) is None:
         return None
-    if moment.tzinfo is None:
-        return None
-    return moment.astimezone(timezone.utc).replace(microsecond=0)
+    return _moment(value)
 
 
 def _merge_expiry(stamp, at):
@@ -1431,7 +1545,7 @@ def _merge_expiry(stamp, at):
             "a merge grant's UNTIL is a time with its zone "
             "(YYYY-MM-DDTHH:MM:SSZ or a +HH:MM offset); %r is not"
             % (stamp,))
-    now = _merge_moment(at)
+    now = _moment(at)
     if now is None:
         raise ifc.InterfaceRefused(
             INTERFACE, "grant_merge", ifc.ADAPTER_UNKNOWN,
@@ -1480,6 +1594,8 @@ def _base_names(governor):
 
 def _merge_grant(governor, act, item, comment, channel, at, suffix):
     """AUT-1#2: one typed merge grant, scoped to the pull request's own head."""
+    import pr_words
+    import refusal as bar_refusal
     import refs
     repo = _code_repo(governor)
     number = int(item.get("number") or 0)
@@ -1496,6 +1612,12 @@ def _merge_grant(governor, act, item, comment, channel, at, suffix):
             "zone>`; this line does not")
     expires = _merge_expiry(stamp, at)
     view = _pr_now(governor, number)
+    if not pr_words.is_open(getattr(view, "state", "")):
+        # AK-11: a closed or merged pull request takes no merge, so no grant
+        raise ifc.InterfaceRefused(
+            INTERFACE, "grant_merge", ifc.REQUEST_INVALID,
+            "the pull request is %r: a merge grant is issued only while it is "
+            "open" % (getattr(view, "state", ""),))
     if str(getattr(view, "head_sha", "") or "") != head:
         raise ifc.InterfaceRefused(
             INTERFACE, "grant_merge", ifc.REQUEST_INVALID,
@@ -1505,6 +1627,14 @@ def _merge_grant(governor, act, item, comment, channel, at, suffix):
     try:
         named = refs.declared(base, names=_base_names(governor),
                               call="owner_channel")
+    except bar_refusal.BarRefused as exc:
+        # AK-3(b): a base the project does not declare is refused **once**, by
+        # a documented code -- a code the frozen interface does not know would
+        # raise here and leave the comment unread for ever
+        raise ifc.InterfaceRefused(
+            INTERFACE, "grant_merge", ifc.REQUEST_INVALID,
+            "the pull request's base %r is not one this project declares (%s)"
+            % (base, getattr(exc, "detail", "") or exc)) from None
     except Exception as exc:                   # noqa: BLE001 - named
         raise ifc.InterfaceRefused(
             INTERFACE, "grant_merge",
@@ -1520,21 +1650,42 @@ def _merge_grant(governor, act, item, comment, channel, at, suffix):
     scope = "merge:%s#%d@%s" % (repo, number, head)
     source = source_of(governor, comment.comment_id, channel)
     register = grant_register.AuthorityRegister(governor.store())
+    # AK-2(b): the line is the owner's own ruling of this act, written with the
+    # comment's own time, so a store that was restored can show this comment is
+    # a new act later than the restore (a grant alone records no ruling, and the
+    # register would refuse it as possibly spent before the backup).
+    when = _moment(getattr(comment, "at", ""))
+    if when is None:
+        raise ifc.InterfaceRefused(
+            INTERFACE, "grant_merge", ifc.ADAPTER_UNKNOWN,
+            "comment %s's own time (%r) cannot be read, so the act cannot be "
+            "shown to follow a restore"
+            % (comment.comment_id, getattr(comment, "at", "")))
+    text = "GRANT MERGE #%d %s" % (number, act.value)
+    register.record_ruling(ifc.Ruling(
+        ruling_id="ruling-" + suffix, kind="grant", text=text,
+        text_hash=_hash(text), source_id=source, author_kind="owner",
+        created_at=when.strftime("%Y-%m-%dT%H:%M:%S")))
     grant = register.record_grant(ifc.Grant(
         grant_id="grant-" + suffix, scope=scope, state="pending",
         source_id=source, source_kind="owner_comment", expires_at=expires))
-    when = str(at or "")
-    if when.endswith("Z"):
-        when = when[:-1]
-    when = ledger_module.utc_text(INTERFACE, "grant_merge", "at", when)
-    active = register.activate_grant(grant.grant_id, at=when)
+    stamp_now = str(at or "")
+    if stamp_now.endswith("Z"):
+        stamp_now = stamp_now[:-1]
+    stamp_now = ledger_module.utc_text(INTERFACE, "grant_merge", "at", stamp_now)
+    active = register.activate_grant(grant.grant_id, at=stamp_now)
     return {"done": "grant", "scope": scope, "source": source, "via": "pr",
             "item": item["id"], "state": active.state,
             "expires_at": active.expires_at}
 
 
 def _withdraw_merge(governor, act, item, comment, channel):
-    """AUT-1#2: the owner's WITHDRAW GRANT MERGE ends every live grant of the PR."""
+    """AUT-1#2: the owner's WITHDRAW GRANT MERGE ends every live grant of the PR.
+
+    AK-2(b): a grant a restore held (`OUTCOME_UNKNOWN`) is live enough to be
+    withdrawn -- the owner's line answers the question the hold asks -- and the
+    register's own transition takes it to `revoked`.
+    """
     repo = _code_repo(governor)
     number = int(item.get("number") or 0)
     if number <= 0 or str(act.ticket or "") != str(item.get("number") or ""):
@@ -1545,7 +1696,8 @@ def _withdraw_merge(governor, act, item, comment, channel):
     prefix = "merge:%s#%d@" % (repo, number)
     conn = governor.store().connection()
     rows = [row for row in conn.execute(
-        "SELECT id, scope FROM grants WHERE state='active' ORDER BY rowid")
+        "SELECT id, scope FROM grants WHERE state IN ('active', "
+        "'OUTCOME_UNKNOWN') ORDER BY rowid")
         if str(row["scope"]).startswith(prefix)]
     if not rows:
         raise ifc.InterfaceRefused(
@@ -1563,7 +1715,32 @@ def _withdraw_merge(governor, act, item, comment, channel):
 
 
 # -- applying one act --------------------------------------------------
-def _apply(governor, act, item, comment, owner, at, *, revision=""):
+def _host_edited(governor, item, comment):
+    """Did the code host state that this comment was edited after it was written?
+
+    AK-3: the question is asked of the comment itself -- the host's own edit and
+    creation stamps (`GitHubHost.comment_edited` / `BitbucketHost.`'s) -- so an
+    edit made before the first tick is read as an edit too. A host that states
+    no such stamps answers False (the platform's comments carry none); a read
+    that fails holds the line by name.
+    """
+    if (item.get("channel") or "tracker") != "code_host":
+        return False
+    ask = getattr(getattr(governor, "code_host", None), "comment_edited", None)
+    if not callable(ask):
+        return False
+    try:
+        return bool(ask(int(item.get("number") or 0), comment.comment_id))
+    except Exception as exc:                   # noqa: BLE001 - held, named
+        raise ifc.InterfaceRefused(
+            INTERFACE, "grant_merge",
+            getattr(exc, "code", None) or ifc.ADAPTER_UNKNOWN,
+            "the host cannot say whether comment %s was edited (%s)"
+            % (comment.comment_id, str(exc)[:200])) from None
+
+
+def _apply(governor, act, item, comment, owner, at, *, revision="",
+           release=True):
     """One act, one record, with the act's own line as the source (J-3)."""
     channel = item.get("channel") or "tracker"
     suffix = _act_id(comment.comment_id, act, revision)
@@ -1589,9 +1766,10 @@ def _apply(governor, act, item, comment, owner, at, *, revision=""):
                       "scope_text": text}
     if act.kind in ("GRANT", "WITHDRAW_GRANT"):
         # AUT-1#2: the merge exception is issued on the pull request's own
-        # item. An edited comment is no act (the owner writes a new line), and
-        # the line is held to the PR's own head and base in `_merge_grant`.
-        if revision:
+        # item. An edited comment is no act (the owner writes a new line) --
+        # the edit this item saw, or the edit the host's own stamps state --
+        # and the line is held to the PR's own head and base in `_merge_grant`.
+        if revision or _host_edited(governor, item, comment):
             raise ifc.InterfaceRefused(
                 INTERFACE, "grant_merge", ifc.REQUEST_INVALID,
                 "an edited comment grants nothing; write the line again in a "
@@ -1602,6 +1780,13 @@ def _apply(governor, act, item, comment, owner, at, *, revision=""):
         return _withdraw_merge(governor, act, item, comment, channel)
     if item["kind"] == "hold":
         source = source_of(governor, comment.comment_id, channel)
+        if not release:
+            # AK-5: a scope line before the comment's release line is the ruling
+            # it is; the hold itself releases once, on the line that says so.
+            done = {"source": source}
+            done.update(scope_done or {})
+            done.update(done="ruling", state="scope")
+            return done
         register = grant_register.AuthorityRegister(governor.store())
         released = register.release_hold(
             item["hold"].hold_id,
@@ -1623,10 +1808,19 @@ def _apply(governor, act, item, comment, owner, at, *, revision=""):
     scope = str(item.get("scope") or act.ticket)
     action = str(item.get("action") or "done")
     if item["kind"] == "ask" and act.kind == "DONE":
-        # the shape the closure itself asks for: `done_ask.grant_scope`, and the
-        # action id its `_spend_grant` consumes
+        # AK-6: DONE answers the ask only with the record hash the ask asked
+        # for. A line naming another record (or none the ask carries) closes
+        # nothing and mints nothing; it is refused by name and for good.
         import done_ask
         record = str(act.value or "")
+        asked = str(item.get("record_hash") or "")
+        if not asked or record.lower() != asked.lower():
+            raise ifc.InterfaceRefused(
+                INTERFACE, "done", ifc.REQUEST_INVALID,
+                "DONE %s names record %r; the ask asked for %s"
+                % (act.ticket, record, asked or "no record at all"))
+        # the shape the closure itself asks for: `done_ask.grant_scope`, and the
+        # action id its `_spend_grant` consumes
         scope = done_ask.grant_scope(str(act.ticket), record,
                                      int(item.get("occurrence") or 1))
         action = "done:%s:%s" % (act.ticket, record[:12])
@@ -1634,7 +1828,7 @@ def _apply(governor, act, item, comment, owner, at, *, revision=""):
             "item": item["id"], "action": action}
     if scope_done:
         done.update(done="ruling", state="scope", **scope_done)
-    elif item["kind"] in ("ask", "pr") or act.kind in GRANTS:
+    elif item["kind"] in ("ask", "pr"):
         grant = register.record_grant(ifc.Grant(
             grant_id="grant-" + suffix, scope=scope,
             state="pending", source_id=source, source_kind="owner_comment",
@@ -1689,8 +1883,7 @@ def _lines_for(item):
         number = item.get("number") or "<n>"
         return ["GRANT MERGE #%s <full head sha> UNTIL <time with zone>"
                 % (number,),
-                "WITHDRAW GRANT MERGE #%s" % (number,),
-                "GO " + str(item.get("subject") or "<ticket>")]
+                "WITHDRAW GRANT MERGE #%s" % (number,)]
     return ["GO " + str(item.get("subject") or "<ticket>")]
 
 
@@ -1751,18 +1944,30 @@ def _write_page(governor, item, at):
 def _page_answer(governor, item, note, report, at, code):
     """One page per answer the owner channel would not take: relayed or refused.
 
-    The condition is (item, comment), so one comment earns one page however many
-    ticks read it; the ledger's own key is what stops the second (READ7-B).
+    The condition is the **comment** (the channel and the ticket beside it), so
+    one comment earns one page however many ticks -- or items: a hold and the
+    ticket's own scope reader -- read it; the ledger's own key is what stops the
+    second (READ7-B), and the same tick's own list stops the second item's copy.
     """
     if report is None:
         return None
     import dispatch
+    import pages as pages_module
     comment = str(note.get("comment_id") or "")
     if not comment:
         return None
+    parts = [("channel", str(item.get("channel") or "tracker")),
+             ("ticket", str(item.get("ticket") or "")), ("comment", comment)]
+    try:
+        key = pages_module.key_for(code, pages_module.digest_of(parts))
+    except Exception:                          # noqa: BLE001 - no key, no skip
+        key = ""
+    if key:
+        for one in report.pages or ():
+            if str(one.get("key")) == key:
+                return one        # this tick already answered this comment
     return dispatch.page_condition(
-        governor, report, code,
-        [("item", str(item["id"])), ("comment", comment)],
+        governor, report, code, parts,
         "The owner channel read a comment it did not take (%s): %s. Nothing "
         "follows from it; the owner answers the item's page itself."
         % (note.get("code") or note.get("why") or "", (note.get("detail") or
@@ -1888,7 +2093,8 @@ def stage(governor, at=None, report=None):
                 continue
             author = getattr(comment, "author_id", "") or ""
             acts = owner_lines.acts_in(comment, author_id=owner)
-            spent_state, keys = _spent_state(comment_id, acts, digest, spent)
+            spent_state, keys = _spent_state(comment_id, acts, digest, spent,
+                                              read.get(comment_id))
             if acts and spent_state == "spent":
                 read[comment_id] = digest
                 dirty = True
@@ -1923,14 +2129,19 @@ def stage(governor, at=None, report=None):
                 read[comment_id] = digest
                 dirty = True
                 continue
-            kept = [act for act in _acts_to_apply(acts, item["kind"])
-                    if act.kind not in OPERATOR_KINDS + ("DIRECTIVE",)]
+            pairs = [(act, release) for act, release in
+                     _acts_to_apply(acts, item["kind"])
+                     if act.kind not in OPERATOR_KINDS + ("DIRECTIVE",)]
             # W-3: an act this item cannot take but the ticket's scope reader
             # does (a SCOPE on an incident's page) is left alone, not refused
-            kept = [act for act in kept
-                    if not _left_to_the_scope_reader(act, item)]
+            pairs = [(act, release) for act, release in pairs
+                     if not _left_to_the_scope_reader(act, item)]
+            kept = [act for act, _release in pairs]
             if not kept:
                 continue               # no act for this item: no error, no answer
+            # AK-5: the hold's one answer covers the comment's other release and
+            # scope lines; they are spent with it (below)
+            folded = _folded_acts(acts, item, pairs) if item["kind"] == "hold"                 else []
             bad = [act for act in kept if not _answers(act, item)]
             if bad:
                 # J-3: all acts of one comment together or none -- one act for
@@ -1957,11 +2168,13 @@ def stage(governor, at=None, report=None):
             try:
                 with store.unit(conn):
                     dones = [_apply(governor, act, item, comment, owner, at,
-                                    revision=revision) for act in kept]
+                                    revision=revision, release=release)
+                             for act, release in pairs]
                     for act, done in zip(kept, dones):
                         done["comment_id"] = comment_id
                         done["line"] = act.line
                         pending_said.append(done)
+                    for act in kept + folded:
                         pending_acted.append(_act_key(comment_id, act, digest))
                     _record(governor, item, at,
                             {"seen": pending_read, "acted": pending_acted,
@@ -1985,6 +2198,7 @@ def stage(governor, at=None, report=None):
             dirty = False
             for act, done in zip(kept, dones):
                 answer["acts"].append(done)
+            for act in kept + folded:
                 spent.add(_act_key(comment_id, act, digest))
             if edited:
                 # J-6: the edited act is a new act, and it is named

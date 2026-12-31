@@ -1293,6 +1293,38 @@ class GitHubHost(RestHost):
                     "the platform states no account for the caller")
         return account.id
 
+    def identity(self, call="lookup_by_key"):
+        """The account this host writes as (AK-1b): the stated principal, else the
+        platform's own `/user` answer -- the same shape `BitbucketHost` answers,
+        so a pull request's channel can be judged on either host."""
+        if self.principal:
+            return self.principal
+        return self.principal_account()
+
+    def comment_edited(self, number, comment_id):
+        """Did the platform's own stamps show this comment edited (AK-3)?
+
+        GitHub states `created_at` and `updated_at` on the comment itself; they
+        differ exactly when the owner edited its text after writing it. A
+        comment the listing does not hold is refused by name, and a read that
+        fails is a named refusal -- never "not edited".
+        """
+        if isinstance(number, bool) or not isinstance(number, int) \
+                or number <= 0:
+            _refuse("comment_edited", ifc.ARGUMENT_MISSING, "number")
+        listed = self.pages(self._path("/issues/%d/comments?per_page=100"
+                                       % int(number)), call="comment_edited")
+        for one in listed:
+            if not isinstance(one, dict) \
+                    or str(one.get("id")) != str(comment_id):
+                continue
+            made = str(one.get("created_at") or "")
+            changed = str(one.get("updated_at") or "")
+            return bool(made and changed and changed != made)
+        _refuse("comment_edited", ifc.KEY_LOOKUP_MISSING,
+                "%r: no comment of this pull request carries that id"
+                % (comment_id,))
+
     def _approval_found(self, key, bar):
         """Our verdict at this head, as the platform itself states it (r16).
 
@@ -2478,6 +2510,30 @@ class BitbucketHost(RestHost):
                     "approved cannot be told")
         self._me = account.id
         return self._me
+
+    def comment_edited(self, number, comment_id):
+        """Did the platform's own stamps show this comment edited (AK-3)?
+
+        Bitbucket states `created_on` and `updated_on` on the comment itself;
+        they differ exactly when the owner edited its text after writing it. A
+        comment the listing does not hold is refused by name, and a read that
+        fails is a named refusal -- never "not edited".
+        """
+        if isinstance(number, bool) or not isinstance(number, int) \
+                or number <= 0:
+            _refuse("comment_edited", ifc.ARGUMENT_MISSING, "number")
+        listed = self.pages("%s/pullrequests/%d/comments?pagelen=100"
+                            % (self.api, int(number)), call="comment_edited")
+        for one in listed:
+            if not isinstance(one, dict) \
+                    or str(one.get("id")) != str(comment_id):
+                continue
+            made = str(one.get("created_on") or "")
+            changed = str(one.get("updated_on") or "")
+            return bool(made and changed and changed != made)
+        _refuse("comment_edited", ifc.KEY_LOOKUP_MISSING,
+                "%r: no comment of this pull request carries that id"
+                % (comment_id,))
 
     def _own_status(self, key, head, mine, call="lookup_by_key"):
         """This act's own status at this head, as the platform states it, or "".

@@ -102,17 +102,18 @@ def decide_grant(governor, report=None, at=None):
         # scope reader, and a request that names another ticket settles nothing
         ticket = str(request.ticket_key or "").strip()
         scope_ticket = owner_channel.scope_ticket(held.scope)
-        if ticket and scope_ticket and ticket != scope_ticket:
+        if scope_ticket is None:
+            raise ifc.InterfaceRefused(
+                CALL, VERB, ifc.REQUEST_INVALID,
+                "the grant's scope %r names no tracker ticket this act can "
+                "read; the owner's tracker comment cannot settle it"
+                % (held.scope,))
+        if ticket and ticket != scope_ticket:
             raise ifc.InterfaceRefused(
                 CALL, VERB, ifc.REQUEST_INVALID,
                 "the grant's scope %r is %s's; the request names %s"
                 % (held.scope, scope_ticket, ticket))
         ticket = ticket or scope_ticket
-        if not ticket:
-            raise ifc.InterfaceRefused(
-                CALL, VERB, ifc.REQUEST_INVALID,
-                "the grant's scope %r names no tracker ticket this act can read;"
-                " name the ticket with --ticket" % (held.scope,))
         row = conn.execute(
             "SELECT created_at, source_id FROM grants WHERE id=?",
             (grant_id,)).fetchone()
@@ -200,11 +201,14 @@ def decide_grant(governor, report=None, at=None):
             if getattr(exc, "code", None) != ifc.ILLEGAL_TRANSITION:
                 raise
             # A crash between the act and its answer leaves the request
-            # queued; the next tick repeats it and reads the stored act.
+            # queued; the next tick repeats it and reads the stored act --
+            # while that act still stands (AK-9): a grant revoked after it
+            # answers by name, and the answer never calls it active.
             seen = _decided(conn, grant_id)
-            if seen is None or seen[0] != decision or \
-                    str(seen[1].get("actor") or "") != actor or \
-                    str(seen[1].get("reason") or "") != reason:
+            current = str(register.grant(grant_id).state or "")
+            if seen is None or seen[0] != decision or current != decision \
+                    or str(seen[1].get("actor") or "") != actor \
+                    or str(seen[1].get("reason") or "") != reason:
                 raise
             return {"verb": VERB, "request_id": request.request_id,
                     "grant": grant_id, "state": decision, "actor": actor,
