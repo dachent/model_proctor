@@ -3769,7 +3769,7 @@
           "test": [
             "packages/arguspilot/tests/test_brief.py"
           ],
-          "note": "mutation red (audit-3): `_relay_id(session_id, name, …)` → `_relay_id(session_id, None, …)`; n111: entered from audit-jb22.md:6 by its own label and the registry's text; n115: NAMED - half of it has no cut; audit-nb28 reads it"
+          "note": "mutation red (audit-3): `_relay_id(session_id, name, …)` → `_relay_id(session_id, None, …)`; n111: entered from audit-jb22.md:6 by its own label and the registry's text; n115: NAMED - half of it has no cut, and audit-nb28 reads it"
         },
         {
           "text": "R24: one changed byte in a kept generated file is found",
