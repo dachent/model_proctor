@@ -228,6 +228,7 @@ class Verdict(NamedTuple):
     checks: tuple = ()
     notes: tuple = ()
     override: tuple = ()
+    grant: object = None          # AUT-1#2: the grant an exception rests on, if any
 
     @property
     def codes(self):
@@ -239,6 +240,7 @@ class Verdict(NamedTuple):
                 "notes": [one.as_dict() for one in self.notes],
                 "necessity": self.necessity,
                 "override": list(self.override),
+                "grant": self.grant,
                 "checks": list(self.checks),
                 "read": None if self.read is None else self.read.as_dict()}
 
@@ -361,6 +363,47 @@ def _ruled(paths, rulings, digest=None):
             continue
         out.append(str(path))
     return out
+
+
+GRANT_EXCEPTABLE = ("paths_unruled", "scope_outside")
+
+
+def merge_scope(repo, pr):
+    """The one merge a grant names: its repository, its pull request, its full head."""
+    return "merge:%s#%s@%s" % (repo, getattr(pr, "number", ""),
+                               getattr(pr, "head_sha", ""))
+
+
+def grant_exception(read, cfg, reasons):
+    """A live grant that excepts exactly these refusals — read, never spent (AUT-1#2).
+
+    `evaluate` runs every tick, so this only reads. It answers at all only when
+    every remaining refusal is on the closed list above (a code the list does
+    not carry, a new code included, refuses), the register is handed in and
+    readable, and exactly one live grant names this repository, this pull
+    request and this full head. The spend is the approval write's act.
+    """
+    codes = sorted({one.code for one in reasons})
+    if not codes or any(code not in GRANT_EXCEPTABLE for code in codes):
+        return None
+    register = cfg.get("grant_register")
+    if register is None:
+        return None           # no register handed in is no exception
+    scope = cfg.get("merge_scope")
+    if not scope:
+        repo = cfg.get("repository")
+        if not isinstance(repo, str) or not repo:
+            return None       # a run that names no repository takes no exception
+        scope = merge_scope(repo, read.pr)
+    try:
+        found = list(register.grants(str(scope)))
+    except Exception:         # noqa: BLE001 - an unreadable register is no exception
+        return None
+    if len(found) != 1:
+        return None
+    grant = found[0]
+    return {"grant_id": str(grant.grant_id), "scope": str(grant.scope),
+            "excepted": codes, "expires_at": grant.expires_at}
 
 
 def evaluate(read, cfg=None):
@@ -673,9 +716,10 @@ def evaluate(read, cfg=None):
                     "posted by %r, not the governor" % (author,))
     checks.append("check")
 
-    approved = not log.reasons
+    excepted = grant_exception(read, cfg, log.reasons) if log.reasons else None
+    approved = not log.reasons or excepted is not None
     return Verdict(approved, tuple(log.reasons), necessity, read, tuple(checks),
-                   tuple(notes), tuple(override))
+                   tuple(notes), tuple(override), excepted)
 
 
 if __name__ == "__main__":

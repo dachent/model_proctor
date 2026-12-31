@@ -152,6 +152,9 @@ MEANINGS = {
     "receipt_missing": ("rule", "an acceptance receipt the bar requires is "
                                 "absent or does not validate"),
     "grant_expired": ("rule", "the approval relied on a grant that has expired"),
+    "grant_consumed": ("rule", "the exception grant was spent by another act"),
+    "grant_unread": ("read", "the exception grant could not be read or spent, "
+                             "so no exception is taken"),
     "skip_ci": ("rule", "the head asks CI to skip, and a skipped run is not a "
                         "green one"),
     "done_marker": ("rule", "the head carries `#done`: a transition marker is "

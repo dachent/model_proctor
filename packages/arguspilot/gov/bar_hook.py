@@ -913,6 +913,13 @@ class Hook:
         else:
             read, bar, unread, _stock = decision.read_all(self.host, number,
                                                           stores, cfg=cfg)
+            # AUT-1#2: the register is read for an exception; `evaluate` only
+            # reads it, and the approval write spends it once
+            repo = str(getattr(self.host, "repo", "") or "")
+            bar = dict(bar, repository=repo,
+                       grant_register=self._register(),
+                       merge_scope=(evaluator.merge_scope(repo, pr)
+                                    if repo else None))
             verdict = evaluator.evaluate(read, bar)
             approved, codes = verdict.approved, verdict.codes
             read_for = read
@@ -966,8 +973,12 @@ class Hook:
             attempt = approval.approve_one(
                 self._gated(), read_for, verdict, writer=self.writer,
                 outcome_path=self._outcome_path(), settle=self.settle,
-                account=self.account)
+                account=self.account,
+                grant_register=self._register() if getattr(verdict, "grant", None)
+                else None)
             entry["attempt"] = attempt.as_dict()
+            if getattr(verdict, "grant", None):
+                entry["grant"] = verdict.grant
             if live:
                 self.reliance[(number, head)] = {"grants": list(live),
                                                  "ended": False}
