@@ -1720,17 +1720,21 @@ def _host_edited(governor, item, comment):
 
     AK-3: the question is asked of the comment itself -- the host's own edit and
     creation stamps (`GitHubHost.comment_edited` / `BitbucketHost.`'s) -- so an
-    edit made before the first tick is read as an edit too. A host that states
-    no such stamps answers False (the platform's comments carry none); a read
-    that fails holds the line by name.
+    edit made before the first tick is read as an edit too. The stamps are not on
+    the `Comment` this item holds (`interfaces.Comment` carries its creation time
+    only), and `_spent_state` sees an edit only after the item has read the text
+    once; this call is the one reader of the platform's update stamp. A host that
+    states no such stamps answers False (the platform's comments carry none); a
+    read that fails holds the line by name.
     """
     if (item.get("channel") or "tracker") != "code_host":
         return False
-    ask = getattr(getattr(governor, "code_host", None), "comment_edited", None)
-    if not callable(ask):
+    host = getattr(governor, "code_host", None)
+    if host is None or not hasattr(host, "comment_edited"):
         return False
     try:
-        return bool(ask(int(item.get("number") or 0), comment.comment_id))
+        return bool(host.comment_edited(int(item.get("number") or 0),
+                                        comment.comment_id))
     except Exception as exc:                   # noqa: BLE001 - held, named
         raise ifc.InterfaceRefused(
             INTERFACE, "grant_merge",
