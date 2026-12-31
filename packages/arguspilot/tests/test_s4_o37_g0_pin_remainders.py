@@ -336,5 +336,72 @@ class A3ProjectBlock(CommandBase):
         self.assertEqual(self.rows()[0], [(REPO, "main", G0)])
 
 
+class A4NewestImport(CommandBase):
+    """AA-4: the pin's newest import event is the one both readers read.
+
+    A pin imported before the event carried `ruling_hashes` and `files` is
+    filled in by a second import event when the same commit is pinned again.
+    `ledger.manifest_files` already read the newest event; `_pin_row` read the
+    oldest, so the register refused a pin the ledger could read and the fill-in
+    could never complete.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.write_config({"adapters": "fake",
+                           "fake_code_host": str(self.platform)})
+
+    def legacy_pin(self):
+        """One pin as an earlier writer left it: scopes only, no paths, no rulings."""
+        rows, blobs = manifest_parts()
+        scopes = {entry["id"]: ledger_module.text_hash(blobs[entry["file"]])
+                  for entry in rows["scopes"]}
+        rulings = len(rows["rulings"]) + len(rows.get("defaults") or {})
+        at = "2026-12-20T08:00:00"
+        conn = state_schema.open_control(self.state / "control.db", create=False)
+        try:
+            manifest_id = "g0-" + G0
+            conn.execute(
+                "INSERT INTO g0_manifest(id, repo, ref, sha, pusher, "
+                "scope_count, ruling_count, imported_at) VALUES(?,?,?,?,?,?,?,?)",
+                (manifest_id, REPO, "main", G0, "the-owner", len(scopes),
+                 rulings, at))
+            ledger_module.Ledger(conn=conn).append(conn, ifc.Event(
+                event_id="manifest:%s:import:1" % manifest_id, kind="import",
+                entity_type="manifest", entity_id=manifest_id, at=at,
+                payload={"repo": REPO, "ref": "main", "sha": G0,
+                         "scopes": scopes, "scope_count": len(scopes),
+                         "ruling_count": rulings}), 0)
+            conn.commit()
+        finally:
+            conn.close()
+
+    def readers(self):
+        """(the ledger's files, the register's files and ruling ids)."""
+        import grant_register
+        conn = state_schema.open_control(self.state / "control.db", create=False)
+        try:
+            ledger = ledger_module.Ledger(conn=conn)
+            pin = grant_register.AuthorityRegister(ledger).pin()
+            return (ledger.manifest_files(conn), pin["files"],
+                    sorted(pin["ruling_hashes"]))
+        finally:
+            conn.close()
+
+    def test_the_newest_import_event_is_the_one_both_readers_read(self):
+        self.legacy_pin()
+        code, record = self.run_pin()
+        self.assertEqual(code, 0, record)
+        self.assertEqual(record["rulings"], 9, record)
+        self.assertEqual(self.rows(), ([(REPO, "main", G0)], 9, 2))
+        files, from_pin, hashes = self.readers()
+        self.assertEqual(len(files), 12, files)
+        self.assertEqual(from_pin, files)
+        self.assertEqual(len(hashes), 9, hashes)
+        again, record = self.run_pin()
+        self.assertEqual(again, 0, record)
+        self.assertEqual(self.rows(), ([(REPO, "main", G0)], 9, 2))
+
+
 if __name__ == "__main__":
     unittest.main()
