@@ -6,8 +6,9 @@ take no readings from their caller; they read the four components from this
 machine. A test that needs a machine the lock matches therefore builds one and
 lets the **ship's own observer** read it:
 
-  * `tools/gitleaks.cmd` — a batch that exits 0 and answers "gitleaks version
-    9.9.9" (L-5: the observer now requires the program's own name and exit);
+  * `tools/gitleaks.cmd` — a batch that exits 0 and answers as the real program
+    does: the bare number to `version`, "gitleaks version 9.9.9" to `--version`
+    (L-5: the observer requires the program's own name and exit);
   * `kimi-home/server/instances/host.json` — the host instance file the observer
     reads (`host_version`);
   * `plugins/managed/superpowers/package.json` beside a skills root — the plugin
@@ -36,11 +37,16 @@ def plant(root, *, gitleaks=None, kimi=KIMI, superpowers=SUPERPOWERS,
     root.mkdir(parents=True, exist_ok=True)
     tools = root / "tools"
     tools.mkdir(parents=True, exist_ok=True)
-    # L-5: the observer runs `<tool> version` and requires exit 0 and the
-    # program's own name; the planted gitleaks is a batch that answers both.
+    # L-5/AF-1: the observer asks `--version` and requires exit 0 and the
+    # program's own name; the planted gitleaks is a batch that answers both
+    # forms as the real program does.
+    version = gitleaks or "9.9.9"
     (tools / "gitleaks.cmd").write_text(
-        "@echo gitleaks version %s\r\n@exit /b 0\r\n"
-        % (gitleaks or "9.9.9"), encoding="ascii", newline="")
+        "@echo off\r\n"
+        "if \"%~1\"==\"version\" (echo " + version + ") else "
+        "(echo gitleaks version " + version + ")\r\n"
+        "@exit /b 0\r\n",
+        encoding="ascii", newline="")
     home = root / "kimi-home"
     instances = home / "server" / "instances"
     instances.mkdir(parents=True, exist_ok=True)

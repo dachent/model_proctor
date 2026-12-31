@@ -95,7 +95,10 @@ class TheProgramAnswers(unittest.TestCase):
     def test_a_binary_that_fails_its_version_is_refused(self):
         tools, env = machine(self.folder / "fails")
         (tools / "gitleaks.cmd").write_text(
-            "@echo gitleaks version 9.9.9\r\n@exit /b 3\r\n",
+            "@echo off\r\n"
+            "if \"%~1\"==\"version\" (echo 9.9.9) else "
+            "(echo gitleaks version 9.9.9)\r\n"
+            "@exit /b 3\r\n",
             encoding="ascii", newline="")
         seen = self.observe(env)
         self.assertIn("error", seen, seen)
@@ -103,7 +106,10 @@ class TheProgramAnswers(unittest.TestCase):
     def test_a_gitleaks_that_exits_zero_and_names_itself_is_read(self):
         tools, env = machine(self.folder / "good")
         (tools / "gitleaks.cmd").write_text(
-            "@echo gitleaks version 9.9.9\r\n@exit /b 0\r\n",
+            "@echo off\r\n"
+            "if \"%~1\"==\"version\" (echo 9.9.9) else "
+            "(echo gitleaks version 9.9.9)\r\n"
+            "@exit /b 0\r\n",
             encoding="ascii", newline="")
         seen = self.observe(env)
         self.assertNotIn("error", seen, seen)

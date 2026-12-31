@@ -202,12 +202,14 @@ def _run_version(candidate):
     A `.cmd`/`.bat` is run through the command interpreter (Windows does not
     start a batch as an image); every other candidate is started itself. L-5:
     what it answers is checked (exit 0, its own name) before a version is read.
+    AF-1: the real gitleaks answers its bare number to `version` and `gitleaks
+    version X` to `--version`; the reader needs the name, so it asks the second.
     """
     if candidate.suffix.lower() in (".cmd", ".bat"):
         argv = [os.environ.get("COMSPEC") or "cmd.exe", "/c", str(candidate),
-                "version"]
+                "--version"]
     else:
-        argv = [str(candidate), "version"]
+        argv = [str(candidate), "--version"]
     return subprocess.run(argv, capture_output=True, text=True, timeout=120)
 
 
@@ -238,9 +240,9 @@ def _observe_gitleaks(environ):
     text = (run.stdout or "") + (run.stderr or "")
     # L-5: the answer must be the program's own. A copied `git.exe` named
     # gitleaks answered `git version 2.53.0...` and was read as gitleaks; a
-    # program that fails its own `version` says nothing about the version.
+    # program that fails its own `--version` says nothing about the version.
     if run.returncode != 0:
-        return {"error": f"{candidate} did not answer `version` (exit "
+        return {"error": f"{candidate} did not answer `--version` (exit "
                          f"{run.returncode}): {text.strip()[:120]!r}"}
     if "gitleaks" not in text.lower():
         return {"error": f"{candidate} does not name itself gitleaks: "

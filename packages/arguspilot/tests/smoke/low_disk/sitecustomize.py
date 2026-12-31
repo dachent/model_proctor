@@ -54,18 +54,21 @@ _chain()
 _USAGE = namedtuple("usage", "total used free")
 shutil.disk_usage = lambda path: _USAGE(250 * 2 ** 30, 50 * 2 ** 30, 200 * 2 ** 30)
 
-#: The mission's machine has a gitleaks file and no program in it: its one
-#: question (`gitleaks version`, core/preflight.py) is answered here.
+#: The mission's machine has a gitleaks file and no program in it: its
+#: questions (core/preflight.py asks `--version`) are answered as the real
+#: program does -- the bare number to `version`, the name to `--version`.
 _GITLEAKS = os.environ.get("BVH_MISSION_GITLEAKS")
 if _GITLEAKS:
     _run = subprocess.run
 
     def _answer(args, *rest, **kwargs):
-        if isinstance(args, list) and len(args) == 2 and args[1] == "version" \
+        if isinstance(args, list) and len(args) == 2 \
+                and args[1] in ("version", "--version") \
                 and os.path.basename(str(args[0])) == "gitleaks.exe":
             # L-5: the observer requires exit 0 and the program's own name.
-            return subprocess.CompletedProcess(args, 0,
-                                               "gitleaks version " + _GITLEAKS, "")
+            text = _GITLEAKS if args[1] == "version" \
+                else "gitleaks version " + _GITLEAKS
+            return subprocess.CompletedProcess(args, 0, text + "\n", "")
         return _run(args, *rest, **kwargs)
 
     subprocess.run = _answer

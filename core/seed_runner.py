@@ -232,10 +232,11 @@ def _plant_machine(tree, paths):
     A command that measures (`preflight.observe_all`) reads the roots in its
     environment. A seed's `paths` moves those roots into the seed's tree, so the
     tree must hold what the roots name: an invented host instance, an invented
-    plugin manifest and a `gitleaks.cmd` that answers `version`. The seed then
-    measures **this** machine, and a clean runner (no desktop app, no plugin, no
-    `C:\\Tools`) needs nothing installed. A file already seeded keeps its bytes.
-    Returns the environment the roots resolve in.
+    plugin manifest and a `gitleaks.cmd` that answers `version` and `--version`
+    as the real program does (the bare number, and the name with it). The seed
+    then measures **this** machine, and a clean runner (no desktop app, no
+    plugin, no `C:\\Tools`) needs nothing installed. A file already seeded keeps
+    its bytes. Returns the environment the roots resolve in.
     """
     env = dict(os.environ)
     for key, folder in (paths or {}).items():
@@ -255,8 +256,12 @@ def _plant_machine(tree, paths):
     if "tools" in (paths or {}):
         tool = Path(env["BVH_PATH_TOOLS"]) / "gitleaks.cmd"
         if not tool.is_file():
-            write_file(tool, "@echo gitleaks version %s\r\n@exit /b 0\r\n"
-                       % SEED_MACHINE["gitleaks"])
+            version = SEED_MACHINE["gitleaks"]
+            write_file(tool,
+                       "@echo off\r\n"
+                       "if \"%~1\"==\"version\" (echo " + version + ") else "
+                       "(echo gitleaks version " + version + ")\r\n"
+                       "@exit /b 0\r\n")
     return env
 
 
