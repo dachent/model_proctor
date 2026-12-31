@@ -167,7 +167,7 @@ class Command(unittest.TestCase):
 
     def run_pin(self, *extra):
         argv = ["--state", str(self.state), "--config", str(self.config),
-                "--repo", REPO, "--ref", "main", *extra]
+                "--repo", REPO, *extra]
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             code = pin_g0.main(argv)

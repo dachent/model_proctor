@@ -14,13 +14,16 @@ register's `import_rulings`).
 The manifest and the twelve scope texts are read **from the code host**, through
 the governor's own adapter (`gov/adapters.code_host`, built from the governor's
 configuration): never from a local checkout, and no `GIT_DIR` is read. The pin
-is the first commit on the given ref that holds `docs/g0/manifest.json`; a
-`--sha` that is not that commit is refused. When the host states the pushing
-account it is recorded; when it does not, the pin says so (`pusher_recorded`).
+is the first commit on the protected base that holds `docs/g0/manifest.json`:
+the configuration's own `code.default_branch`, `main` alone (`refs.declared`
+reads one spelling of it, and refuses any other branch, tag or commit id by
+name). A `--sha` that is not that commit is refused. When the host states the
+pushing account it is recorded; when it does not, the pin says so
+(`pusher_recorded`).
 
 CLI:
   python scripts/pin_g0.py --state <st> --config <governor config> \
-      --repo <owner/name> --ref <ref> [--sha <40-hex>] [--db <control.db>]
+      --repo <owner/name> [--sha <40-hex>] [--db <control.db>]
 
 A store whose pin is already recorded is answered `already_pinned` (exit 0); a
 second import of the same blob is the ledger's own no-op. The store is written
@@ -36,7 +39,8 @@ from pathlib import Path
 _HERE = Path(__file__).resolve().parent
 _REPO = _HERE.parent
 for _path in (str(_REPO / "core"), str(_REPO / "packages" / "arguspilot"),
-              str(_REPO / "packages" / "arguspilot" / "gov")):
+              str(_REPO / "packages" / "arguspilot" / "gov"),
+              str(_REPO / "packages" / "arguspilot" / "bar")):
     if _path not in sys.path:
         sys.path.insert(0, _path)
 
@@ -44,6 +48,30 @@ import interfaces as ifc  # noqa: E402
 
 SHA = re.compile(r"^[0-9a-f]{40}$")
 HOLDER = "pin-g0"
+
+
+def _main_ref(config):
+    """The protected base the pin is read from: `main`, never another branch.
+
+    R24 (`design/HARNESS_V3_PLAN.md:162`): "S2 takes the first commit on `main`
+    that holds the manifest". The configuration may spell its base in its own
+    project (`code.default_branch`); `refs.declared` is the one place a base
+    spelling is read, so `refs/heads/main` is still `main` and any other branch,
+    tag or commit id is refused by name (`ref_unknown`).
+    """
+    import refs
+    project = config.get("project")
+    if isinstance(project, str) and project.strip():
+        try:
+            project = json.loads(Path(project).read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError) as exc:
+            raise ifc.InterfaceRefused(
+                "pin_g0", "base_ref", ifc.ADAPTER_UNKNOWN,
+                "the configuration names a project file (%r) that cannot be "
+                "read: %s: %s" % (project, type(exc).__name__, exc)) from None
+    code = project.get("code") if isinstance(project, dict) else None
+    stated = code.get("default_branch") if isinstance(code, dict) else None
+    return refs.declared(str(stated or "main"), names=("main",), call="pin_g0")
 
 
 def _answer(record, code=None, detail=""):
@@ -70,7 +98,6 @@ def main(argv=None):
     parser.add_argument("--config", required=True,
                         help="the governor's configuration (the adapter family)")
     parser.add_argument("--repo", required=True)
-    parser.add_argument("--ref", required=True)
     parser.add_argument("--sha")
     parser.add_argument("--db")
     args = parser.parse_args(argv)
@@ -94,6 +121,7 @@ def main(argv=None):
                        "%r is not a 40-hex commit sha; a branch name is not a "
                        "pin" % (args.sha,))
     try:
+        ref = _main_ref(config)
         with state_service.init_lock(root, HOLDER):
             host = adapters.code_host(config)
             repo = str(getattr(host, "repo", "") or "").strip()
@@ -112,12 +140,12 @@ def main(argv=None):
                                "holding %s; the pin is not read from a local "
                                "checkout" % (g0_pin.MANIFEST,))
             try:
-                first = read(args.ref, g0_pin.MANIFEST)
+                first = read(ref, g0_pin.MANIFEST)
             except Exception as exc:           # noqa: BLE001 - one named refusal
                 if getattr(exc, "not_found", False):
                     return _answer(None, ifc.KEY_LOOKUP_MISSING,
                                    "no commit on %r holds %s"
-                                   % (args.ref, g0_pin.MANIFEST))
+                                   % (ref, g0_pin.MANIFEST))
                 return _answer(None, getattr(exc, "code", None)
                                or ifc.ADAPTER_UNKNOWN,
                                "%s: %s" % (type(exc).__name__,
@@ -126,13 +154,13 @@ def main(argv=None):
                 return _answer(None, ifc.STALE_REVISION,
                                "%s is not the first commit on %r holding %s "
                                "(%s); the pin is that commit"
-                               % (args.sha, args.ref, g0_pin.MANIFEST,
+                               % (args.sha, ref, g0_pin.MANIFEST,
                                   first.sha))
             conn = state_schema.open_control(db, create=False)
             try:
                 ledger = ledger_module.Ledger(conn=conn)
                 register = grant_register.AuthorityRegister(ledger)
-                record = g0_pin.pin(ledger, register, host, repo, args.ref,
+                record = g0_pin.pin(ledger, register, host, repo, ref,
                                     first.sha, pusher=first.pusher)
             finally:
                 conn.close()

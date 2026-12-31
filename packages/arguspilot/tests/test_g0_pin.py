@@ -102,7 +102,7 @@ class Pinned(unittest.TestCase):
     def pin(self, *extra):
         return subprocess.run(
             [PYTHON, str(SCRIPT), "--state", str(self.state),
-             "--config", str(self.config), "--repo", REPO, "--ref", "main",
+             "--config", str(self.config), "--repo", REPO,
              *extra],
             capture_output=True, text=True, encoding="utf-8", timeout=300,
             cwd=str(self.tmp), env=dict(os.environ, PYTHONIOENCODING="utf-8"))

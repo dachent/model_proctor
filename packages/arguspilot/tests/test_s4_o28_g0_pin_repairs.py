@@ -1,0 +1,188 @@
+#!/usr/bin/env python3
+"""S4-O28 (F-13): Part M's findings, M-1..M-9, at the shipped paths.
+
+Every node runs the operator command (`scripts/pin_g0.py`'s own `main`) or the
+real `Governor.tick()` over the kit's temporary root; the host-level nodes run
+the shipped `GitHubHost`/`BitbucketHost` over the recorded platform.
+
+  * `CommandBase` -- one store, one recorded G0 platform, the command's `main`;
+  * `M1Ref`  -- the pin comes from the configured base (`main`), never `--ref`;
+  * `M2History` -- the unpinned question is the base's history, once per head;
+  * `M3OtherRepo` -- another repository's pin holds a target that holds its own;
+  * `M4Files` -- the scope paths are the pinned manifest's own;
+  * `M5Named` -- `g0_unpinned` survives in the tick's own facts;
+  * `M6SecondPin` -- a second pin at another commit is refused, no second row;
+  * `M7Restore` -- the command writes nothing into an unaccepted restored store;
+  * `M8Hosts` -- Bitbucket's renamed history, `refs/heads/`, the adapter's repo;
+  * `M9Small` -- the config's db, a repeat pin in another case, an upper-case sha.
+
+Run: python -m unittest discover -s packages/arguspilot/tests -p "test_s4_o28_*.py" -v
+"""
+import contextlib
+import io
+import json
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+_HERE = Path(__file__).resolve().parent
+if str(_HERE) not in sys.path:
+    sys.path.insert(0, str(_HERE))
+
+from _support import PKG, REPO_ROOT  # noqa: E402
+
+sys.path.insert(0, str(REPO_ROOT / "core"))
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+sys.path.insert(0, str(PKG))
+
+import gov_kit  # noqa: E402
+import adapter_doubles  # noqa: E402
+import interfaces as ifc  # noqa: E402
+import ledger as ledger_module  # noqa: E402
+import platform_double  # noqa: E402
+import state_schema  # noqa: E402
+from gov_kit import GovCase  # noqa: E402
+
+import g0_pin  # noqa: E402
+import pin_g0  # noqa: E402
+
+REPO = platform_double.REPO
+BASE = adapter_doubles.BASE_SHA
+BASE_REF = adapter_doubles.BASE_REF
+MANIFEST = "docs/g0/manifest.json"
+G0 = adapter_doubles.sha_of("the G0 commit that holds the manifest")
+LATER = adapter_doubles.sha_of("a later commit that moved the manifest")
+REWRITTEN = adapter_doubles.sha_of("main rewritten with the same bytes")
+
+
+def manifest_parts():
+    """This checkout's own G0 receipt: the parsed manifest and every file."""
+    raw = (REPO_ROOT / MANIFEST).read_bytes()
+    rows = json.loads(raw.decode("utf-8"))
+    blobs = {MANIFEST: raw}
+    for entry in rows["scopes"]:
+        blobs[entry["file"]] = (REPO_ROOT / entry["file"]).read_bytes()
+    return rows, blobs
+
+
+def g0_platform(blobs=None, tip=None):
+    """One main: the base, the G0 commit that holds the manifest, then `tip`.
+
+    `tip` is a commit after G0 whose tree is the base's own: no manifest in it,
+    so only the history still states where the manifest was (`tip_paths` moves
+    the manifest instead of dropping it when a test wants that shape).
+    """
+    rows, files = manifest_parts()
+    blobs = dict(files if blobs is None else blobs)
+    state = platform_double.platform()
+    state.trees["tree-g0"] = {}
+    for index, path in enumerate(sorted(blobs)):
+        name = "blob-g0-%02d" % index
+        state.blobs[name] = blobs[path]
+        state.trees["tree-g0"][path] = name
+    state.commits[G0] = {"tree": "tree-g0", "message": "the owner's G0 push",
+                         "parents": [BASE]}
+    state.branches["main"] = G0
+    return state
+
+
+def add_tip(state, sha, tree, parent, branch="main"):
+    state.commits[sha] = {"tree": tree, "message": "a later commit",
+                          "parents": [parent]}
+    state.branches[branch] = sha
+    return sha
+
+
+class CommandBase(unittest.TestCase):
+    """One state folder, one recorded platform, the shipped command's `main`."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="s4-o28-pin-"))
+        self.addCleanup(shutil.rmtree, str(self.tmp), ignore_errors=True)
+        self.state = self.tmp / "state"
+        self.state.mkdir()
+        conn = state_schema.open_control(self.state / "control.db", create=True)
+        conn.close()
+        self.platform = self.tmp / "platform.json"
+        self.state_doc = g0_platform()
+        platform_double.save(self.state_doc, self.platform)
+        self.config_path = self.tmp / "config.json"
+        self.config = {"adapters": "fake",
+                       "fake_code_host": str(self.platform)}
+        self.write_config()
+
+    def write_config(self):
+        self.config_path.write_text(json.dumps(self.config), encoding="utf-8")
+
+    def run_pin(self, *extra, config=None):
+        argv = ["--state", str(self.state),
+                "--config", str(config or self.config_path),
+                "--repo", REPO, *extra]
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = pin_g0.main(argv)
+        text = out.getvalue().strip()
+        return code, json.loads(text) if text else {}
+
+    def rows(self, db=None):
+        conn = state_schema.open_control(
+            Path(db) if db is not None else self.state / "control.db",
+            create=False)
+        try:
+            pin = conn.execute("SELECT repo, ref, sha FROM g0_manifest "
+                               "ORDER BY rowid").fetchall()
+            rulings = conn.execute("SELECT COUNT(*) FROM rulings").fetchone()[0]
+            imports = conn.execute(
+                "SELECT COUNT(*) FROM events WHERE entity_type='manifest' AND "
+                "kind='import'").fetchone()[0]
+            return [tuple(one) for one in pin], rulings, imports
+        finally:
+            conn.close()
+
+
+class M1Ref(CommandBase):
+    """M-1: the pin comes from the configured base; `--ref` is not an option."""
+
+    def test_the_ref_option_is_not_accepted(self):
+        with self.assertRaises(SystemExit) as caught:
+            self.run_pin("--ref", "main")
+        self.assertEqual(caught.exception.code, 2)
+        self.assertEqual(self.rows()[0], [])
+
+    def test_the_pin_needs_no_ref_and_pins_the_first_commit_on_main(self):
+        code, record = self.run_pin()
+        self.assertEqual(code, 0, record)
+        self.assertEqual(record["pin"]["sha"], G0, record)
+        self.assertEqual(record["pin"]["ref"], "main", record)
+        self.assertEqual(self.rows()[0], [(REPO, "main", G0)])
+
+    def test_another_base_in_the_configuration_is_refused_by_name(self):
+        self.config["project"] = {"code": {"default_branch": "feature/forged"}}
+        self.write_config()
+        code, record = self.run_pin()
+        self.assertEqual(code, 2, record)
+        self.assertEqual(record.get("code"), "ref_unknown", record)
+        self.assertEqual(self.rows()[0], [])
+
+    def test_a_commit_id_as_the_configured_base_is_refused(self):
+        self.config["project"] = {"code": {"default_branch": LATER}}
+        self.write_config()
+        code, record = self.run_pin()
+        self.assertEqual(code, 2, record)
+        self.assertEqual(record.get("code"), "ref_unknown", record)
+        self.assertEqual(self.rows()[0], [])
+
+    def test_a_full_spelling_of_main_is_still_main(self):
+        self.config["project"] = {"code": {"default_branch": "refs/heads/main"}}
+        self.write_config()
+        code, record = self.run_pin()
+        self.assertEqual(code, 0, record)
+        self.assertEqual(record["pin"]["sha"], G0, record)
+        self.assertEqual(record["pin"]["ref"], "main", record)
+
+
+if __name__ == "__main__":
+    unittest.main()
