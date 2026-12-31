@@ -54,12 +54,52 @@ def _text(call, name, value):
     return value.strip()
 
 
-def pin(ledger, register, host, repo, ref, sha):
+class _Unit:
+    """One transaction for the pin and its rulings: neither without the other.
+
+    The ledger's and the register's units become savepoints inside this one, so
+    a read that fails after the manifest was written rolls the manifest row and
+    its event back too. A crash between the two imports therefore leaves no pin
+    at all -- the state that made a tick work with 0 of the 9 G0 rulings.
+    """
+
+    def __init__(self, conn):
+        self.conn = conn
+        self.own = not conn.in_transaction
+        self.name = None
+
+    def __enter__(self):
+        if self.own:
+            self.conn.execute("BEGIN IMMEDIATE")
+        else:
+            self.name = "bvh_g0_pin"
+            self.conn.execute("SAVEPOINT %s" % self.name)
+        return self
+
+    def __exit__(self, kind, exc, trace):
+        if exc is None:
+            if self.own:
+                self.conn.execute("COMMIT")
+            else:
+                self.conn.execute("RELEASE %s" % self.name)
+        elif self.own:
+            self.conn.execute("ROLLBACK")
+        elif self.conn.in_transaction:
+            self.conn.execute("ROLLBACK TO %s" % self.name)
+            self.conn.execute("RELEASE %s" % self.name)
+        return False
+
+
+def pin(ledger, register, host, repo, ref, sha, pusher=None):
     """Import the manifest blob at `sha` and its rulings; the record of both.
 
     The ledger's importer reads the blob at the SHA (never a branch name) and
-    records each scope's own hash; the register's importer then stores the 7.1
-    rulings of the same blob. A second import of the same pin is a no-op.
+    records each scope's own hash; the register's importer stores the 7.1
+    rulings of the same blob. Both are **one unit**: a failure between them
+    rolls the pin back, because a pin without its rulings is not a pin. The
+    pushing account is recorded when the host states one (`pusher`), and the
+    returned record says whether it did (`pusher_recorded`). A second import of
+    the same pin is a no-op.
     """
     repo = _text("pin", "repo", repo)
     ref = _text("pin", "ref", ref)
@@ -67,29 +107,32 @@ def pin(ledger, register, host, repo, ref, sha):
     if host is None:
         raise PinRefused("pin", ifc.ARGUMENT_MISSING,
                          "no code host to read the manifest from")
-    try:
-        imported = ledger.import_manifest(ledger.connection(), host, repo, ref,
-                                          sha)
-    except Exception as exc:                   # noqa: BLE001 - one named refusal
-        raise PinRefused("pin", getattr(exc, "code", None)
-                         or ifc.SCHEMA_REFUSED,
-                         "%s: %s" % (type(exc).__name__,
-                                     getattr(exc, "detail", None) or exc)
-                         ) from None
-    try:
-        raw = host.read_blob(sha, MANIFEST)
-        manifest = json.loads(raw.decode("utf-8")
-                              if isinstance(raw, (bytes, bytearray)) else raw)
-        rulings = register.import_rulings(manifest)
-    except Exception as exc:                   # noqa: BLE001 - one named refusal
-        raise PinRefused("pin", getattr(exc, "code", None)
-                         or ifc.SCHEMA_REFUSED,
-                         "the rulings of %s were not imported: %s: %s"
-                         % (sha, type(exc).__name__,
-                            getattr(exc, "detail", None) or exc)) from None
+    conn = ledger.connection()
+    with _Unit(conn):
+        try:
+            imported = ledger.import_manifest(conn, host, repo, ref, sha,
+                                              pusher=pusher)
+        except Exception as exc:               # noqa: BLE001 - one named refusal
+            raise PinRefused("pin", getattr(exc, "code", None)
+                             or ifc.SCHEMA_REFUSED,
+                             "%s: %s" % (type(exc).__name__,
+                                         getattr(exc, "detail", None) or exc)
+                             ) from None
+        try:
+            raw = host.read_blob(sha, MANIFEST)
+            manifest = json.loads(raw.decode("utf-8")
+                                  if isinstance(raw, (bytes, bytearray))
+                                  else raw)
+            rulings = register.import_rulings(manifest)
+        except Exception as exc:               # noqa: BLE001 - one named refusal
+            raise PinRefused("pin", getattr(exc, "code", None)
+                             or ifc.SCHEMA_REFUSED,
+                             "the rulings of %s were not imported: %s: %s"
+                             % (sha, type(exc).__name__,
+                                getattr(exc, "detail", None) or exc)) from None
     row = register.connection().execute(
-        "SELECT id, repo, ref, sha FROM g0_manifest ORDER BY rowid LIMIT 1"
-    ).fetchone()
+        "SELECT id, repo, ref, sha, pusher, pusher_recorded FROM g0_manifest "
+        "ORDER BY rowid LIMIT 1").fetchone()
     return {"revision": sha,
             "manifest": imported if isinstance(imported, dict) else {},
             "rulings": len(rulings or ()),

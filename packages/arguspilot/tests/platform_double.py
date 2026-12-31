@@ -444,6 +444,19 @@ class GitHub:
                 return Answer(422, {"message": "Object does not exist"})
             s.branches[name] = sha
             return Answer(200, {"object": {"sha": sha}})
+        if method == "GET" and tail == "/commits":
+            asked = parse_qs(query)
+            path = (asked.get("path") or [""])[0]
+            rev = (asked.get("sha") or [BASE_BRANCH])[0]
+            if path:
+                sha = s.branches.get(rev) or resolve(s, rev)
+                rows = [{"sha": one,
+                         "commit": {"message": s.commits[one]["message"]},
+                         "parents": [{"sha": parent} for parent in
+                                     s.commits[one].get("parents") or ()]}
+                        for one in _touching(s, sha, path)]
+                here, headers = page_of(rows, urlparse(url))
+                return Answer(200, here, headers)
         if method == "GET" and tail == "/pulls":
             base = re.search(r"base=([^&]+)", query)
             base = unquote(base.group(1)) if base else None
@@ -697,6 +710,29 @@ class Bitbucket:
                 return Answer(404, {"type": "error", "error": {}})
             return Answer(200, {"hash": sha, "message": one["message"],
                                 "date": one.get("date") or CREATED_AT})
+        if method == "GET" and tail.startswith("/commits/") and \
+                tail.count("/") == 2 and "path=" in parsed.query:
+            rev = tail[len("/commits/"):]
+            sha = s.branches.get(rev) or resolve(s, rev)
+            asked = parse_qs(parsed.query)
+            path = (asked.get("path") or [""])[0]
+            rows = [{"hash": one, "message": s.commits[one]["message"],
+                     "parents": [{"hash": parent} for parent in
+                                 s.commits[one].get("parents") or ()]}
+                    for one in _touching(s, sha, path)]
+            try:
+                per = int((asked.get("pagelen") or [100])[0])
+                page = int((asked.get("page") or ["1"])[0])
+            except ValueError:
+                per, page = 100, 1
+            start = max(0, page - 1) * max(1, per)
+            body = {"values": rows[start:start + max(1, per)],
+                    "pagelen": max(1, per), "page": page}
+            if start + max(1, per) < len(rows):
+                rest = dict(parse_qsl(parsed.query, keep_blank_values=True))
+                rest["page"] = str(page + 1)
+                body["next"] = "%s?%s" % (api + tail, urlencode(rest))
+            return Answer(200, body)
         if method == "GET" and tail.startswith("/src/"):
             # Bitbucket documents `/src/{commit}/{path}`: the first segment is a
             # commit (or a branch/tag whose name has no slash), and nothing
@@ -951,6 +987,36 @@ _BB_KINDS = {"push": "no_direct_push", "delete": "no_deletion",
              "force": "no_force_push",
              "require_approvals_to_merge": "required_approvals",
              "require_passing_builds_to_merge": "required_checks"}
+
+
+def _touching(state, start, path):
+    """The commits reachable from `start` whose tree changed `path`, first first.
+
+    The platforms list a path's history **newest first**; the fixture's
+    histories are one line, so the walk from the tip is that order. A commit
+    with no parent touched the path when it holds it.
+    """
+    rows = []
+    seen, todo = set(), [start]
+    while todo:
+        sha = todo.pop(0)
+        if sha in seen or sha not in state.commits:
+            continue
+        seen.add(sha)
+        one = state.commits[sha]
+        todo.extend(one.get("parents") or ())
+        tree = state.trees.get(one.get("tree"), {})
+        if path not in tree:
+            continue
+        parents = one.get("parents") or ()
+        if not parents:
+            rows.append(sha)
+            continue
+        parent = state.commits.get(parents[0], {})
+        before = state.trees.get(parent.get("tree"), {})
+        if before.get(path) != tree.get(path):
+            rows.append(sha)
+    return rows
 
 
 def _changed(commits, trees, left, right):

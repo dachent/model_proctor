@@ -176,6 +176,15 @@ def scope_drift(governor, target, register, cache=None, report=None):
     target_repo = str(getattr(target, "repo", "") or "").strip()
     pin_repo = str(pin.get("repo") or "").strip()
     if target_repo.casefold() != pin_repo.casefold():
+        # a pin of ANOTHER repository is named, not silently free: the tick's
+        # own facts say which pin judged nothing here, and the start is not
+        # refused (the pinned node: another repository's pin is not judged)
+        facts = getattr(report, "named", None)
+        if isinstance(facts, list):
+            facts.append({"code": "g0_other_repository", "subject": pin_repo,
+                          "detail": "the G0 pin is %r at %s; the target is %r, "
+                                    "which that pin says nothing about"
+                                    % (pin_repo, pin.get("sha"), target_repo)})
         return None
     ref = str(getattr(target, "base_ref", "") or "")
     host = governor.code_host

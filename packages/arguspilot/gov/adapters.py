@@ -170,6 +170,47 @@ def build(family, *, conn=None, leases=None, config=None, wait=None):
                       wait=wait, options=options)
 
 
+def code_host(config, options=None):
+    """The family's code host alone: the G0 pin's reader (AUT-2 R21, R24).
+
+    The governor builds its tracker, code host and session host together; a
+    command that reads one commit needs the code host and must not start a
+    session host beside it. The family is the config's own (`adapters`), and
+    the construction is the one the tick uses for that adapter.
+    """
+    config = config or {}
+    family = config.get("adapters")
+    options = dict(options or {})
+    if isinstance(family, dict):
+        options = dict(family)
+        family = options.pop("family", None)
+    if family == "fake":
+        _only(options, (), "fake")
+        import adapter_doubles
+        host = adapter_doubles.StrictCodeHost()
+        _point_fake_host(host, config.get("repo_checkout"))
+        code_path = config.get("fake_code_host")
+        if code_path:
+            import platform_double
+            from bar import hosts as hosts_module
+            transport = platform_double.github_in_file(
+                os.path.abspath(str(code_path)))
+            host = hosts_module.GitHubHost(transport, platform_double.REPO,
+                                           principal=platform_double.APP)
+        return host
+    if not isinstance(family, str) or family not in TABLE:
+        raise AdapterRefused("build", ifc.ADAPTER_UNKNOWN,
+                             "%r is not an adapter family; known: %s"
+                             % (family, list(TABLE)))
+    _only(options, OPTIONS, "kimi-code")
+    if options.get("project") is None and config.get("project") is not None:
+        options["project"] = config["project"]
+    if options.get("project_sha256") is None \
+            and config.get("project_sha256") is not None:
+        options["project_sha256"] = config["project_sha256"]
+    return _code_host(_project(config, options), options)
+
+
 def _only(options, allowed, family):
     """A key the builder does not read is refused by name, never ignored."""
     unknown = sorted(set(options) - set(allowed))

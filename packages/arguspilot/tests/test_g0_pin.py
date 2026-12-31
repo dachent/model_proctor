@@ -27,12 +27,15 @@ sys.path.insert(0, str(PKG))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import gov_kit  # noqa: E402
+import adapter_doubles  # noqa: E402
 import ledger as ledger_module  # noqa: E402
+import platform_double  # noqa: E402
 import state_schema  # noqa: E402
 
 SCRIPT = REPO_ROOT / "scripts" / "pin_g0.py"
 MANIFEST = "docs/g0/manifest.json"
 PYTHON = sys.executable
+REPO = platform_double.REPO
 
 
 def text_hash(text):
@@ -57,51 +60,50 @@ def manifest_body():
     return body, files
 
 
-def commit_repo(folder):
-    """A real repository holding the manifest and its scope files, one commit."""
-    body, files = manifest_body()
-    git = gov_kit.real_git()
-    env = {"GIT_AUTHOR_NAME": "an invented owner", "GIT_AUTHOR_EMAIL": "o@invalid",
-           "GIT_COMMITTER_NAME": "an invented owner",
-           "GIT_COMMITTER_EMAIL": "o@invalid"}
-
-    def run(*args):
-        done = subprocess.run([git, "-C", str(folder), *args],
-                              capture_output=True, text=True, timeout=120,
-                              env=dict(os.environ, **env))
-        if done.returncode != 0:
-            raise AssertionError("git %s: %s" % (" ".join(args), done.stderr))
-        return done.stdout.strip()
-    run("init", "--quiet")
-    for path, text in files.items():
-        target = folder / path
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(text, encoding="utf-8", newline="\n")
-    (folder / MANIFEST).write_text(json.dumps(body, indent=2) + "\n",
-                                   encoding="utf-8", newline="\n")
-    run("add", ".")
-    run("commit", "--quiet", "-m", "the owner's G0 push")
-    return run("rev-parse", "HEAD")
+def g0_platform(body, files):
+    """The code host's own answer: base, the G0 commit, main at it."""
+    state = platform_double.platform()
+    sha = adapter_doubles.sha_of("the owner's G0 push")
+    state.commits[sha] = {"tree": "tree-g0", "message": "the owner's G0 push",
+                          "parents": [platform_double.BASE_SHA]}
+    tree = {}
+    for index, path in enumerate(sorted(files)):
+        name = "blob-g0-%02d" % index
+        state.blobs[name] = files[path].encode("utf-8")
+        tree[path] = name
+    manifest = "blob-g0-manifest"
+    state.blobs[manifest] = (json.dumps(body, indent=2) + "\n").encode("utf-8")
+    tree[MANIFEST] = manifest
+    state.trees["tree-g0"] = tree
+    state.branches["main"] = sha
+    return state, sha
 
 
 class Pinned(unittest.TestCase):
+    """The shipped command reads the manifest from the code host, at its commit."""
+
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="g0-pin-"))
         self.addCleanup(shutil.rmtree, str(self.tmp), ignore_errors=True)
-        self.repo = self.tmp / "checkout"
-        self.repo.mkdir()
-        self.sha = commit_repo(self.repo)
+        body, files = manifest_body()
         self.state = self.tmp / "state"
         self.state.mkdir()
         self.db = self.state / "control.db"
         conn = state_schema.open_control(self.db, create=True)
         conn.close()
+        platform, self.sha = g0_platform(body, files)
+        self.platform = self.tmp / "platform.json"
+        platform_double.save(platform, self.platform)
+        self.config = self.tmp / "config.json"
+        self.config.write_text(json.dumps(
+            {"adapters": "fake", "fake_code_host": str(self.platform)}),
+            encoding="utf-8")
 
-    def pin(self):
+    def pin(self, *extra):
         return subprocess.run(
             [PYTHON, str(SCRIPT), "--state", str(self.state),
-             "--repo", "example/owner-project", "--ref", "main",
-             "--sha", self.sha, "--root", str(self.repo)],
+             "--config", str(self.config), "--repo", REPO, "--ref", "main",
+             *extra],
             capture_output=True, text=True, encoding="utf-8", timeout=300,
             cwd=str(self.tmp), env=dict(os.environ, PYTHONIOENCODING="utf-8"))
 
@@ -118,34 +120,30 @@ class Pinned(unittest.TestCase):
             conn.close()
 
     def test_the_operator_command_pins_the_manifest_and_its_rulings(self):
-        done = self.pin()
+        done = self.pin("--sha", self.sha)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         record = json.loads(done.stdout)
         self.assertTrue(record["ok"], record)
         self.assertEqual(record["pin"]["sha"], self.sha, record)
-        self.assertEqual(record["pin"]["repo"], "example/owner-project")
+        self.assertEqual(record["pin"]["repo"], REPO)
         self.assertEqual(record["pin"]["ref"], "main")
         self.assertEqual(record["rulings"], 9, record)
+        self.assertEqual(record["pin"]["pusher_recorded"], 0)
         pin, scopes, rulings = self.rows()
-        self.assertEqual(pin, [("example/owner-project", "main", self.sha)])
+        self.assertEqual(pin, [(REPO, "main", self.sha)])
         self.assertEqual(rulings, 9)
 
     def test_a_second_run_imports_nothing_twice(self):
-        first = self.pin()
+        first = self.pin("--sha", self.sha)
         self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
-        second = self.pin()
+        second = self.pin("--sha", self.sha)
         self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
         pin, _scopes, rulings = self.rows()
         self.assertEqual(len(pin), 1, pin)
         self.assertEqual(rulings, 9)
 
     def test_a_branch_name_is_not_a_pin(self):
-        done = subprocess.run(
-            [PYTHON, str(SCRIPT), "--state", str(self.state),
-             "--repo", "example/owner-project", "--ref", "main",
-             "--sha", "main", "--root", str(self.repo)],
-            capture_output=True, text=True, encoding="utf-8", timeout=300,
-            cwd=str(self.tmp))
+        done = self.pin("--sha", "main")
         self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
         self.assertIn("not a 40-hex", done.stdout)
 
