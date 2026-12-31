@@ -52,6 +52,7 @@ import pin_g0  # noqa: E402
 REPO = platform_double.REPO
 BASE = adapter_doubles.BASE_SHA
 BASE_REF = adapter_doubles.BASE_REF
+PLATFORM_BASE = platform_double.BASE_SHA
 MANIFEST = "docs/g0/manifest.json"
 G0 = adapter_doubles.sha_of("the G0 commit that holds the manifest")
 LATER = adapter_doubles.sha_of("a later commit that moved the manifest")
@@ -185,21 +186,45 @@ class M1Ref(CommandBase):
 
 
 class TickCase(GovCase):
-    """The real `Governor.tick()` whose code host is the recorded platform."""
+    """The real `Governor.tick()` whose code host is the recorded platform.
+
+    The kit's own clone stands (a start cuts a worktree from it), and the
+    recorded platform answers the base ref at that clone's HEAD: one commit in
+    both worlds, so the folder and the host agree.
+    """
 
     def setUp(self):
         super().setUp()
         self._gov = None
+        _repo, self.checkout_sha = self.roots.checkout()
+        self.state_doc = platform_double.platform()
 
     def platform_file(self, state):
         path = Path(self.roots.tmp) / "platform.json"
         platform_double.save(state, path)
         return str(path)
 
+    def seed_tree(self, name, blobs):
+        state = self.state_doc
+        tree = {}
+        for index, path in enumerate(sorted(blobs)):
+            blob = "blob-%s-%02d" % (name, index)
+            state.blobs[blob] = blobs[path]
+            tree[path] = blob
+        state.trees["tree-" + name] = tree
+        return "tree-" + name
+
+    def seed_base(self, blobs, *, name="base", parents=()):
+        """The base ref's own commit: the clone's HEAD, with this tree."""
+        self.state_doc.commits[self.checkout_sha] = {
+            "tree": self.seed_tree(name, blobs), "message": "the base",
+            "parents": list(parents)}
+        self.state_doc.branches[BASE_REF] = self.checkout_sha
+        return self.checkout_sha
+
     def build(self, targets=None):
         if self._gov is None:
-            over = {"fake_code_host": self.platform_file(self.state_doc),
-                    "repo_checkout": None}
+            over = {"fake_code_host": self.platform_file(self.state_doc)}
             if targets is not None:
                 over["targets"] = targets
             self._gov = GovCase.governor(self, **over)
@@ -219,22 +244,18 @@ class TickCase(GovCase):
 class M2History(TickCase):
     """M-2: the unpinned question is the base's history, once per head."""
 
-    def setUp(self):
-        super().setUp()
-        self.state_doc = g0_platform()
-
     def test_a_manifest_moved_off_the_tip_still_holds_the_lane(self):
         _, blobs = manifest_parts()
+        self.state_doc.commits[G0] = {
+            "tree": self.seed_tree("g0", blobs),
+            "message": "the owner's G0 push", "parents": []}
         later = {}
         for path, text in blobs.items():
             newpath = "docs/g0/moved/manifest.json" if path == MANIFEST else path
-            name = "blob-later-%02d" % len(later)
-            self.state_doc.blobs[name] = (
+            later[newpath] = (
                 text + b"\n# moved after the approval\n"
                 if path == "docs/g0/scopes/S2.md" else text)
-            later[newpath] = name
-        self.state_doc.trees["tree-later"] = later
-        add_tip(self.state_doc, LATER, "tree-later", G0, branch=BASE_REF)
+        self.seed_base(later, name="later", parents=[G0])
         report = self.run_tick()
         self.assertEqual(self.started(report), [], report.dispatch)
         refused = self.refused(report)
@@ -243,8 +264,7 @@ class M2History(TickCase):
         self.assertEqual(refused[0]["subject"], "manifest", refused[0])
 
     def test_the_history_is_asked_once_per_head(self):
-        state = platform_double.platform()
-        self.state_doc = state
+        self.seed_base({})
         targets = [dict(gov_kit.TARGET),
                    dict(gov_kit.TARGET, key="t-2", lane="s7a/lane-b")]
         governor = self.build(targets=targets)
@@ -260,6 +280,28 @@ class M2History(TickCase):
         self.assertEqual(self.started(report), ["t-1", "t-2"], report.dispatch)
         self.assertEqual(len(questions), 1, questions)
         self.assertEqual(questions[0], (BASE_REF, MANIFEST), questions)
+
+
+class M3OtherRepo(TickCase):
+    """M-3: another repository's pin does not free a target with its own manifest."""
+
+    def pin_elsewhere(self):
+        import hosts
+        host = hosts.GitHubHost(platform_double.github(self.state_doc), REPO)
+        ledger = ledger_module.Ledger(conn=self.conn)
+        return ledger.import_manifest(self.conn, host, "someone/else",
+                                      BASE_REF, self.checkout_sha)
+
+    def test_a_target_with_its_own_manifest_is_held_despite_the_other_pin(self):
+        _, blobs = manifest_parts()
+        self.seed_base(blobs)
+        self.pin_elsewhere()
+        report = self.run_tick()
+        self.assertEqual(self.started(report), [], report.dispatch)
+        refused = self.refused(report)
+        self.assertEqual(len(refused), 1, report.dispatch)
+        self.assertEqual(refused[0]["code"], "scope_ruling_missing", refused[0])
+        self.assertEqual(refused[0]["subject"], "manifest", refused[0])
 
 
 if __name__ == "__main__":
