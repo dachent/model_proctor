@@ -78,7 +78,7 @@ INTERFACE = "Ops"
 CONTROLS = ("ctl-s9-init-config",)
 SCHEMA = "bvh.ops/1"
 VERBS = ("init", "status", "reconcile", "next", "doctor", "pause", "resume",
-         "cancel", "relay", "resolve", "export-evidence", "backup",
+         "cancel", "watch", "relay", "resolve", "export-evidence", "backup",
          "restore", "accept-restore", "adopt", "settle", "probes", "revision",
          "close-finding")
 READER_ROLE = "reader"
@@ -988,7 +988,7 @@ def revision(state_root, *, ticket=None, db_path=None):
             "register_revision": value, "door": "reader"}
 
 
-SPOOL_VERBS = ("pause", "resume", "cancel", "relay", "resolve")
+SPOOL_VERBS = ("pause", "resume", "cancel", "relay", "resolve", "watch")
 
 
 def submit(state_root, verb, *, sid=DEFAULT_SID, scope=None, ticket=None,
@@ -998,6 +998,8 @@ def submit(state_root, verb, *, sid=DEFAULT_SID, scope=None, ticket=None,
     `relay` and `resolve` carry their own fields (AUT-2 R23): the relay's ruling,
     sequence number and words; the resolution's conflict, holding side, owner
     source and reason.
+    `watch` carries its own fields (GOV-2 R24): the watch's id and the deadline
+    it names, written on the row and read by the tick.
     """
     if verb not in SPOOL_VERBS:
         raise OpsRefused("submit", "request_invalid",
@@ -1006,9 +1008,12 @@ def submit(state_root, verb, *, sid=DEFAULT_SID, scope=None, ticket=None,
     # A-4: the command refuses an empty argument itself, before the request is
     # written: a caller that checks the exit code must not see success for a
     # request the tick can only refuse later
+    # A-4: the relay and the resolution are refused before the request is
+    # written. `watch`'s deadline is GOV-2's own check (the handler refuses
+    # an unarmed watch), and its node proves that one (E-4); an entry here
+    # duplicated it unproven, so it is gone.
     needed = {"relay": ("ruling", "seq", "text"),
-              "resolve": ("conflict", "holds", "source", "reason"),
-              "watch": ("deadline",)}.get(verb, ())
+              "resolve": ("conflict", "holds", "source", "reason")}.get(verb, ())
     missing = [name for name in needed
                if payload.get(name) in (None, "") or not str(payload.get(name)).strip()]
     if missing:
@@ -1179,6 +1184,9 @@ def main(argv=None):
     parser.add_argument("--conflict")
     parser.add_argument("--holds")
     parser.add_argument("--source")
+    parser.add_argument("--watch-id", dest="watch_id")
+    parser.add_argument("--deadline")
+    parser.add_argument("--event")
     args = parser.parse_args(argv)
     try:
         if args.verb == "init":
@@ -1257,6 +1265,11 @@ def main(argv=None):
                             ("conflict", args.conflict), ("holds", args.holds),
                             ("source", args.source), ("reason", args.reason))
                            if value not in (None, "")}
+            if args.verb == "watch":
+                payload = {name: value for name, value in
+                           (("watch_id", args.watch_id),
+                            ("deadline", args.deadline),
+                            ("event", args.event)) if value}
             answer = submit(args.state, args.verb, sid=args.sid,
                             scope=args.scope, ticket=args.ticket,
                             revision=args.revision, spool_root=args.spool,

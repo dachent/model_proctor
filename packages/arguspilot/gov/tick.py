@@ -653,6 +653,7 @@ class Governor:
     def _spool(self, report=None):
         """The spool's requests; `cancel` ends a lane, `child` opens a child session."""
         import child_sessions
+        import reasons as reasons_module
         import relay_verb
         import upkeep
         commands = state_commands.StateCommands(
@@ -663,6 +664,8 @@ class Governor:
                       relay_verb.VERB: relay_verb.handler(
                           self, report, at=self.now()),
                       relay_verb.RESOLVE: relay_verb.resolve(
+                          self, report, at=self.now()),
+                      reasons_module.WATCH_VERB: reasons_module.watch_handler(
                           self, report, at=self.now()),
                       child_sessions.VERB: child_sessions.handler(
                           self, report, at=self.now())})

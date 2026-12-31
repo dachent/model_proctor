@@ -1172,8 +1172,16 @@ def _one_target(governor, target, views, active_holds, stamp, models=None,
     held = hold_eval.gating(active_holds, lane=target.lane,
                             ticket=target.tracker_ticket, action="dispatch")
     if held is not None:
-        return {"target": target.key, "state": "ready", "lane": target.lane,
-                "gated_by": getattr(held, "hold_id", None)}
+        # the owner's hold wakes nothing either: a due watch is spent and named
+        ok, spent = _guarded("watches %s" % target.lane,
+                             reasons.spend_due_watches, governor, target.lane,
+                             view.session_id, stamp)
+        one = {"target": target.key, "state": "ready", "lane": target.lane,
+               "gated_by": getattr(held, "hold_id", None),
+               "spent_watches": spent if ok else []}
+        if not ok:
+            one["spent_detail"] = getattr(spent, "detail", None)
+        return one
     if view.state == lane_view.RUNNING:
         stalled = _missed_progress(governor, target, view, stamp, report)
         one = {"target": target.key, "state": "running", "lane": target.lane,
@@ -1817,33 +1825,42 @@ def first_reason(governor, lane, sid, at=None):
 
 
 def _wake_with_reason(governor, target, view, stamp, model=None, plan=None):
-    """An idle lane is prompted only with a recorded reason (W6, N9)."""
+    """An idle lane is prompted only with a recorded reason (W6, N9).
+
+    The reason list's first fact is whether the lane is held: a held lane wakes
+    nothing, and a due watch it was owed is spent and named in this answer
+    (GOV-2's first state, P-4). Only an unheld lane's due reasons are woken,
+    one per tick.
+    """
     if not view.session_id:
         return {"target": target.key, "state": "no_start", "lane": target.lane,
                 "detail": "the lane is idle with no session to wake"}
     retry_config = governor.config.get("retry") if isinstance(
         governor.config.get("retry"), dict) else {}
-    ok, waiting = _guarded("reasons %s" % target.lane, reasons.collect, governor,
-                           target.lane, view, target.tracker_ticket, stamp,
-                           retry_config.get("wait_base_s"))
+    ok, collected = _guarded("reasons %s" % target.lane, reasons.collect,
+                             governor, target.lane, view,
+                             target.tracker_ticket, stamp,
+                             retry_config.get("wait_base_s"))
     if not ok:
-        return {"target": target.key, "state": "refused", "code": waiting.code,
-                "detail": "the reasons cannot be read: %s" % waiting.detail}
+        return {"target": target.key, "state": "refused", "code": collected.code,
+                "detail": "the reasons cannot be read: %s" % collected.detail}
     conn = governor.store().connection()
+    held_rows = collected.get("held") or []
+    if held_rows:
+        # a held lane asks nothing more, and the tick names why (GOV-2, GOV-3)
+        return {"target": target.key, "state": "held",
+                "lane": target.lane, "session_id": view.session_id,
+                "reason_id": held_rows[-1].get("reason_id"),
+                "reason_kind": held_rows[-1].get("kind"),
+                "why": held_rows[-1].get("why"),
+                "failure": held_rows[-1].get("failure"),
+                "code": ifc.POLICY_REFUSED,
+                "spent_watches": collected.get("spent") or [],
+                "dropped": collected.get("dropped") or [],
+                "detail": "held: %s" % (held_rows[-1].get("why") or
+                                        "a reason the plan does not wake")}
+    waiting = collected.get("due") or []
     if not waiting:
-        held = reasons.held(conn, target.lane)
-        if held:
-            # a classified failure retried no further: the lane is held, and the
-            # tick names why instead of waking it again (GOV-2, GOV-3)
-            return {"target": target.key, "state": "held",
-                    "lane": target.lane, "session_id": view.session_id,
-                    "reason_id": held[-1].get("reason_id"),
-                    "reason_kind": held[-1].get("kind"),
-                    "why": held[-1].get("why"),
-                    "failure": held[-1].get("failure"),
-                    "code": ifc.POLICY_REFUSED,
-                    "detail": "held: %s" % (held[-1].get("why") or "a failure "
-                                            "the retry rule does not retry")}
         # a lane that has never had its first prompt is due, whatever else is
         # quiet here (X1): the reason carries the start's own prompt id
         first_reason(governor, target.lane, view.session_id, at=stamp)

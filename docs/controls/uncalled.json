@@ -500,10 +500,6 @@
    "group": "B",
    "why": "this scan's own hit; the reader's pass does not name it"
   },
-  "packages/arguspilot/gov/liveness.py::watched_end": {
-   "group": "A",
-   "why": ""
-  },
   "packages/arguspilot/gov/owner_channel.py::done_page": {
    "group": "FALSE_POSITIVE",
    "why": "thin wrapper over done_page_or_why(), which gov/closing.py:731 calls directly"
@@ -515,10 +511,6 @@
   "packages/arguspilot/gov/owner_channel.py::record_hash_of": {
    "group": "B",
    "why": "hash reader helper"
-  },
-  "packages/arguspilot/gov/reasons.py::arm_watch": {
-   "group": "A",
-   "why": ""
   },
   "packages/arguspilot/gov/retry.py::resumed_session": {
    "group": "B",
