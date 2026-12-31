@@ -196,16 +196,33 @@ def _observe_kimi_code(environ):
                              "its version is the gate", "source": str(instances)}
 
 
+def _run_version(candidate):
+    """Ask one candidate binary for its version.
+
+    A `.cmd`/`.bat` is run through the command interpreter (Windows does not
+    start a batch as an image); every other candidate is started itself. L-5:
+    what it answers is checked (exit 0, its own name) before a version is read.
+    """
+    if candidate.suffix.lower() in (".cmd", ".bat"):
+        argv = [os.environ.get("COMSPEC") or "cmd.exe", "/c", str(candidate),
+                "version"]
+    else:
+        argv = [str(candidate), "version"]
+    return subprocess.run(argv, capture_output=True, text=True, timeout=120)
+
+
 def _observe_gitleaks(environ):
     paths = _paths_module()
     tools = Path(paths.get("tools", environ or os.environ))
     # Plan 3.4 puts the tools in C:\Tools and the harness's own flat install in
     # C:\Tools\model-proctor, so gitleaks is looked for beside that install
-    # (C:\Tools\gitleaks) as well as under it.
+    # (C:\Tools\gitleaks) as well as under it. The configured folders are the
+    # operator's: nothing outside them is searched.
     # Deliberately NOT `shutil.which`: a second gitleaks on PATH (this machine
     # has 8.30.1 under WinGet) would shadow the pinned binary and make the
     # check pass on bytes the lock never named.
     candidates = (tools / "gitleaks.exe", tools / "gitleaks",
+                  tools / "gitleaks.cmd", tools / "gitleaks.bat",
                   tools.parent / "gitleaks" / "gitleaks.exe",
                   tools.parent / "gitleaks.exe")
     for candidate in candidates:
@@ -215,8 +232,7 @@ def _observe_gitleaks(environ):
         return {"error": f"gitleaks is not installed under {tools} or "
                          f"{tools.parent}"}
     try:
-        run = subprocess.run([str(candidate), "version"], capture_output=True,
-                             text=True, timeout=120)
+        run = _run_version(candidate)
     except OSError as exc:
         return {"error": f"{type(exc).__name__}: {exc}"}
     text = (run.stdout or "") + (run.stderr or "")

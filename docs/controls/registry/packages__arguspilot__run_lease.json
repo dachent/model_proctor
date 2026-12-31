@@ -48,7 +48,9 @@
         "expect_exit": 4,
         "expect_code": "ttl_required",
         "paths": {
-          "skills": "kimi/skills"
+          "kimi_home": "kimi",
+          "skills": "kimi/skills",
+          "tools": "machine/tools"
         },
         "git_init": true,
         "files_from": {
@@ -87,7 +89,9 @@
         ],
         "expect_exit": 0,
         "paths": {
-          "skills": "kimi/skills"
+          "kimi_home": "kimi",
+          "skills": "kimi/skills",
+          "tools": "machine/tools"
         },
         "git_init": true,
         "files_from": {
@@ -157,7 +161,9 @@
         "expect_exit": 5,
         "expect_code": "child_failed",
         "paths": {
-          "skills": "kimi/skills"
+          "kimi_home": "kimi",
+          "skills": "kimi/skills",
+          "tools": "machine/tools"
         },
         "git_init": true,
         "files_from": {
@@ -199,7 +205,9 @@
         ],
         "expect_exit": 0,
         "paths": {
-          "skills": "kimi/skills"
+          "kimi_home": "kimi",
+          "skills": "kimi/skills",
+          "tools": "machine/tools"
         },
         "git_init": true,
         "files_from": {

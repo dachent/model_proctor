@@ -21,6 +21,11 @@
           "versions.lock.json": "{\n  \"schema\": \"bvh.versions/v1\",\n  \"components\": {\n    \"kimi_code\": {\"version\": \"2.10.1\", \"licence\": \"proprietary\"},\n    \"superpowers\": {\"version\": \"7.0.1\", \"licence\": \"MIT\"},\n    \"gitleaks\": {\"version\": \"8.28.0\", \"licence\": \"MIT\", \"sha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\n    \"python\": {\"version\": \"3.10\", \"licence\": \"PSF-2.0\"}\n  }\n}\n",
           ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n"
         },
+        "paths": {
+          "kimi_home": "machine/kimi",
+          "skills": "machine/skills",
+          "tools": "machine/tools"
+        },
         "expect_exit": 4,
         "expect_code": "preflight_refused",
         "git_init": true,
@@ -39,6 +44,11 @@
         "files": {
           "launch.json": "{\n  \"schema\": \"bvh.launch/1\",\n  \"lock\": \"versions.lock.json\",\n  \"credentials\": {},\n  \"surfaces\": {}\n}\n",
           ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n"
+        },
+        "paths": {
+          "kimi_home": "machine/kimi",
+          "skills": "machine/skills",
+          "tools": "machine/tools"
         },
         "expect_exit": 0,
         "git_init": true,
@@ -77,6 +87,11 @@
           "launch.json": "{\n  \"schema\": \"bvh.launch/1\",\n  \"lock\": \"versions.lock.json\",\n  \"credentials\": {},\n  \"surfaces\": {\n    \"runner\": {\"enabled\": true, \"producer\": \"producer.py\"}\n  }\n}\n",
           ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n"
         },
+        "paths": {
+          "kimi_home": "machine/kimi",
+          "skills": "machine/skills",
+          "tools": "machine/tools"
+        },
         "expect_exit": 4,
         "expect_code": "surface_without_producer",
         "git_init": true,
@@ -99,6 +114,11 @@
           "launch.json": "{\n  \"schema\": \"bvh.launch/1\",\n  \"lock\": \"versions.lock.json\",\n  \"credentials\": {},\n  \"surfaces\": {\n    \"runner\": {\"enabled\": true, \"producer\": \"producer.py\"}\n  }\n}\n",
           "producer.py": "# the surface's producer\n",
           ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n"
+        },
+        "paths": {
+          "kimi_home": "machine/kimi",
+          "skills": "machine/skills",
+          "tools": "machine/tools"
         },
         "expect_exit": 0,
         "git_init": true,

@@ -13,6 +13,7 @@ Red first at `7836b042`: the key is unknown, no lock is written.
 Run: python -m unittest discover -s core/tests -p "test_s4_measured_lock.py" -v
 """
 import json
+import os
 import shutil
 import sys
 import tempfile
@@ -26,17 +27,32 @@ import preflight  # noqa: E402
 import seed_runner  # noqa: E402
 
 
+#: The seed's own machine (L-3): the roots its `paths` move into its tree.
+PLANTED = {"kimi_home": "machine/kimi", "skills": "machine/skills",
+           "tools": "machine/tools"}
+
+
+def planted_env(tree, paths=None):
+    env = dict(os.environ)
+    for key, folder in (paths or PLANTED).items():
+        env["BVH_PATH_" + key.upper()] = os.path.join(tree, *folder.split("/"))
+    return env
+
+
 class Planted(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="s4-lock-"))
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
-        self.spec = {"measured": {"versions.lock.json": "observed_lock"}}
+        self.spec = {"measured": {"versions.lock.json": "observed_lock"},
+                     "paths": dict(PLANTED)}
 
     def test_the_plant_step_writes_the_lock_this_machine_states(self):
         tree = seed_runner.build_tree(str(self.tmp / "seed"), self.spec)
         lock = json.loads((Path(tree) / "versions.lock.json").read_text(
             encoding="utf-8"))
-        seen = preflight.observe_all()
+        seen = preflight.observe_all(planted_env(tree))
+        self.assertTrue(Path(seen["gitleaks"]["source"]).is_relative_to(
+            Path(tree)), seen["gitleaks"])
         self.assertEqual(sorted(lock["components"]), sorted(preflight.REQUIRED))
         for name in preflight.REQUIRED:
             self.assertEqual(lock["components"][name]["version"],
@@ -70,11 +86,14 @@ class Planted(unittest.TestCase):
         (Path(tree) / "versions.lock.json").write_text('{"schema": "bvh.ver',
                                                        encoding="utf-8")
         tree = seed_runner.build_tree(str(self.tmp / "again"), self.spec)
-        files = [one for one in Path(tree).rglob("*") if one.is_file()]
-        self.assertEqual([one.name for one in files], ["versions.lock.json"])
+        files = [str(one.relative_to(tree)) for one in Path(tree).rglob("*")
+                 if one.is_file()]
+        self.assertEqual(files.count("versions.lock.json"), 1, files)
+        self.assertEqual(len(files), len(set(files)), files)
         lock = json.loads((Path(tree) / "versions.lock.json").read_text(
             encoding="utf-8"))
-        self.assertEqual(preflight.check(lock, preflight.observe_all()), [])
+        self.assertEqual(preflight.check(lock, preflight.observe_all(
+            planted_env(tree))), [])
 
     def test_an_unknown_measured_kind_is_refused(self):
         with self.assertRaises(seed_runner.SeedRefused) as caught:
