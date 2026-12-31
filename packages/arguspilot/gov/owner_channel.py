@@ -21,9 +21,10 @@ the rules the lead's reading of this file put in writing (OPS-B, 2026-12-26):
      taken or refused for good; a store busy, a tracker down or any other
      transient fault leaves it unread, and the next tick applies it — once.
   5. **A grant is typed.** Scope and action come from the ask or the PR the
-     governor opened, and the expiry is the plan's default (24 h); one use; an
-     act for ticket A never allows more than that item named, and a WAIVE of a
-     member the ask did not name is refused.
+     governor opened, and the expiry is the plan's default (24 h) or, for the
+     owner's `GRANT MERGE` line, the time written (never further away than that
+     same 24 h); one use; an act for ticket A never allows more than that item
+     named, and a WAIVE of a member the ask did not name is refused.
   6. **Nothing grows when nothing happens.** An item's cursor event is written
      only when a comment was read or an answer written.
   7. **The owner sees the answer.** One short comment on the item's own thread
@@ -48,13 +49,15 @@ from pathlib import Path
 
 _HERE = Path(__file__).resolve().parent
 _REPO = Path(__file__).resolve().parents[2]
-for _path in (str(_REPO / "core"), str(_HERE)):
+for _path in (str(_REPO / "core"), str(_HERE),
+              str(Path(__file__).resolve().parents[1] / "bar")):
     if str(_path) not in sys.path:
-        sys.path.insert(0, _path)
+        sys.path.insert(0, str(_path))
 
 import grant_register  # noqa: E402
 import incidents_store  # noqa: E402
 import interfaces as ifc  # noqa: E402
+import ledger as ledger_module  # noqa: E402
 import owner_lines  # noqa: E402
 import tracker_text  # noqa: E402
 
@@ -74,6 +77,9 @@ ACTS = {
     "WAIVE": ("ask", "pr"),
     "DONE": ("ask", "pr"),
     "CLOSE": ("incident",),
+    # AUT-1#2: the merge exception is issued on the pull request's own item
+    "GRANT": ("pr",),
+    "WITHDRAW_GRANT": ("pr",),
 }
 GRANTS = ("SCOPE", "WAIVE")
 #: The plan's default for a grant (AUT-1's 24 h grant); the owner's line names
@@ -134,11 +140,22 @@ def own_account(governor, channel="tracker"):
 
     Stated by the platform, not by us: the governor wrote a page, the store holds
     its remote id, and the thread states that comment's `author_id` — that is the
-    governor's account. The code host's PR comments state theirs the same way.
+    governor's account. The code host states its own account of the credential it
+    writes with (`BitbucketHost.identity`), and that answer is the one read
+    there: the governor writes no PR comment whose author could be read instead.
     Nothing readable yet is `unknown`, and an unknown account takes no owner act
     (under one login the governor and a lane cannot be told apart). A declared
     name never stands alone: it may only confirm what the platform answers.
     """
+    if channel != "tracker":
+        ask = getattr(getattr(governor, "code_host", None), "identity", None)
+        if callable(ask):
+            try:
+                ours = str(ask("owner_channel") or "").strip()
+            except Exception:                  # noqa: BLE001 - unknown, no guess
+                ours = ""
+            if ours:
+                return ours
     ids = _own_comments(governor)
     if not ids:
         return ""
@@ -1121,6 +1138,9 @@ def _after_floor(comments, floor):
 def _answers(act, item):
     if act.kind not in ACTS or item["kind"] not in ACTS[act.kind]:
         return False
+    if act.kind in ("GRANT", "WITHDRAW_GRANT"):
+        # the merge act names the pull request's number, not the ticket
+        return str(item.get("number") or "") == str(act.ticket or "")
     if str(act.ticket or "") != str(item.get("subject") or ""):
         return False
     if act.kind == "WAIVE":
@@ -1253,6 +1273,174 @@ def _expiry(at):
         "%Y-%m-%dT%H:%M:%S")
 
 
+# -- the merge exception (AUT-1#2) -------------------------------------
+def _code_repo(governor):
+    """The project's own repository, `owner/name`, or a named refusal."""
+    project = _project(governor)
+    code = project.get("code") if isinstance(project, Mapping) else None
+    repo = code.get("repo") if isinstance(code, Mapping) else None
+    if not isinstance(repo, str) or not repo.strip():
+        raise ifc.InterfaceRefused(
+            INTERFACE, "grant_merge", ifc.ADAPTER_REFUSED,
+            "the project names no code repository, so no merge grant can be "
+            "scoped")
+    return repo.strip()
+
+
+def _merge_moment(text):
+    """A time with its zone as an aware UTC moment, or None."""
+    value = str(text or "").strip()
+    if value.endswith("Z"):
+        value = value[:-1] + "+00:00"
+    try:
+        moment = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    if moment.tzinfo is None:
+        return None
+    return moment.astimezone(timezone.utc).replace(microsecond=0)
+
+
+def _merge_expiry(stamp, at):
+    """The written expiry in the store's spelling, or a named refusal (MRG-4)."""
+    moment = _merge_moment(stamp)
+    if moment is None:
+        raise ifc.InterfaceRefused(
+            INTERFACE, "grant_merge", ifc.REQUEST_INVALID,
+            "a merge grant's UNTIL is a time with its zone "
+            "(YYYY-MM-DDTHH:MM:SSZ or a +HH:MM offset); %r is not"
+            % (stamp,))
+    now = _merge_moment(at)
+    if now is None:
+        raise ifc.InterfaceRefused(
+            INTERFACE, "grant_merge", ifc.ADAPTER_UNKNOWN,
+            "the tick's own time (%r) cannot be read, so the expiry cannot be "
+            "judged" % (at,))
+    if moment <= now:
+        raise ifc.InterfaceRefused(
+            INTERFACE, "grant_merge", ifc.REQUEST_INVALID,
+            "the grant's expiry (%s) is not in the future" % (moment,))
+    if moment > now + timedelta(seconds=GRANT_TTL_SECONDS):
+        raise ifc.InterfaceRefused(
+            INTERFACE, "grant_merge", ifc.REQUEST_INVALID,
+            "the grant's expiry (%s) is further away than the grants' own "
+            "upper limit (GRANT_TTL_SECONDS, 24 h; plan 4.3 S2, 5 #60)"
+            % (moment,))
+    return moment.strftime("%Y-%m-%dT%H:%M:%S")
+
+
+def _pr_now(governor, number):
+    """The pull request as the code host states it now, or a named refusal."""
+    ask = getattr(getattr(governor, "code_host", None), "pr_state", None)
+    if not callable(ask):
+        raise ifc.InterfaceRefused(
+            INTERFACE, "grant_merge", ifc.ADAPTER_UNKNOWN,
+            "this code host reads no pull request")
+    try:
+        return ask(int(number))
+    except Exception as exc:                   # noqa: BLE001 - unreadable: held
+        raise ifc.InterfaceRefused(
+            INTERFACE, "grant_merge", ifc.ADAPTER_UNKNOWN,
+            "the pull request #%s cannot be read (%s)"
+            % (number, type(exc).__name__)) from None
+
+
+def _base_names(governor):
+    """`main` and the sprint branches the targets work from (r34)."""
+    names = ["main"]
+    for document in getattr(governor, "targets", ()) or ():
+        if not isinstance(document, Mapping):
+            continue
+        ref = document.get("base_ref")
+        if isinstance(ref, str) and ref.strip():
+            names.append(ref.strip())
+    return tuple(dict.fromkeys(names))
+
+
+def _merge_grant(governor, act, item, comment, channel, at, suffix):
+    """AUT-1#2: one typed merge grant, scoped to the pull request's own head."""
+    import refs
+    repo = _code_repo(governor)
+    number = int(item.get("number") or 0)
+    if number <= 0 or str(act.ticket or "") != str(item.get("number") or ""):
+        raise ifc.InterfaceRefused(
+            INTERFACE, "grant_merge", ifc.REQUEST_INVALID,
+            "the line names #%s, not this pull request (#%s)"
+            % (act.ticket, item.get("number")))
+    head, stamp = owner_lines.grant_merge(act.value)
+    if head is None:
+        raise ifc.InterfaceRefused(
+            INTERFACE, "grant_merge", ifc.REQUEST_INVALID,
+            "a merge grant names its full head sha and `UNTIL <time with "
+            "zone>`; this line does not")
+    expires = _merge_expiry(stamp, at)
+    view = _pr_now(governor, number)
+    if str(getattr(view, "head_sha", "") or "") != head:
+        raise ifc.InterfaceRefused(
+            INTERFACE, "grant_merge", ifc.REQUEST_INVALID,
+            "the pull request's head is %s now; the line names %s"
+            % (getattr(view, "head_sha", ""), head))
+    base = str(getattr(view, "base_ref", "") or "")
+    try:
+        named = refs.declared(base, names=_base_names(governor),
+                              call="owner_channel")
+    except Exception as exc:                   # noqa: BLE001 - named
+        raise ifc.InterfaceRefused(
+            INTERFACE, "grant_merge",
+            getattr(exc, "code", None) or ifc.REQUEST_INVALID,
+            "the pull request's base %r cannot be read (%s)"
+            % (base, getattr(exc, "detail", "") or exc)) from None
+    if named == "main":
+        raise ifc.InterfaceRefused(
+            INTERFACE, "grant_merge", ifc.REQUEST_INVALID,
+            "the pull request's base is main: a merge grant covers a step PR "
+            "into a declared integration branch, and main is the owner's own "
+            "merge (MRG-5)")
+    scope = "merge:%s#%d@%s" % (repo, number, head)
+    source = source_of(governor, comment.comment_id, channel)
+    register = grant_register.AuthorityRegister(governor.store())
+    grant = register.record_grant(ifc.Grant(
+        grant_id="grant-" + suffix, scope=scope, state="pending",
+        source_id=source, source_kind="owner_comment", expires_at=expires))
+    when = str(at or "")
+    if when.endswith("Z"):
+        when = when[:-1]
+    when = ledger_module.utc_text(INTERFACE, "grant_merge", "at", when)
+    active = register.activate_grant(grant.grant_id, at=when)
+    return {"done": "grant", "scope": scope, "source": source, "via": "pr",
+            "item": item["id"], "state": active.state,
+            "expires_at": active.expires_at}
+
+
+def _withdraw_merge(governor, act, item, comment, channel):
+    """AUT-1#2: the owner's WITHDRAW GRANT MERGE ends every live grant of the PR."""
+    repo = _code_repo(governor)
+    number = int(item.get("number") or 0)
+    if number <= 0 or str(act.ticket or "") != str(item.get("number") or ""):
+        raise ifc.InterfaceRefused(
+            INTERFACE, "grant_merge", ifc.REQUEST_INVALID,
+            "the line names #%s, not this pull request (#%s)"
+            % (act.ticket, item.get("number")))
+    prefix = "merge:%s#%d@" % (repo, number)
+    conn = governor.store().connection()
+    rows = [row for row in conn.execute(
+        "SELECT id, scope FROM grants WHERE state='active' ORDER BY rowid")
+        if str(row["scope"]).startswith(prefix)]
+    if not rows:
+        raise ifc.InterfaceRefused(
+            INTERFACE, "grant_merge", ifc.GRANT_MISSING,
+            "no live merge grant for #%d; nothing to withdraw" % (number,))
+    source = source_of(governor, comment.comment_id, channel)
+    register = grant_register.AuthorityRegister(governor.store())
+    ended = []
+    for row in rows:
+        register.revoke_grant(str(row["id"]),
+                              "the owner's WITHDRAW GRANT MERGE line", source)
+        ended.append(str(row["id"]))
+    return {"done": "grant_withdrawn", "pr": number, "ended": ended,
+            "source": source}
+
+
 # -- applying one act --------------------------------------------------
 def _apply(governor, act, item, comment, owner, at, *, revision=""):
     """One act, one record, with the act's own line as the source (J-3)."""
@@ -1278,6 +1466,19 @@ def _apply(governor, act, item, comment, owner, at, *, revision=""):
             author_kind="owner"))
         scope_done = {"scope_ruling": ruling.ruling_id,
                       "scope_text": text}
+    if act.kind in ("GRANT", "WITHDRAW_GRANT"):
+        # AUT-1#2: the merge exception is issued on the pull request's own
+        # item. An edited comment is no act (the owner writes a new line), and
+        # the line is held to the PR's own head and base in `_merge_grant`.
+        if revision:
+            raise ifc.InterfaceRefused(
+                INTERFACE, "grant_merge", ifc.REQUEST_INVALID,
+                "an edited comment grants nothing; write the line again in a "
+                "new comment")
+        if act.kind == "GRANT":
+            return _merge_grant(governor, act, item, comment, channel, at,
+                                suffix)
+        return _withdraw_merge(governor, act, item, comment, channel)
     if item["kind"] == "hold":
         source = source_of(governor, comment.comment_id, channel)
         register = grant_register.AuthorityRegister(governor.store())
@@ -1363,6 +1564,12 @@ def _lines_for(item):
         return ["SCOPE " + str(item.get("subject") or "<ticket>")
                 + ": <path>[, <path>]",
                 "WITHDRAW SCOPE " + str(item.get("subject") or "<ticket>")]
+    if item["kind"] == "pr":
+        number = item.get("number") or "<n>"
+        return ["GRANT MERGE #%s <full head sha> UNTIL <time with zone>"
+                % (number,),
+                "WITHDRAW GRANT MERGE #%s" % (number,),
+                "GO " + str(item.get("subject") or "<ticket>")]
     return ["GO " + str(item.get("subject") or "<ticket>")]
 
 

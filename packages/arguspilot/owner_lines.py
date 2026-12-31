@@ -13,6 +13,8 @@ is an act:
     RESOLVE <conflict> <relay>
     DECIDE <grant> active|revoked
     MET <ruling>: <evidence>
+    GRANT MERGE #<n> <head sha> UNTIL <time with zone>
+    WITHDRAW GRANT MERGE #<n>
 
 A line is read only when it is a whole line of the closed form, outside quotes,
 fenced code and list items: `> SCOPE: ...`, `- [x] GO ...` and a line inside a
@@ -37,7 +39,8 @@ import re
 import tracker_text
 
 ACT_KINDS = ("DONE", "SCOPE", "GO", "WAIVE", "LAND", "WITHDRAW",
-             "CLOSE", "RESOLVE", "DECIDE", "MET")
+             "CLOSE", "RESOLVE", "DECIDE", "MET", "GRANT",
+             "WITHDRAW_GRANT")
 #: A ticket key as the tracker writes it; the ledger's row is the authority for
 #: whether the key exists, and this is the shape a line may name.
 KEY_PATTERN = re.compile(r"[A-Za-z][A-Za-z0-9_]*-\d+")
@@ -77,6 +80,14 @@ _ACT = {
                          r"(?P<value>active|revoked)$" % (TOKEN,)),
     "MET": re.compile(r"^MET[ \t]+(?P<key>%s)[ \t]*:[ \t]*(?P<value>\S.*)$"
                       % (TOKEN,)),
+    # AUT-1#2 / MRG-4: one merge exception, typed where its pull request lives.
+    # The head is the full sha and the time carries its zone; both are held to
+    # their rules in `owner_channel._apply` (the head must be the PR's own now,
+    # the time not past and not further away than a grant's own limit).
+    "GRANT": re.compile(r"^GRANT[ \t]+MERGE[ \t]+#(?P<key>[1-9][0-9]*)[ \t]+"
+                        r"(?P<value>[0-9a-f]{40}(?:[ \t]+UNTIL[ \t]+\S.*)?)$"),
+    "WITHDRAW_GRANT": re.compile(r"^WITHDRAW[ \t]+GRANT[ \t]+MERGE[ \t]+"
+                                 r"#(?P<key>[1-9][0-9]*)$"),
 }
 
 
@@ -313,6 +324,19 @@ def scope_paths(value):
         if part:
             out.append(part)
     return out
+
+
+def grant_merge(value):
+    """(head, stamp) of a GRANT MERGE line's value, or (None, None).
+
+    The value is the full 40-hex head and `UNTIL <stamp>`: a line that names a
+    head and no time (or extra words) is not this act as written, and the caller
+    refuses it by name rather than reading part of it.
+    """
+    parts = str(value or "").split()
+    if len(parts) != 3 or parts[1] != "UNTIL":
+        return None, None
+    return parts[0], parts[2]
 
 
 def done_for(acts, ticket, record_hash):

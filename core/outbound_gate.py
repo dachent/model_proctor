@@ -809,13 +809,15 @@ class GatedTrackerAdapter:
 class GatedCodeHost:
     """TRK-2's code-host surface; writes gated, reads passed through."""
 
-    #: The reads the bar's hook asks of its host beside the frozen interface
-    #: (`bar_hook`'s own names, S5's C1 list). They are forwarded by
-    #: `__getattr__` so the proxy's public surface stays exactly the interface:
-    #: a name not on this list is not reachable through the gate at all, which
-    #: is what keeps an ungated write from being added by accident.
+    #: The reads asked of the host beside the frozen interface: the bar's hook's
+    #: own names (`bar_hook`, S5's C1 list) and the owner channel's `identity`
+    #: (the account the credential writes as, for a PR item's channel state).
+    #: They are forwarded by `__getattr__` so the proxy's public surface stays
+    #: exactly the interface: a name not on this list is not reachable through
+    #: the gate at all, which is what keeps an ungated write from being added by
+    #: accident.
     BESIDE = ("approvals_at", "changed_paths", "check_authors",
-              "commit_message", "pr_text", "same_tree",
+              "commit_message", "identity", "pr_text", "same_tree",
               "list_merged_prs", "commit_of", "text_limit", "answer_required")
 
     def __init__(self, inner, gate):
