@@ -77,8 +77,12 @@ ACTS = {
     # and a ticket the governor watches with no item at all (`scope`)
     "SCOPE": ("hold", "ask", "pr", "scope"),
     "WITHDRAW": ("hold", "ask", "pr", "scope"),
-    "WAIVE": ("ask", "pr"),
-    "DONE": ("ask", "pr"),
+    # AK-6: WAIVE answers no item this build has: a Done ask is answered by
+    # DONE with the asked record's hash alone, and its member waiver waits for
+    # the reader that spends it.
+    "WAIVE": (),
+    # AK-6: DONE answers the Done ask -- with the asked record's hash.
+    "DONE": ("ask",),
     "CLOSE": ("incident",),
     # AUT-1#2: the merge exception is issued on the pull request's own item
     "GRANT": ("pr",),
@@ -1623,10 +1627,19 @@ def _apply(governor, act, item, comment, owner, at, *, revision=""):
     scope = str(item.get("scope") or act.ticket)
     action = str(item.get("action") or "done")
     if item["kind"] == "ask" and act.kind == "DONE":
-        # the shape the closure itself asks for: `done_ask.grant_scope`, and the
-        # action id its `_spend_grant` consumes
+        # AK-6: DONE answers the ask only with the record hash the ask asked
+        # for. A line naming another record (or none the ask carries) closes
+        # nothing and mints nothing; it is refused by name and for good.
         import done_ask
         record = str(act.value or "")
+        asked = str(item.get("record_hash") or "")
+        if not asked or record.lower() != asked.lower():
+            raise ifc.InterfaceRefused(
+                INTERFACE, "done", ifc.REQUEST_INVALID,
+                "DONE %s names record %r; the ask asked for %s"
+                % (act.ticket, record, asked or "no record at all"))
+        # the shape the closure itself asks for: `done_ask.grant_scope`, and the
+        # action id its `_spend_grant` consumes
         scope = done_ask.grant_scope(str(act.ticket), record,
                                      int(item.get("occurrence") or 1))
         action = "done:%s:%s" % (act.ticket, record[:12])
