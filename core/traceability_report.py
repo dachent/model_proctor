@@ -707,37 +707,102 @@ def _quote_block(held: str, words: str):
     return None, None, "not one whole row or record"
 
 
+ID_TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _-]*#\d+")
+#: "no cut", "names no cut", "not cut" say the opposite of a cut.
+NEGATED_CUT = re.compile(r"\b(?:names?\s+)?(?:no|not)\s+cut\b", re.I)
+OWN_NUMBERING = re.compile(r"registry's own", re.I)
+
+
+def _cells(block: str):
+    return [cell.strip() for cell in block.strip().strip("|").split("|")]
+
+
+def _own_label(block: str, kind: str):
+    """The label the block gives itself: a row's first id-bearing cell, a
+    record's `part:` line. None when it gives none."""
+    if kind == "record":
+        for line in block.splitlines():
+            text = line.strip().lstrip("-*> ").strip()
+            if text.lower().startswith("part:"):
+                found = ID_TOKEN.search(text[len("part:"):])
+                return found.group(0).strip() if found else None
+        return None
+    if block.lstrip().startswith("|"):
+        for cell in _cells(block):
+            cleaned = re.sub(r"^\**\s*part\s*\**", "", cell, flags=re.I)
+            cleaned = re.sub(r"^`?\s*\d+\s*`?[.)]?\s*", "", cleaned)
+            found = ID_TOKEN.search(cleaned.replace("`", "").replace("*", ""))
+            if found:
+                return found.group(0).strip()
+    return None
+
+
+def _mapping(held: str):
+    """(label -> registry id, the file states its own numbering) from its top."""
+    pairs = {}
+    stated = False
+    for line in held.splitlines()[:6]:
+        if line.strip().startswith("Registry numbering"):
+            for left, right in MAPPING.findall(line):
+                pairs[left.strip()] = right.strip()
+        elif OWN_NUMBERING.search(line):
+            stated = True
+    return pairs, stated
+
+
+def _verdict_cell(block: str, kind: str):
+    """The row's verdict cell: a record's `verdict:` line, a table row's last
+    cell holding a verdict word, or a prose block's last such line."""
+    if kind == "record":
+        for line in block.splitlines():
+            text = line.strip().lstrip("-*> ").strip()
+            if text.lower().startswith("verdict:"):
+                return text
+        return ""
+    if block.lstrip().startswith("|"):
+        hits = [cell for cell in _cells(block)
+                if ACCEPTING.search(cell) or REFUSING.search(cell)]
+        return hits[-1] if hits else ""
+    for line in reversed([one for one in block.splitlines() if one.strip()]):
+        if ACCEPTING.search(line) or REFUSING.search(line):
+            return line
+    return ""
+
+
 def _quote_state(held: str, words: str, part_id: str, row: str, review: str):
     """(state, why) for a quoted words: F-01's rule, in one place.
 
-    checked -- one whole row or record, naming this part (its own label or a
-    mapping line's), no heading, header or separator, its pointer at the line
-    where the words stand, an accepting verdict and a cut named;
-    read -- the same, but the row names no cut;
+    checked -- one whole row or record, whose own label (a row's first
+    id-bearing cell, a record's `part:` line) is this part; in a file with a
+    mapping line only the mapped labels count; no heading, header or separator;
+    its pointer at the line where the words stand; an accepting verdict in the
+    verdict cell and a cut named;
+    read -- the same, but the row names no cut, or it is a second reader's
+    record (nobody ran it);
     None -- refused, and `why` says which test failed.
     """
     number, block, kind = _quote_block(held, words)
     if number is None:
         return None, "the words are not one whole row or record of the review"
-    first = block.splitlines()[0].strip()
-    if first.startswith("#"):
+    if block.splitlines()[0].strip().startswith("#"):
         return None, "the words are a heading, not a row"
-    cells = [cell.strip() for cell in block.split("|")]
-    if kind == "row" and all((not cell) or
-                             set(cell) <= set("-: ") for cell in cells):
-        return None, "the words are a table separator, not a row"
-    if kind == "row" and all((not cell) or HEADER_CELL.match(cell)
-                             for cell in cells):
-        return None, "the words are a table header, not a row"
-    labels = {part_id}
-    for line in held.splitlines():
-        if line.strip().startswith("Registry numbering"):
-            for left, right in MAPPING.findall(line):
-                if right.strip() == part_id:
-                    labels.add(left.strip())
-    if not any(label in block for label in labels):
-        return None, "the row names no part: neither %s nor a mapping line's " \
-                     "label for it is in the words" % part_id
+    if kind == "row":
+        cells = _cells(block)
+        if all((not cell) or set(cell) <= set("-: ") for cell in cells):
+            return None, "the words are a table separator, not a row"
+        if all((not cell) or HEADER_CELL.match(cell) for cell in cells):
+            return None, "the words are a table header, not a row"
+    label = _own_label(block, kind)
+    pairs, stated = _mapping(held)
+    if label is None:
+        return None, "the row names no part: it gives no label of its own"
+    if pairs:
+        if pairs.get(label) != part_id:
+            return None, "the row names another part: its own label is %s, which " \
+                         "the mapping line does not translate to %s" \
+                         % (label, part_id)
+    elif label != part_id:
+        return None, "the row names another part: its own label is %s" % label
     found = ROW_LINE.search(row)
     if found is None:
         return None, "the row pointer names no review line"
@@ -747,12 +812,15 @@ def _quote_state(held: str, words: str, part_id: str, row: str, review: str):
     if int(found.group(2)) != number:
         return None, "the row pointer says line %s; the words stand at line %d" \
                      % (found.group(2), number)
-    refusing = REFUSING.search(block)
+    verdict = _verdict_cell(block, kind)
+    refusing = REFUSING.search(verdict)
     if refusing is not None:
         return None, "the row's verdict is not accepting (%r)" % refusing.group(0)
-    if ACCEPTING.search(block) is None:
-        return None, "the row carries no accepting verdict"
-    if CUT.search(block) is None:
+    if ACCEPTING.search(verdict) is None:
+        return None, "the row's verdict cell carries no accepting verdict"
+    if kind == "record" and Path(review).name.startswith("second-"):
+        return READ, "a second reader's record is a reading: nobody ran it"
+    if CUT.search(NEGATED_CUT.sub(" ", block)) is None:
         return READ, "the row names no cut: a reading, not a check"
     return CHECKED, None
 

@@ -878,7 +878,11 @@ class PartStates(_Temp):
         self.assertEqual(report.covered, 1)
 
     def test_a_review_file_beside_the_registry_names_the_reader(self):
-        """S11f-A: the second readers' own files are the reviews; a row is named."""
+        """S11f-A: the second readers' own files are the reviews.
+
+        n111 A4: a `second-*.md` record is ALWAYS a reading -- nobody ran it --
+        so the record names the part and the report prints it `read, not cut`.
+        """
         ref = "sample/test_part.py::Half"
         digest = tr.test_source_hash(ref, self.tmp)
         record = ("- part: CLO-1#1" + chr(10)
@@ -893,7 +897,10 @@ class PartStates(_Temp):
                         "row": "the record at second-abde.md:3",
                         "words": record,
                         "test_hash": digest}))
-        self.assertEqual(row.state, "covered", report.summary())
+        self.assertEqual(row.state, "named", report.summary())
+        self.assertEqual(len(report.readings), 1, report.notes)
+        self.assertTrue(any("nobody ran it" in note for note in report.notes),
+                        report.notes)
 
     def test_a_review_without_its_row_is_named_not_checked(self):
         ref = "sample/test_part.py::Half"
