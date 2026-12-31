@@ -70,6 +70,7 @@ def record_directives(governor, register, at, out, found=None):
     two lines are two rows and an edited line is a new row that supersedes the old
     one by name (only the current words are written back).
     """
+    import clock
     import ledger as ledger_module
     import owner_channel
     import owner_lines
@@ -120,7 +121,8 @@ def record_directives(governor, register, at, out, found=None):
                 continue
             register.record_ruling(ifc.Ruling(
                 ruling_id=ruling_id, kind="directive", text=text, text_hash="",
-                source_id=source, author_kind="owner"))
+                source_id=source, author_kind="owner",
+                created_at=clock.plain(at)))
             row = register.record_directive(ruling_id, text,
                                             ticket_key=ticket_key)
             out["recorded"].append(row["id"])
