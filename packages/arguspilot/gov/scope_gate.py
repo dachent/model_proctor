@@ -146,15 +146,13 @@ def _require_rulings(register, pin):
                missing[:3]))
 
 
-def _unpinned(governor, target, cache):
-    """("held"|"free", detail): is there a G0 manifest on the target's base?
+#: The protected base the owner's G0 pin is taken from (AUT-2 R24).
+MAIN = "main"
 
-    R24 asks the base's **history** (`g0_pin.unpinned`), and the tick asks one
-    base one question: the answer is remembered in the tick's own cache under
-    the base ref, so two targets on one head read it once.
-    """
+
+def _ask(governor, ref, cache):
+    """`g0_pin.unpinned` for one ref, remembered once per tick."""
     import g0_pin
-    ref = str(getattr(target, "base_ref", "") or "")
     key = ("g0_unpinned", ref)
     if isinstance(cache, dict) and key in cache:
         return cache[key]
@@ -162,6 +160,45 @@ def _unpinned(governor, target, cache):
     if isinstance(cache, dict):
         cache[key] = answer
     return answer
+
+
+def _at_tip(governor, ref, cache):
+    """`g0_pin.at_tip` for one ref, remembered once per tick."""
+    import g0_pin
+    key = ("g0_manifest_tip", ref)
+    if isinstance(cache, dict) and key in cache:
+        return cache[key]
+    answer = g0_pin.at_tip(getattr(governor, "code_host", None), ref)
+    if isinstance(cache, dict):
+        cache[key] = answer
+    return answer
+
+
+def _unpinned(governor, target, cache):
+    """("held"|"free", detail): is the owner's manifest on either base?
+
+    R24 (`design/HARNESS_V3_PLAN.md:162`): "S2 takes the first commit on `main`
+    that holds the manifest". The question is asked of the target's own base
+    first -- the history at the ref the item stands on (`g0_pin.unpinned`) --
+    and, when that answer is free, of the protected base `main` at its tip: an
+    integration branch cut before G0, or a store restored to before the pin,
+    must not free a project whose `main` holds the owner's manifest. `main` is
+    asked only of a host that states a path's history -- the reader
+    `scripts/pin_g0.py` requires to pin at all; a host that states none (the
+    frozen `CodeHost` does not require one) has no pin to take. One ref, one
+    question per tick: the answer is remembered in the tick's own cache.
+    """
+    base = str(getattr(target, "base_ref", "") or "")
+    verdict, why = _ask(governor, base, cache)
+    if verdict != "free" or base == MAIN:
+        return verdict, why
+    host = getattr(governor, "code_host", None)
+    if not callable(getattr(host, "first_commit_with_path", None)):
+        return verdict, why
+    protected, from_main = _at_tip(governor, MAIN, cache)
+    if protected == "held":
+        return protected, from_main
+    return verdict, why
 
 
 def _documents(host, ref, scope_ids, cache, files=None):

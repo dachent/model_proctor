@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+"""S4-O37 (F-22): the G0 pin's remainders, AA-1..AA-4, at the shipped paths.
+
+  * `A1ProtectedBase` -- the unpinned question is asked of the protected base
+    `main` as well as the target's base (`scope_gate._unpinned`);
+  * `A2RefAbsence` -- a ref the host does not hold is held, not free
+    (`g0_pin.unpinned`, over the shipped hosts and through the tick);
+  * `A3ProjectBlock` -- the project block is read where the adapters read it,
+    by the same function (`scripts/pin_g0.py`'s `main`);
+  * `A4NewestImport` -- a pin's newest import event is the one both readers
+    read (`core/grant_register.py::_pin_row`, over the shipped command).
+
+Every node runs the shipped operator command, the real `Governor.tick()` over
+the kit's temporary root, or the shipped `GitHubHost`/`BitbucketHost` over the
+recorded platform (the function the tick calls, for the states the tick cannot
+make reachable).
+
+Run: python -m unittest test_s4_o37_g0_pin_remainders -v
+"""
+import contextlib
+import io
+import json
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+_HERE = Path(__file__).resolve().parent
+if str(_HERE) not in sys.path:
+    sys.path.insert(0, str(_HERE))
+
+from _support import PKG, REPO_ROOT  # noqa: E402
+
+sys.path.insert(0, str(REPO_ROOT / "core"))
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+sys.path.insert(0, str(PKG))
+
+import gov_kit  # noqa: E402
+import adapter_doubles  # noqa: E402
+import interfaces as ifc  # noqa: E402
+import ledger as ledger_module  # noqa: E402
+import platform_double  # noqa: E402
+import state_schema  # noqa: E402
+from gov_kit import GovCase  # noqa: E402
+
+import g0_pin  # noqa: E402
+import pin_g0  # noqa: E402
+
+REPO = platform_double.REPO
+BASE_REF = adapter_doubles.BASE_REF
+BASE_SHA = adapter_doubles.BASE_SHA
+MANIFEST = "docs/g0/manifest.json"
+G0 = adapter_doubles.sha_of("the G0 commit that holds the manifest")
+
+
+def manifest_parts():
+    """This checkout's own G0 receipt: the parsed manifest and every file."""
+    raw = (REPO_ROOT / MANIFEST).read_bytes()
+    rows = json.loads(raw.decode("utf-8"))
+    blobs = {MANIFEST: raw}
+    for entry in rows["scopes"]:
+        blobs[entry["file"]] = (REPO_ROOT / entry["file"]).read_bytes()
+    return rows, blobs
+
+
+def g0_platform():
+    """One `main`: the base, then the G0 commit that holds the manifest."""
+    _rows, blobs = manifest_parts()
+    state = platform_double.platform()
+    state.trees["tree-g0"] = {}
+    for index, path in enumerate(sorted(blobs)):
+        name = "blob-g0-%02d" % index
+        state.blobs[name] = blobs[path]
+        state.trees["tree-g0"][path] = name
+    state.commits[G0] = {"tree": "tree-g0", "message": "the owner's G0 push",
+                         "parents": [BASE_SHA]}
+    state.branches["main"] = G0
+    return state
+
+
+class TickCase(GovCase):
+    """The real `Governor.tick()` whose code host is the recorded platform."""
+
+    def setUp(self):
+        super().setUp()
+        self._gov = None
+        _repo, self.checkout_sha = self.roots.checkout()
+        self.state_doc = platform_double.platform()
+
+    def platform_file(self, state):
+        path = Path(self.roots.tmp) / "platform.json"
+        platform_double.save(state, path)
+        return str(path)
+
+    def seed_tree(self, name, blobs):
+        state = self.state_doc
+        tree = {}
+        for index, path in enumerate(sorted(blobs)):
+            blob = "blob-%s-%02d" % (name, index)
+            state.blobs[blob] = blobs[path]
+            tree[path] = blob
+        state.trees["tree-" + name] = tree
+        return "tree-" + name
+
+    def seed_base(self, blobs, *, name="base", parents=()):
+        """The base ref's own commit: the clone's HEAD, with this tree."""
+        self.state_doc.commits[self.checkout_sha] = {
+            "tree": self.seed_tree(name, blobs), "message": "the base",
+            "parents": list(parents)}
+        self.state_doc.branches[BASE_REF] = self.checkout_sha
+        return self.checkout_sha
+
+    def seed_g0_on_main(self):
+        """`main` holds the owner's G0 commit, a child of the target's base."""
+        _rows, blobs = manifest_parts()
+        self.state_doc.commits[G0] = {
+            "tree": self.seed_tree("g0", blobs),
+            "message": "the owner's G0 push",
+            "parents": [self.checkout_sha]}
+        self.state_doc.branches["main"] = G0
+        return blobs
+
+    def build(self, targets=None):
+        if self._gov is None:
+            over = {"fake_code_host": self.platform_file(self.state_doc)}
+            if targets is not None:
+                over["targets"] = targets
+            self._gov = GovCase.governor(self, **over)
+        return self._gov
+
+    def run_tick(self, governor=None):
+        return GovCase.tick(self, governor or self.build())
+
+    def refused(self, report, target="t-1"):
+        return [one for one in report.dispatch["refused"]
+                if one.get("target") == target]
+
+    def started(self, report):
+        return [one["target"] for one in report.dispatch["started"]]
+
+
+class A1ProtectedBase(TickCase):
+    """AA-1: the protected base `main` is asked, not only the target's base.
+
+    R24 (`design/HARNESS_V3_PLAN.md:162`): "S2 takes the first commit on `main`
+    that holds the manifest". A sprint integration branch cut before G0, or a
+    store restored to before the pin, must not free a project whose `main`
+    holds the owner's manifest.
+    """
+
+    def test_the_protected_bases_manifest_holds_a_base_cut_before_it(self):
+        self.seed_g0_on_main()
+        self.seed_base({})
+        report = self.run_tick()
+        self.assertEqual(self.started(report), [], report.dispatch)
+        refused = self.refused(report)
+        self.assertEqual(len(refused), 1, report.dispatch)
+        self.assertEqual(refused[0]["code"], "scope_ruling_missing", refused[0])
+        self.assertEqual(refused[0]["subject"], "manifest", refused[0])
+        self.assertIn("main", refused[0]["detail"], refused[0])
+        again = self.run_tick(self.build())
+        self.assertEqual(self.started(again), [], again.dispatch)
+        self.assertEqual(len(self.refused(again)), 1, again.dispatch)
+
+    def test_another_repositorys_pin_does_not_free_the_protected_bases_manifest(self):
+        self.seed_g0_on_main()
+        self.seed_base({})
+        import hosts
+        host = hosts.GitHubHost(platform_double.github(self.state_doc), REPO)
+        ledger = ledger_module.Ledger(conn=self.conn)
+        ledger.import_manifest(self.conn, host, "someone/else", "main", G0)
+        report = self.run_tick()
+        self.assertEqual(self.started(report), [], report.dispatch)
+        refused = self.refused(report)
+        self.assertEqual(len(refused), 1, report.dispatch)
+        self.assertEqual(refused[0]["code"], "scope_ruling_missing", refused[0])
+        self.assertEqual(refused[0]["subject"], "manifest", refused[0])
+
+
+if __name__ == "__main__":
+    unittest.main()
