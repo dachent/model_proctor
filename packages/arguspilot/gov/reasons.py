@@ -13,11 +13,13 @@ once. The four kinds the review names:
 
 A reason is one ledger event (`entity_type='wake_reason'`, `entity_id=<lane>`,
 payload `{reason_id, kind, text, state, at}`), and its **id** is what the wake
-carries: the prompt id is `gov-<reason_id>`, so a second attempt at the same
-reason is the same prompt id and the host answers `40927` — it landed, it was
-not sent twice. The reason is `used` only after the prompt was answered done; a
-prompt whose outcome is unknown keeps the reason pending and the same prompt id,
-which is what "one reason wakes once" means under a lost reply.
+carries: the prompt id is the reason's own id encoded one-to-one
+(`dispatch.prompt_id_for`, `gov-...`), so a second attempt at the same reason is
+the same prompt id and the host answers `40927` — it landed, it was not sent
+twice — and two reasons never share one. The reason is `used` only after the
+prompt was answered done; a prompt whose outcome is unknown keeps the reason
+pending and the same prompt id, which is what "one reason wakes once" means
+under a lost reply.
 
 No reasoning here reads a clock of its own: every time comes from `clock.now`.
 
@@ -265,7 +267,12 @@ def arm_watch(store, conn, lane, watch_id, deadline, *, at=None, event=None,
 
 
 def watches(conn, lane):
-    """The lane's watches, latest state each, in the order they were armed."""
+    """The lane's watches, latest state each, in the order they were armed.
+
+    This reads the rows by their own state; whether a row still **counts** — a
+    wake recorded after it spent it — is `watch_counts`'s answer, and the
+    decision points ask that one (BD-3).
+    """
     latest = {}
     for body in _payloads(conn, WATCH, lane):
         latest[body.get("watch_id")] = body
@@ -285,6 +292,36 @@ def watch_belongs(body, sid):
     if not named:
         return True
     return sid is not None and str(named) == str(sid)
+
+
+def _newest_wake_seq(conn, lane, sid):
+    """The ledger seq of the newest recorded wake of this session, or None."""
+    best = None
+    for one in _payloads(conn, WAKE, lane):
+        named = one.get("session_id")
+        if sid and named and str(named) != str(sid):
+            continue
+        seq = int(one.get("seq") or 0)
+        if best is None or seq > best:
+            best = seq
+    return best
+
+
+def watch_counts(conn, lane, body):
+    """Does this watch still count? Read from the ledger, not from a later write.
+
+    A watch is for **one sleep** (GOV-2 R23/R24): the lane's own wake spends it.
+    That is **derived** here — a row armed at or before the newest recorded wake
+    of its own session no longer counts, whatever the spend wrote or did not
+    write — so a crash between a delivered wake and the spend changes nothing:
+    the restarted governor reads the same two rows and answers the same way
+    (BD-3). A row that names no session is read against the lane's wakes of any
+    session, as `watch_belongs` reads such a row as the lane's own.
+    """
+    if not isinstance(body, dict) or body.get("state") != "armed":
+        return False
+    newest = _newest_wake_seq(conn, lane, body.get("sid"))
+    return newest is None or int(body.get("seq") or 0) > newest
 
 
 WATCH_VERB = "watch"
@@ -542,7 +579,10 @@ def spend_watches(governor, lane, sid, *, at=None,
     wake stands as the ledger holds it, and the crash rule keeps it (nothing
     withdrawn). What the spend stops is the watch sleeping the lane again
     (AG-6) and, for a row spent before its deadline, its deadline wake
-    altogether (AG-7a's bound).
+    altogether (AG-7a's bound). The write is the record of that; the answer is
+    derived — a row armed at or before the lane's own newest recorded wake no
+    longer counts (`watch_counts`), so a kill between the wake and this call
+    changes nothing (BD-3).
     """
     conn = governor.store().connection()
     spent = []
@@ -570,7 +610,7 @@ def spend_due_watches(governor, lane, sid, at=None):
     now = clock.epoch(clock.now(at))
     spent = []
     for body in watches(conn, lane):
-        if not watch_belongs(body, sid):
+        if not watch_belongs(body, sid) or not watch_counts(conn, lane, body):
             continue
         try:
             deadline = clock.epoch(body.get("deadline"))
@@ -599,7 +639,8 @@ def _watch_reasons(conn, lane, at, sid=None):
     itself — it wakes its lane, and the tick goes on for the others (GOV-2 R24).
     """
     now = clock.epoch(clock.now(at))
-    rows = [one for one in watches(conn, lane) if watch_belongs(one, sid)]
+    rows = [one for one in watches(conn, lane)
+            if watch_belongs(one, sid) and watch_counts(conn, lane, one)]
     if not rows:
         return []
     body = rows[-1]
