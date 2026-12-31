@@ -696,58 +696,73 @@ def _over_cap_lanes(governor, name, root, row, rows, sessions, held_ids,
     has left, so the lanes go exactly as far as the class cap asks, and a lease
     on one lane holds no dead sibling. A container a held lease names itself is
     one entry and stays whole; a link is never a container (AE-1).
-    Returns True when at least one entry was moved.
+
+    A lane that stays (dirty, a link, a lease below it) is protected and the
+    pass goes on: the plan is asked again with it protected, so the next lane
+    is the victim. A pass that moved something or met a lane it had not tried
+    is repeated, until the class is under its cap or every entry has been
+    tried once (S4-O45 AL-1). Returns True when at least one entry was moved.
     """
     cap = row["cap"]
     moved_before = len(body["moved"])
+    tried = set(protect)
     try:
         names = sorted(os.listdir(sweeper.extended_path(root)))
     except OSError:
         return False
-    for entry_name in names:
-        if entry_name == sweeper.TRASH_NAME:
-            continue
-        container = root / entry_name
-        if sweeper.is_reparse_point(container):
-            continue
-        try:
-            if not _contains_repositories(container):
+    while True:
+        moved_pass = len(body["moved"])
+        met = False
+        for entry_name in names:
+            if entry_name == sweeper.TRASH_NAME:
                 continue
-        except Exception:                     # noqa: BLE001 - not a container
-            continue
-        scopes = _lease_paths(rows)
-        if any(_same(scope, container) or _within(container, scope)
-               for scope in scopes):
-            continue                          # a lease holds the container itself
-        total = _class_usage(root)
-        if total is None:
+            container = root / entry_name
+            if sweeper.is_reparse_point(container):
+                continue
+            try:
+                if not _contains_repositories(container):
+                    continue
+            except Exception:                 # noqa: BLE001 - not a container
+                continue
+            scopes = _lease_paths(rows)
+            if any(_same(scope, container) or _within(container, scope)
+                   for scope in scopes):
+                continue                      # a lease holds the container itself
+            total = _class_usage(root)
+            if total is None:
+                return len(body["moved"]) > moved_before
+            try:
+                own, own_failures = sweeper.usage_bytes(container)
+            except OSError:
+                continue
+            if own_failures:
+                continue                      # a cap decision is never a guess
+            room = cap - max(total - own, 0)
+            try:
+                plan = sweeper.plan(
+                    container, ttl_s=None, cap=room, now=now,
+                    leases=_plan_leases(rows, container),
+                    protect=sorted(one for one in protect
+                                   if one != str(container)
+                                   and _within(Path(one), container)))
+            except Exception as exc:          # noqa: BLE001 - named, keeps going
+                body["named"].append(
+                    {"class": name, "path": str(container), "state": "held",
+                     "code": getattr(exc, "code", None) or type(exc).__name__,
+                     "detail": str(exc)[:200]})
+                continue
+            if plan.get("cap_skipped"):
+                continue
+            attempted = _process_plan(
+                governor, name, plan, rows, sessions, held_ids, body, now,
+                wt_root, row, class_root=root, note_kept=False)
+            for one in attempted:
+                if one not in tried:
+                    tried.add(one)
+                    met = True
+            protect.update(attempted)
+        if len(body["moved"]) == moved_pass and not met:
             return len(body["moved"]) > moved_before
-        try:
-            own, own_failures = sweeper.usage_bytes(container)
-        except OSError:
-            continue
-        if own_failures:
-            continue                          # a cap decision is never a guess
-        room = cap - max(total - own, 0)
-        try:
-            plan = sweeper.plan(
-                container, ttl_s=None, cap=room, now=now,
-                leases=_plan_leases(rows, container),
-                protect=sorted(one for one in protect
-                               if one != str(container)
-                               and _within(Path(one), container)))
-        except Exception as exc:              # noqa: BLE001 - named, keeps going
-            body["named"].append(
-                {"class": name, "path": str(container), "state": "held",
-                 "code": getattr(exc, "code", None) or type(exc).__name__,
-                 "detail": str(exc)[:200]})
-            continue
-        if plan.get("cap_skipped"):
-            continue
-        protect.update(_process_plan(
-            governor, name, plan, rows, sessions, held_ids, body, now,
-            wt_root, row, class_root=root, note_kept=False))
-    return len(body["moved"]) > moved_before
 
 
 def _class_usage(root):
