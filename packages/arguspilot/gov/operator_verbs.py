@@ -102,17 +102,18 @@ def decide_grant(governor, report=None, at=None):
         # scope reader, and a request that names another ticket settles nothing
         ticket = str(request.ticket_key or "").strip()
         scope_ticket = owner_channel.scope_ticket(held.scope)
-        if ticket and scope_ticket and ticket != scope_ticket:
+        if scope_ticket is None:
+            raise ifc.InterfaceRefused(
+                CALL, VERB, ifc.REQUEST_INVALID,
+                "the grant's scope %r names no tracker ticket this act can "
+                "read; the owner's tracker comment cannot settle it"
+                % (held.scope,))
+        if ticket and ticket != scope_ticket:
             raise ifc.InterfaceRefused(
                 CALL, VERB, ifc.REQUEST_INVALID,
                 "the grant's scope %r is %s's; the request names %s"
                 % (held.scope, scope_ticket, ticket))
         ticket = ticket or scope_ticket
-        if not ticket:
-            raise ifc.InterfaceRefused(
-                CALL, VERB, ifc.REQUEST_INVALID,
-                "the grant's scope %r names no tracker ticket this act can read;"
-                " name the ticket with --ticket" % (held.scope,))
         row = conn.execute(
             "SELECT created_at, source_id FROM grants WHERE id=?",
             (grant_id,)).fetchone()

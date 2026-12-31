@@ -354,6 +354,17 @@ class ScopeTicket(Base):
         self.assertTrue(body.get("ok"), body)
         self.assertEqual(governor.register().grant(GRANT2).state, "active")
 
+    def test_a_merge_scope_is_not_settled_from_the_tracker(self):
+        scope = "merge:%s#1@%s" % ("org/name", "a" * 40)
+        governor = self.through_restore([(GRANT, scope, "jira:comment:701")])
+        source = self.comment(governor, "DECIDE %s active" % GRANT)
+        body = self.decide(governor, GRANT, "active", source, ticket=TICKET)
+        self.assertFalse(body.get("ok"), body)
+        self.assertEqual(body.get("code"), "request_invalid", body)
+        self.assertEqual(governor.register().grant(GRANT).state,
+                         "OUTCOME_UNKNOWN",
+                         "a merge grant was settled from the tracker")
+
     def test_a_request_ticket_the_grant_does_not_name_is_refused(self):
         scope = "done:%s:%s:%d" % (TICKET, "abcdef123456", 1)
         governor = self.through_restore([(GRANT, scope, "jira:comment:701")])
