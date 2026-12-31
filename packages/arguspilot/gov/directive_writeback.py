@@ -64,11 +64,13 @@ def directive_comments(governor):
     return found
 
 
-def record_directives(governor, register, at, out):
+def record_directives(governor, register, at, out, found=None):
     """The owner's `DIRECTIVE` lines become rows; a second tick adds none."""
     import owner_channel
     import owner_lines
-    for ticket, comment in directive_comments(governor):
+    if found is None:
+        found = directive_comments(governor)
+    for ticket, comment in found:
         try:
             lines = owner_lines.acts_in(comment)
         except Exception as exc:               # noqa: BLE001 - unreadable, named
@@ -98,12 +100,14 @@ def record_directives(governor, register, at, out):
             out["recorded"].append(row["id"])
 
 
-def write_back(governor, register, at, out, fresh=()):
+def write_back(governor, register, at, out, fresh=(), tickets=None):
     """Every unwritten directive of the targets: one comment, then the mark.
 
     Directives recorded on **this** tick are left for the next one: the tick that
     first sees the owner's line refuses the start by name (`directive_unwritten`),
     the next tick writes it back and marks it, and then starts the ticket.
+
+    The ticket list is the caller's: one read of each thread per tick, not two.
     """
     import remote_writes
     writer = governor.writer()
@@ -112,7 +116,8 @@ def write_back(governor, register, at, out, fresh=()):
                             "detail": "no remote writer on this governor"})
         return
     adapter = governor.tracker
-    for ticket, _comment in directive_comments(governor):
+    for ticket in ([ticket for ticket, _comment in directive_comments(governor)]
+                   if tickets is None else tickets):
         for directive in register.unwritten_directives(ticket):
             if directive["id"] in fresh:
                 continue
@@ -160,8 +165,10 @@ def stage(governor, report=None, at=None):
     out = {"state": "ok", "recorded": [], "written": [], "held": [], "why": None}
     try:
         register = governor.register()
-        record_directives(governor, register, at, out)
-        write_back(governor, register, at, out, fresh=tuple(out["recorded"]))
+        found = directive_comments(governor)
+        record_directives(governor, register, at, out, found=found)
+        write_back(governor, register, at, out, fresh=tuple(out["recorded"]),
+                   tickets=[ticket for ticket, _comment in found])
     except Exception as exc:                   # noqa: BLE001 - one named hold
         out.update(state="held", why="%s: %s" % (type(exc).__name__,
                                                  str(exc)[:400]))
