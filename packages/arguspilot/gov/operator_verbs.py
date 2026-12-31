@@ -201,11 +201,14 @@ def decide_grant(governor, report=None, at=None):
             if getattr(exc, "code", None) != ifc.ILLEGAL_TRANSITION:
                 raise
             # A crash between the act and its answer leaves the request
-            # queued; the next tick repeats it and reads the stored act.
+            # queued; the next tick repeats it and reads the stored act --
+            # while that act still stands (AK-9): a grant revoked after it
+            # answers by name, and the answer never calls it active.
             seen = _decided(conn, grant_id)
-            if seen is None or seen[0] != decision or \
-                    str(seen[1].get("actor") or "") != actor or \
-                    str(seen[1].get("reason") or "") != reason:
+            current = str(register.grant(grant_id).state or "")
+            if seen is None or seen[0] != decision or current != decision \
+                    or str(seen[1].get("actor") or "") != actor \
+                    or str(seen[1].get("reason") or "") != reason:
                 raise
             return {"verb": VERB, "request_id": request.request_id,
                     "grant": grant_id, "state": decision, "actor": actor,
