@@ -160,13 +160,16 @@ class Base(GovCase):
         except Exception as exc:               # noqa: BLE001 - the crash is data
             return getattr(exc, "report", None), exc
 
-    def record_directive(self, governor, text="go on", ticket=TICKET, at=None):
+    def record_directive(self, governor, text="go on", ticket=TICKET, at=None,
+                         written_back=True):
         """The owner's directive on its own rows, with the event it writes.
 
         The shipped `record_directive` writes the ruling, the directive row and
         the directive's **own ledger event** (`directive:<id>:create:1`); the
         event is what gives the input its order, so a fixture that leaves it out
-        is not the shape the governor reads.
+        is not the shape the governor reads. `written_back=False` leaves the row
+        for the shipped write-back stage (`mark_directive_written_back` writes
+        `directive:<id>:written-back:1` after it).
         """
         stamp = at if at is not None else governor.now()
         number = time.monotonic_ns()
@@ -181,8 +184,10 @@ class Base(GovCase):
         self.conn.execute(
             "INSERT INTO directives(id, ruling_id, ticket_key, text, "
             "created_at, written_back_at, written_back_comment_id) "
-            "VALUES(?, ?, ?, ?, ?, ?, 'ticket:comment:1')",
-            (directive, ruling, ticket, text, stamp, stamp))
+            "VALUES(?, ?, ?, ?, ?, ?, ?)",
+            (directive, ruling, ticket, text, stamp,
+             stamp if written_back else None,
+             "ticket:comment:1" if written_back else None))
         self.conn.commit()
         import ledger as ledger_module
         store = ledger_module.Ledger(conn=self.conn)
@@ -831,6 +836,133 @@ class OwedInput(Base):
         self.assertIn(newer, seen, "the newer directive never went out: %s" % (seen,))
         self.assertEqual(seen.count(late["id"]), 1, seen)
         self.assertEqual(seen.count(newer), 1, seen)
+
+
+class Authored(Base):
+    """r4: an input's age is when it came to be, not a later row about it.
+
+    `_input_seq` must read the directive's **create** event (the governor's
+    write-back is a later row on the same entity) and the plan's **publish**
+    event (its draft is earlier and may predate the start). Both uses — the
+    release of a hold and the coverage a start or a wake carries — read it.
+    """
+
+    def written_back_at(self, directive_id):
+        row = self.conn.execute(
+            "SELECT written_back_at FROM directives WHERE id=?",
+            (directive_id.split(":", 1)[1],)).fetchone()
+        return row["written_back_at"] if row is not None else None
+
+    def write_back_next_tick(self, governor, directive_id, comment="c-3"):
+        """Mark the directive written back between the scan and the dispatch.
+
+        The shipped write-back stage runs before the dispatch (`tick._tick`),
+        between the turn scan and `reasons.collect`; a kit project names no
+        owner account, so the stage itself writes nothing. This marks the row in
+        the same position — `dispatch._settle_writes`, just before the wake —
+        with the register's own writer, so the row's second event lands after the
+        hold and before the collect that decides the release.
+        """
+        import dispatch as dispatch_module
+        real = dispatch_module._settle_writes
+        done = []
+
+        def stamped(governor_, report):
+            if not done:
+                done.append(1)
+                governor_.register().mark_directive_written_back(
+                    directive_id.split(":", 1)[1], comment)
+            return real(governor_, report)
+
+        dispatch_module._settle_writes = stamped
+        self.addCleanup(lambda: setattr(dispatch_module, "_settle_writes", real))
+        return real
+
+    def test_a_write_back_after_the_hold_does_not_make_the_directive_younger(self):
+        self._fresh()
+        governor, sid = self.start_lane()
+        lease = self.lease_id(sid)
+        helper = self.lease_process(governor, lease)
+        self.new_turn(governor, sid)
+        first = self.tick(governor)              # the dependency's one resume
+        self.assertEqual((self.last_effect(first) or {}).get("kind"), "resume",
+                         first.turns)
+        owed = self.record_directive(governor, "the owner's word",
+                                     written_back=False)
+        fake = governor.host.fake
+        self.finish_running(governor, sid)       # the resumed turn ends; the child runs
+        real = self.write_back_next_tick(governor, owed)
+        held = self.tick(governor)               # the hold, then the write-back
+        self.assertTrue(self.held_ids(),
+                        "the stall hold does not stand: %s"
+                        % (self.held_ids(),))
+        self.assertIsNotNone(self.written_back_at(owed),
+                             "the write-back did not run in the hold's tick: %s"
+                             % (self.written_back_at(owed),))
+        self.assertEqual(self.woken(held), [],
+                         "the earlier directive lifted the hold its write-back "
+                         "followed: %s" % (held.dispatch,))
+        self.assertFalse([one for one in self.reasons()
+                          if one.get("reason_id") == owed], self.reasons())
+        # and the same again for a **renewed** hold (review 24's second
+        # timeline): a newer directive releases the hold; the next turn renews
+        # it; the directive written back in that tick neither lifts it nor is lost
+        newer = self.record_directive(governor, "a newer word")
+        released = self.tick(governor)           # the newer input lifts the hold
+        self.assertEqual(self.held_ids(), [],
+                         "the newer directive did not release the hold: %s"
+                         % (self.held_ids(),))
+        self.assertIn(owed, self.woken(released),
+                      "the owed directive did not go out on the release: %s"
+                      % (released.dispatch,))
+        third = self.record_directive(governor, "a third word",
+                                      written_back=False)
+        self.finish_running(governor, sid)       # that turn ends; the child runs
+        self.write_back_next_tick(governor, third, comment="c-4")
+        renewed = self.tick(governor)            # the renewed hold, then its write-back
+        self.assertTrue(self.held_ids(),
+                        "the renewed hold does not stand: %s"
+                        % (self.held_ids(),))
+        self.assertIsNotNone(self.written_back_at(third),
+                             "the third directive's write-back did not run: %s"
+                             % (self.written_back_at(third),))
+        self.assertEqual(self.woken(renewed), [],
+                         "the third directive lifted the renewed hold: %s"
+                         % (renewed.dispatch,))
+        # still owed, not lost: the child ends, the renewed hold falls, and the
+        # owed directive goes out (the newer one ahead of it, once)
+        self.record_directive(governor, "a fourth word")
+        helper.kill()
+        helper.wait(timeout=30)
+        seen = self.woken_within(governor, sid, third, limit=5)
+        self.assertIn(third, seen,
+                      "the third directive was lost instead of owed: %s"
+                      % (seen,))
+
+    def test_a_plan_drafted_before_the_start_and_published_after_is_news(self):
+        self._fresh()
+        governor = self.governor()               # the kit's ticket and plan
+        import ledger as ledger_module
+        import plan_home
+        store = ledger_module.Ledger(conn=self.conn)
+        text = "## A later plan\nStatus: APPROVED\n1. Publish me later.\n"
+        digest = plan_home.digest_of(text)
+        store.record_plan(self.conn, "plan-late", TICKET, "comment:draft",
+                          digest, state="DRAFT", digest_source="owner_plan",
+                          owner_source_id="acct-owner",
+                          at=self.stamp())
+        started = self.tick(governor)            # the start's order is put together
+        sid = None
+        for one in started.dispatch.get("started") or ():
+            if one.get("lane") == LANE:
+                sid = one["session_id"]
+        self.assertTrue(sid, "the lane did not start: %s" % (started.dispatch,))
+        store.advance_plan(self.conn, "plan-late", "PUBLISHED", 1,
+                           locator="comment:late", at=self.stamp())
+        seen = self.woken_within(governor, sid, "plan:plan-late", limit=6)
+        self.assertIn("plan:plan-late", seen,
+                      "a plan published after the start is not news: %s"
+                      % (seen,))
 
 
 if __name__ == "__main__":

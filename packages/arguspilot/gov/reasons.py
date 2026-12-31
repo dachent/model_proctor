@@ -742,11 +742,28 @@ def _run_digest(conn, lane):
 
 
 def _input_seq(conn, entity, entity_id):
-    """The ledger seq of that row's own newest event, or None (no row recorded)."""
-    row = conn.execute(
-        "SELECT MAX(seq) AS seq FROM events WHERE entity_type=? AND "
-        "entity_id=?", (entity, str(entity_id))).fetchone()
-    return None if row is None or row["seq"] is None else int(row["seq"])
+    """The ledger seq at which the input came to be for its lane, or None.
+
+    Never a later row about it: a **directive**'s age is its `create` event —
+    the governor's own write-back is written after it, and an acknowledgement
+    does not make the owner's words younger than a hold that followed them
+    (review 24) — and a **plan**'s age is the event that **published** it, not
+    its draft, so a plan drafted before a start and published after it is news
+    for that start's lane. A row with no ledger event of its own is None: it has
+    no order to be older than a hold by, or to be covered by a start or a wake.
+    """
+    rows = conn.execute(
+        "SELECT seq, id FROM events WHERE entity_type=? AND entity_id=? "
+        "ORDER BY seq", (entity, str(entity_id))).fetchall()
+    if not rows:
+        return None
+    if entity == "plan":
+        publish = "plan:%s:PUBLISHED:" % entity_id
+        for row in rows:
+            if str(row["id"]).startswith(publish):
+                return int(row["seq"])
+        return None
+    return int(rows[0]["seq"])
 
 
 def _covered_seq(conn, lane):
