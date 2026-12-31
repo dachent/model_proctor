@@ -513,6 +513,10 @@ def probes(state_root, *, roots=None, out=None, now=None, stop="auto"):
     try:
         answer = probes_module.probe_all(roots=table, stop=stop, at=now)
         channels = list(answer.get("channels") or [])
+        # r49 (STO-1#2, #3, #4, #6): the reachable transports, probed by the one
+        # function that tries them -- `core/paths.probe_channels`. One row per
+        # transport with the three statements; nothing global is written.
+        channels.extend(probes_module.transport_probes(at=now))
         channels.extend(probes_module.remote_statements(at=now))
     except (probes_module.ProbeRefused, ifc.InterfaceRefused) as exc:
         raise OpsRefused("probes", getattr(exc, "code", "probe_refused"),
