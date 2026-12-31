@@ -1,656 +1,648 @@
 {
- "caller_scope": [
-  "core",
-  "packages/arguspilot",
-  "scripts",
-  "harnesses"
- ],
- "schema": "bvh.controls.uncalled/1",
- "source": "the reader's scan of 2026-12-31 (reviews/audit-callers.md), its hits reconciled with an AST scan of this tree's caller scope",
- "symbols": {
-  "core/ab_git.py::oid": {
-   "group": "B",
-   "why": "this scan's own hit; the reader's pass does not name it"
-  },
-  "core/ab_ids.py::test_ids": {
-   "group": "B",
-   "why": "convenience wrapper over analyse()[0]"
-  },
-  "core/ab_table.py::declared_names": {
-   "group": "B",
-   "why": "query helper on Declared dataclass"
-  },
-  "core/ab_table.py::identical": {
-   "group": "B",
-   "why": "this scan's own hit; the reader's pass does not name it"
-  },
-  "core/ab_table.py::late_names": {
-   "group": "B",
-   "why": "query helper on Declared dataclass"
-  },
-  "core/ab_table.py::renames": {
-   "group": "B",
-   "why": "this scan's own hit; the reader's pass does not name it"
-  },
-  "core/anchor.py::last_confirmed": {
-   "group": "B",
-   "why": "query helper for confirmed anchor row (views.py queries SQL directly)"
-  },
-  "core/assignment.py::newest_event_at": {
-   "group": "B",
-   "why": "query helper for assignment inspection"
-  },
-  "core/assignment.py::newest_nonce": {
-   "group": "B",
-   "why": "query helper for assignment nonce inspection"
-  },
-  "core/backup.py::change_schema": {
-   "group": "A",
-   "why": ""
-  },
-  "core/backup.py::rebuild_table": {
-   "group": "A",
-   "why": ""
-  },
-  "core/cap_meter.py::wall_clock": {
-   "group": "B",
-   "why": "this scan's own hit; the reader's pass does not name it"
-  },
-  "core/conformance.py::runTest": {
-   "group": "B",
-   "why": "this scan's own hit; the reader's pass does not name it"
-  },
-  "core/control_registry.py::markers": {
-   "group": "B",
-   "why": "this scan's own hit; the reader's pass does not name it"
-  },
-  "core/decisions.py::next_tier": {
-   "group": "B",
-   "why": "shared pure ladder-step helper"
-  },
-  "core/gate_calibration.py::require_blocking": {
-   "group": "KNOWN",
-   "why": "Known already (`require_blocking`, CTL-6#1)"
-  },
-  "core/grant_register.py::decide_grant": {
-   "group": "A",
-   "why": ""
-  },
-  "core/grant_register.py::import_rulings": {
-   "group": "A",
-   "why": ""
-  },
-  "core/grant_register.py::incident_close_channel": {
-   "group": "B",
-   "why": "informational capability helper (CARRY S1b)"
-  },
-  "core/grant_register.py::mark_directive_written_back": {
-   "group": "A",
-   "why": ""
-  },
-  "core/grant_register.py::pinned_rulings": {
-   "group": "B",
-   "why": "this scan's own hit; the reader's pass does not name it"
-  },
-  "core/grant_register.py::pinned_scopes": {
-   "group": "A",
-   "why": ""
-  },
-  "core/grant_register.py::record_relay": {
-   "group": "KNOWN",
-   "why": "Known already (`RUN-2#4`: relays / relay_conflict)"
-  },
-  "core/grant_register.py::relay_conflict_for": {
-   "group": "KNOWN",
-   "why": "Known already (`RUN-2#4`: relays / relay_conflict)"
-  },
-  "core/grant_register.py::relays": {
-   "group": "KNOWN",
-   "why": "Known already (`RUN-2#4`: relays / relay_conflict)"
-  },
-  "core/grant_register.py::resolve_conflict": {
-   "group": "KNOWN",
-   "why": "Known already (`RUN-2#4`: relays / relay_conflict)"
-  },
-  "core/grant_register.py::revoke_grant": {
-   "group": "B",
-   "why": "library API for explicit owner grant revocation (no standalone ops verb; expiry runs via expire_grants)"
-  },
-  "core/half_line.py::usable_bytes": {
-   "group": "B",
-   "why": "thin wrapper over split()[0]"
-  },
-  "core/hooks_check.py::seeded_text": {
-   "group": "B",
-   "why": "helper generating synthetic test payload"
-  },
-  "core/host_log.py::at_ms_to_iso": {
-   "group": "B",
-   "why": "formatting helper"
-  },
-  "core/incidents_migrate.py::source_state": {
-   "group": "B",
-   "why": "migration inspection helper"
-  },
-  "core/incidents_store.py::lane_blocked_path": {
-   "group": "B",
-   "why": "path wrapper over lane_blocked()"
-  },
-  "core/incidents_store.py::mark_imported": {
-   "group": "B",
-   "why": "migration helper (incidents_migrate.py imports directly)"
-  },
-  "core/incidents_store.py::orphans": {
-   "group": "B",
-   "why": "diagnostic helper (open_incidents calls _orphan_rows directly)"
-  },
-  "core/incidents_store.py::read_source": {
-   "group": "B",
-   "why": "public wrapper over _read_source for migration diagnostics"
-  },
-  "core/interfaces.py::interface_methods": {
-   "group": "B",
-   "why": "metadata accessor over INTERFACE_METHODS"
-  },
-  "core/interfaces.py::record_relay": {
-   "group": "KNOWN",
-   "why": "Known already (`RUN-2#4` refusing stub)"
-  },
-  "core/interfaces.py::render_next": {
-   "group": "B",
-   "why": "rendering helper (ops.py emits JSON)"
-  },
-  "core/interfaces.py::same_process": {
-   "group": "B",
-   "why": "equality helper on ProcessIdentity (lease_store compares pid & created_at directly)"
-  },
-  "core/interfaces.py::stub": {
-   "group": "B",
-   "why": "factory returning refusing interface stub (used by tests & conformance)"
-  },
-  "core/lease_store.py::close_worktree": {
-   "group": "B",
-   "why": "atomic trash+release helper; shipped governor uses lane_workspace.release() (`git worktree remove` + lease release)"
-  },
-  "core/lease_store.py::wall_clock": {
-   "group": "B",
-   "why": "this scan's own hit; the reader's pass does not name it"
-  },
-  "core/ledger.py::advance_attempt": {
-   "group": "B",
-   "why": "generic attempt transition API"
-  },
-  "core/ledger.py::advance_mission": {
-   "group": "B",
-   "why": "generic mission state-machine transition API (no mission-lifecycle caller yet)"
-  },
-  "core/ledger.py::bind_run": {
-   "group": "FALSE_POSITIVE",
-   "why": "called via getattr(ledger, 'bind_run', None) at packages/arguspilot/gov/dispatch.py:2296"
-  },
-  "core/ledger.py::import_manifest": {
-   "group": "A",
-   "why": ""
-  },
-  "core/ledger.py::record_ab_item": {
-   "group": "B",
-   "why": "incremental item API (ab_store records items via record_verdict)"
-  },
-  "core/ledger.py::record_attempt": {
-   "group": "B",
-   "why": "generic attempt transition API"
-  },
-  "core/ledger.py::waiver_for": {
-   "group": "B",
-   "why": "lookup helper (ab_verdict queries waivers table directly)"
-  },
-  "core/loop_state.py::journal_append": {
-   "group": "FALSE_POSITIVE",
-   "why": "dispatched via HANDLER_VERBS/getattr in LoopHandlers.mapping() -> StateCommands"
-  },
-  "core/loop_state.py::loop_bind": {
-   "group": "FALSE_POSITIVE",
-   "why": "dispatched via HANDLER_VERBS/getattr in LoopHandlers.mapping() -> StateCommands"
-  },
-  "core/loop_state.py::loop_clear": {
-   "group": "FALSE_POSITIVE",
-   "why": "dispatched via HANDLER_VERBS/getattr in LoopHandlers.mapping() -> StateCommands"
-  },
-  "core/loop_state.py::loop_job0": {
-   "group": "FALSE_POSITIVE",
-   "why": "dispatched via HANDLER_VERBS/getattr in LoopHandlers.mapping() -> StateCommands"
-  },
-  "core/loop_state.py::loop_notify": {
-   "group": "FALSE_POSITIVE",
-   "why": "dispatched via HANDLER_VERBS/getattr in LoopHandlers.mapping() -> StateCommands"
-  },
-  "core/loop_state.py::mode_of": {
-   "group": "B",
-   "why": "convenience wrapper over store_for().mode"
-  },
-  "core/loop_state.py::require_control": {
-   "group": "B",
-   "why": "guard helper on loop_state.Store"
-  },
-  "core/merge_train.py::diff_tree_raw": {
-   "group": "B",
-   "why": "git diff-tree wrapper"
-  },
-  "core/owner_count.py::evidence_pass": {
-   "group": "A",
-   "why": ""
-  },
-  "core/owner_count.py::settle_rewrite": {
-   "group": "A",
-   "why": ""
-  },
-  "core/owner_input.py::mark_unread": {
-   "group": "A",
-   "why": ""
-  },
-  "core/owner_input.py::record_prompt": {
-   "group": "A",
-   "why": ""
-  },
-  "core/paths.py::probe_channels": {
-   "group": "A",
-   "why": ""
-  },
-  "core/paths.py::probe_write_file": {
-   "group": "A",
-   "why": ""
-  },
-  "core/plan_home.py::existing": {
-   "group": "B",
-   "why": "this scan's own hit; the reader's pass does not name it"
-  },
-  "core/plan_home.py::owner_authored": {
-   "group": "B",
-   "why": "predicate helper"
-  },
-  "core/plan_publish.py::published": {
-   "group": "B",
-   "why": "this scan's own hit; the reader's pass does not name it"
-  },
-  "core/plan_watch.py::plan_event": {
-   "group": "B",
-   "why": "convenience wrapper over plan_events()[-1]"
-  },
-  "core/project_config.py::plan_authors": {
-   "group": "B",
-   "why": "config accessor helper"
-  },
-  "core/project_config.py::tracker_owner": {
-   "group": "B",
-   "why": "config accessor helper"
-  },
-  "core/py_start.py::has_prefix": {
-   "group": "B",
-   "why": "verification helper for argv"
-  },
-  "core/py_start.py::writing_on": {
-   "group": "B",
-   "why": "diagnostic helper checking sys.flags.dont_write_bytecode"
-  },
-  "core/readiness.py::readiness_scan": {
-   "group": "FALSE_POSITIVE",
-   "why": "dispatched via HANDLER_VERBS/getattr in ReadinessHandlers.mapping() -> StateCommands"
-  },
-  "core/receipt_store.py::commit_tree": {
-   "group": "KNOWN",
-   "why": "Known already (`RUN-2#5` / LED-3 helper)"
-  },
-  "core/receipt_store.py::file_hash": {
-   "group": "KNOWN",
-   "why": "Known already (`RUN-2#5`: kept generated file byte hash)"
-  },
-  "core/receipt_store.py::tracked_file_hash": {
-   "group": "KNOWN",
-   "why": "Known already (`RUN-2#5`: committed blob hash)"
-  },
-  "core/receipt_store.py::tree_id": {
-   "group": "KNOWN",
-   "why": "Known already (`RUN-2#5` / LED-3 helper)"
-  },
-  "core/remote_writes.py::adopt": {
-   "group": "A",
-   "why": ""
-  },
-  "core/sandbox.py::assert_no_remote_writes": {
-   "group": "B",
-   "why": "assertion helper for dry-run tests"
-  },
-  "core/scan_engine.py::engine_for": {
-   "group": "B",
-   "why": "factory alias for Engine(policy)"
-  },
-  "core/scan_engine.py::to_dict": {
-   "group": "B",
-   "why": "serialization helper on ScanResult"
-  },
-  "core/state_schema.py::states": {
-   "group": "B",
-   "why": "this scan's own hit; the reader's pass does not name it"
-  },
-  "core/state_schema.py::table_names": {
-   "group": "B",
-   "why": "public alias for _table_names"
-  },
-  "core/state_service.py::read_request": {
-   "group": "B",
-   "why": "wrapper over parse_request() (spool loop reads bytes once and calls parse_request)"
-  },
-  "core/state_service.py::write_answer": {
-   "group": "B",
-   "why": "helper writing answer file (state_commands writes answers atomically via _write_answer)"
-  },
-  "core/usage_log.py::wall_clock": {
-   "group": "B",
-   "why": "this scan's own hit; the reader's pass does not name it"
-  },
-  "core/wire_triggers.py::summarize": {
-   "group": "B",
-   "why": "summary counter helper"
-  },
-  "packages/arguspilot/ab_verdict.py::good": {
-   "group": "B",
-   "why": "this scan's own hit; the reader's pass does not name it"
-  },
-  "packages/arguspilot/artifact_acceptance.py::check_head_artifact": {
-   "group": "B",
-   "why": "PARKED S-IMP module (owner queue item 10)"
-  },
-  "packages/arguspilot/bar/approval.py::fact_hash": {
-   "group": "B",
-   "why": "hash helper mirroring remote_writes.body_hash(fact(...))"
-  },
-  "packages/arguspilot/bar/approval.py::post_findings": {
-   "group": "A",
-   "why": ""
-  },
-  "packages/arguspilot/bar/bar_evaluator.py::reached_tier": {
-   "group": "C",
-   "why": "deprecated alias for tier_of() with 0 callers and 0 tests"
-  },
-  "packages/arguspilot/bar/cli.py::cmd_check": {
-   "group": "B",
-   "why": "this scan's own hit; the reader's pass does not name it"
-  },
-  "packages/arguspilot/bar/cli.py::cmd_council": {
-   "group": "B",
-   "why": "this scan's own hit; the reader's pass does not name it"
-  },
-  "packages/arguspilot/bar/cli.py::cmd_drift": {
-   "group": "B",
-   "why": "this scan's own hit; the reader's pass does not name it"
-  },
-  "packages/arguspilot/bar/cli.py::cmd_gate": {
-   "group": "B",
-   "why": "this scan's own hit; the reader's pass does not name it"
-  },
-  "packages/arguspilot/bar/cli.py::cmd_merge": {
-   "group": "B",
-   "why": "this scan's own hit; the reader's pass does not name it"
-  },
-  "packages/arguspilot/bar/cli.py::cmd_prepush": {
-   "group": "B",
-   "why": "this scan's own hit; the reader's pass does not name it"
-  },
-  "packages/arguspilot/bar/cli.py::cmd_receipts": {
-   "group": "B",
-   "why": "this scan's own hit; the reader's pass does not name it"
-  },
-  "packages/arguspilot/bar/cli.py::cmd_suite": {
-   "group": "B",
-   "why": "this scan's own hit; the reader's pass does not name it"
-  },
-  "packages/arguspilot/bar/decision.py::from_host": {
-   "group": "B",
-   "why": "convenience adapter wrapper (bar_hook builds its own readers)"
-  },
-  "packages/arguspilot/bar/drift.py::budget": {
-   "group": "B",
-   "why": "this scan's own hit; the reader's pass does not name it"
-  },
-  "packages/arguspilot/bar/drift.py::save": {
-   "group": "B",
-   "why": "standalone snapshot saver (bar_hook saves combined bar+drift state atomically)"
-  },
-  "packages/arguspilot/bar/drift.py::state_of": {
-   "group": "B",
-   "why": "setting lookup helper"
-  },
-  "packages/arguspilot/bar/hosts.py::answer_required": {
-   "group": "FALSE_POSITIVE",
-   "why": "called via getattr(adapter, 'answer_required') at core/remote_writes.py:398"
-  },
-  "packages/arguspilot/bar/hosts.py::commit_of": {
-   "group": "FALSE_POSITIVE",
-   "why": "called via getattr(host, 'commit_of') at gov/closing.py:523 and gov/item_receipts.py:483"
-  },
-  "packages/arguspilot/bar/hosts.py::list_merged_prs": {
-   "group": "FALSE_POSITIVE",
-   "why": "called via getattr/interface at packages/arguspilot/gov/item_receipts.py:510"
-  },
-  "packages/arguspilot/bar/hosts.py::text_limit": {
-   "group": "A",
-   "why": ""
-  },
-  "packages/arguspilot/bar/inventory.py::called": {
-   "group": "B",
-   "why": "this scan's own hit; the reader's pass does not name it"
-  },
-  "packages/arguspilot/bar/refusal.py::as_list": {
-   "group": "B",
-   "why": "serialization helper"
-  },
-  "packages/arguspilot/bar/refusal.py::sentence": {
-   "group": "B",
-   "why": "this scan's own hit; the reader's pass does not name it"
-  },
-  "packages/arguspilot/bar/train.py::train_for": {
-   "group": "B",
-   "why": "factory wrapper over MergeTrain"
-  },
-  "packages/arguspilot/brief.py::matches": {
-   "group": "KNOWN",
-   "why": "Known already (`RUN-2#2`: brief digest read-back)"
-  },
-  "packages/arguspilot/claim_detector.py::redact": {
-   "group": "B",
-   "why": "CLI/diagnostic redaction helper"
-  },
-  "packages/arguspilot/claim_detector.py::secret_findings": {
-   "group": "B",
-   "why": "CLI/diagnostic wrapper over scan_engine.scan_text"
-  },
-  "packages/arguspilot/closure_record.py::acceptance_items": {
-   "group": "B",
-   "why": "parsing helper (parse_acceptance does both steps)"
-  },
-  "packages/arguspilot/closure_record.py::acceptance_section": {
-   "group": "B",
-   "why": "parsing helper (parse_acceptance does both steps)"
-  },
-  "packages/arguspilot/closure_scope.py::go_from_text": {
-   "group": "B",
-   "why": "parsing helper"
-  },
-  "packages/arguspilot/closure_scope.py::members_from_text": {
-   "group": "B",
-   "why": "parsing helper"
-  },
-  "packages/arguspilot/closure_scope.py::membership_from": {
-   "group": "A",
-   "why": ""
-  },
-  "packages/arguspilot/closure_scope.py::run_r3": {
-   "group": "A",
-   "why": ""
-  },
-  "packages/arguspilot/done_ask.py::delivered": {
-   "group": "B",
-   "why": "this scan's own hit; the reader's pass does not name it"
-  },
-  "packages/arguspilot/gov/adapters.py::invalidate": {
-   "group": "B",
-   "why": "this scan's own hit; the reader's pass does not name it"
-  },
-  "packages/arguspilot/gov/caps.py::free_dead": {
-   "group": "B",
-   "why": "thin wrapper over meter.tick() (tick._cap calls meter.tick() directly)"
-  },
-  "packages/arguspilot/gov/child_sessions.py::open_one": {
-   "group": "B",
-   "why": "this scan's own hit; the reader's pass does not name it"
-  },
-  "packages/arguspilot/gov/dispatch.py::ask_after_close": {
-   "group": "B",
-   "why": "this scan's own hit; the reader's pass does not name it"
-  },
-  "packages/arguspilot/gov/dispatch.py::record_preflight": {
-   "group": "C",
-   "why": "superseded seat-preflight event writer; dispatch.py:1121 reads preflight_verdict() which is always None in production because live _seat() replaced it"
-  },
-  "packages/arguspilot/gov/dispatch.py::red_main": {
-   "group": "B",
-   "why": "this scan's own hit; the reader's pass does not name it"
-  },
-  "packages/arguspilot/gov/hold_eval.py::gated": {
-   "group": "B",
-   "why": "boolean wrapper over gating() (dispatch calls gating() directly)"
-  },
-  "packages/arguspilot/gov/hold_eval.py::lead_work": {
-   "group": "B",
-   "why": "filter helper over gating() (dispatch checks gating() per target)"
-  },
-  "packages/arguspilot/gov/install_release.py::deadman_definition": {
-   "group": "B",
-   "why": "off-machine task definition builder (owner registers manually per GOV-1)"
-  },
-  "packages/arguspilot/gov/install_release.py::point": {
-   "group": "FALSE_POSITIVE",
-   "why": "library wrapper over _point(); shipped install() calls _point() directly"
-  },
-  "packages/arguspilot/gov/install_release.py::unlock_release": {
-   "group": "B",
-   "why": "operator release-unlock wrapper over lock_release.remove_lock"
-  },
-  "packages/arguspilot/gov/item_receipts.py::proof_hash_of": {
-   "group": "B",
-   "why": "hash helper"
-  },
-  "packages/arguspilot/gov/liveness.py::ended": {
-   "group": "B",
-   "why": "this scan's own hit; the reader's pass does not name it"
-  },
-  "packages/arguspilot/gov/liveness.py::watched_end": {
-   "group": "A",
-   "why": ""
-  },
-  "packages/arguspilot/gov/owner_channel.py::done_page": {
-   "group": "FALSE_POSITIVE",
-   "why": "thin wrapper over done_page_or_why(), which gov/closing.py:731 calls directly"
-  },
-  "packages/arguspilot/gov/owner_channel.py::figure": {
-   "group": "B",
-   "why": "reader helper for last owner_account event"
-  },
-  "packages/arguspilot/gov/owner_channel.py::record_hash_of": {
-   "group": "B",
-   "why": "hash reader helper"
-  },
-  "packages/arguspilot/gov/reasons.py::arm_watch": {
-   "group": "A",
-   "why": ""
-  },
-  "packages/arguspilot/gov/retry.py::resumed_session": {
-   "group": "B",
-   "why": "validation helper (gov/dispatch._wake_with_reason already resumes existing view.session_id)"
-  },
-  "packages/arguspilot/gov/seats.py::outcomes_of": {
-   "group": "B",
-   "why": "accessor helper over seat record dict"
-  },
-  "packages/arguspilot/gov/tick.py::ended_marker": {
-   "group": "B",
-   "why": "helper computing ended-marker file path"
-  },
-  "packages/arguspilot/gov/turns.py::questions": {
-   "group": "B",
-   "why": "filtered wrapper over records()"
-  },
-  "packages/arguspilot/gov/wiring.py::land_facts": {
-   "group": "C",
-   "why": "superseded land-facts collector; closure_complete():697 replaced it with gov/land_facts.read()"
-  },
-  "packages/arguspilot/host_api_table.py::check_or_raise": {
-   "group": "B",
-   "why": "filter helper over check()"
-  },
-  "packages/arguspilot/host_instances.py::instance_id": {
-   "group": "B",
-   "why": "alias property/method for self.server_id"
-  },
-  "packages/arguspilot/host_instances.py::masked": {
-   "group": "B",
-   "why": "redacted dict helper (no bearer)"
-  },
-  "packages/arguspilot/jira_adapter.py::comment_body": {
-   "group": "B",
-   "why": "this scan's own hit; the reader's pass does not name it"
-  },
-  "packages/arguspilot/jira_adapter.py::key_line": {
-   "group": "B",
-   "why": "formatting helper"
-  },
-  "packages/arguspilot/jira_adapter.py::moved_since": {
-   "group": "FALSE_POSITIVE",
-   "why": "called via getattr(adapter, 'moved_since') at core/remote_writes.py:810,1153,1187"
-  },
-  "packages/arguspilot/jira_plan.py::acli": {
-   "group": "B",
-   "why": "this scan's own hit; the reader's pass does not name it"
-  },
-  "packages/arguspilot/live_conformance.py::test_the_live_adapter_speaks_the_frozen_surface": {
-   "group": "B",
-   "why": "this scan's own hit; the reader's pass does not name it"
-  },
-  "packages/arguspilot/owner_lines.py::acts_of": {
-   "group": "B",
-   "why": "multi-comment wrapper over acts_in()"
-  },
-  "packages/arguspilot/owner_lines.py::newest": {
-   "group": "B",
-   "why": "filter helper over acts"
-  },
-  "packages/arguspilot/perf_claim.py::script_digest": {
-   "group": "B",
-   "why": "digest helper matching definitional script hashing"
-  },
-  "packages/arguspilot/session_host.py::bootstrap": {
-   "group": "A",
-   "why": ""
-  },
-  "packages/arguspilot/session_host.py::idle": {
-   "group": "B",
-   "why": "this scan's own hit; the reader's pass does not name it"
-  },
-  "packages/arguspilot/session_host.py::lane_view": {
-   "group": "B",
-   "why": "this scan's own hit; the reader's pass does not name it"
-  },
-  "packages/arguspilot/session_host.py::meta": {
-   "group": "B",
-   "why": "this scan's own hit; the reader's pass does not name it"
-  },
-  "packages/arguspilot/session_host.py::steer": {
-   "group": "A",
-   "why": ""
-  },
-  "packages/arguspilot/session_host.py::unknown": {
-   "group": "B",
-   "why": "this scan's own hit; the reader's pass does not name it"
+  "caller_scope": [
+    "core",
+    "packages/arguspilot",
+    "scripts",
+    "harnesses"
+  ],
+  "schema": "bvh.controls.uncalled/1",
+  "source": "the reader's scan of 2026-12-31 (reviews/audit-callers.md), its hits reconciled with an AST scan of this tree's caller scope",
+  "symbols": {
+    "core/ab_git.py::oid": {
+      "group": "B",
+      "why": "this scan's own hit; the reader's pass does not name it"
+    },
+    "core/ab_ids.py::test_ids": {
+      "group": "B",
+      "why": "convenience wrapper over analyse()[0]"
+    },
+    "core/ab_table.py::declared_names": {
+      "group": "B",
+      "why": "query helper on Declared dataclass"
+    },
+    "core/ab_table.py::identical": {
+      "group": "B",
+      "why": "this scan's own hit; the reader's pass does not name it"
+    },
+    "core/ab_table.py::late_names": {
+      "group": "B",
+      "why": "query helper on Declared dataclass"
+    },
+    "core/ab_table.py::renames": {
+      "group": "B",
+      "why": "this scan's own hit; the reader's pass does not name it"
+    },
+    "core/anchor.py::last_confirmed": {
+      "group": "B",
+      "why": "query helper for confirmed anchor row (views.py queries SQL directly)"
+    },
+    "core/assignment.py::newest_event_at": {
+      "group": "B",
+      "why": "query helper for assignment inspection"
+    },
+    "core/assignment.py::newest_nonce": {
+      "group": "B",
+      "why": "query helper for assignment nonce inspection"
+    },
+    "core/backup.py::change_schema": {
+      "group": "A",
+      "why": ""
+    },
+    "core/backup.py::rebuild_table": {
+      "group": "A",
+      "why": ""
+    },
+    "core/cap_meter.py::wall_clock": {
+      "group": "B",
+      "why": "this scan's own hit; the reader's pass does not name it"
+    },
+    "core/conformance.py::runTest": {
+      "group": "B",
+      "why": "this scan's own hit; the reader's pass does not name it"
+    },
+    "core/control_registry.py::markers": {
+      "group": "B",
+      "why": "this scan's own hit; the reader's pass does not name it"
+    },
+    "core/decisions.py::next_tier": {
+      "group": "B",
+      "why": "shared pure ladder-step helper"
+    },
+    "core/gate_calibration.py::require_blocking": {
+      "group": "KNOWN",
+      "why": "Known already (`require_blocking`, CTL-6#1)"
+    },
+    "core/grant_register.py::decide_grant": {
+      "group": "A",
+      "why": ""
+    },
+    "core/grant_register.py::incident_close_channel": {
+      "group": "B",
+      "why": "informational capability helper (CARRY S1b)"
+    },
+    "core/grant_register.py::mark_directive_written_back": {
+      "group": "A",
+      "why": ""
+    },
+    "core/grant_register.py::pinned_rulings": {
+      "group": "B",
+      "why": "this scan's own hit; the reader's pass does not name it"
+    },
+    "core/grant_register.py::pinned_scopes": {
+      "group": "A",
+      "why": ""
+    },
+    "core/grant_register.py::record_relay": {
+      "group": "KNOWN",
+      "why": "Known already (`RUN-2#4`: relays / relay_conflict)"
+    },
+    "core/grant_register.py::relay_conflict_for": {
+      "group": "KNOWN",
+      "why": "Known already (`RUN-2#4`: relays / relay_conflict)"
+    },
+    "core/grant_register.py::relays": {
+      "group": "KNOWN",
+      "why": "Known already (`RUN-2#4`: relays / relay_conflict)"
+    },
+    "core/grant_register.py::resolve_conflict": {
+      "group": "KNOWN",
+      "why": "Known already (`RUN-2#4`: relays / relay_conflict)"
+    },
+    "core/grant_register.py::revoke_grant": {
+      "group": "B",
+      "why": "library API for explicit owner grant revocation (no standalone ops verb; expiry runs via expire_grants)"
+    },
+    "core/half_line.py::usable_bytes": {
+      "group": "B",
+      "why": "thin wrapper over split()[0]"
+    },
+    "core/hooks_check.py::seeded_text": {
+      "group": "B",
+      "why": "helper generating synthetic test payload"
+    },
+    "core/host_log.py::at_ms_to_iso": {
+      "group": "B",
+      "why": "formatting helper"
+    },
+    "core/incidents_migrate.py::source_state": {
+      "group": "B",
+      "why": "migration inspection helper"
+    },
+    "core/incidents_store.py::lane_blocked_path": {
+      "group": "B",
+      "why": "path wrapper over lane_blocked()"
+    },
+    "core/incidents_store.py::mark_imported": {
+      "group": "B",
+      "why": "migration helper (incidents_migrate.py imports directly)"
+    },
+    "core/incidents_store.py::orphans": {
+      "group": "B",
+      "why": "diagnostic helper (open_incidents calls _orphan_rows directly)"
+    },
+    "core/incidents_store.py::read_source": {
+      "group": "B",
+      "why": "public wrapper over _read_source for migration diagnostics"
+    },
+    "core/interfaces.py::interface_methods": {
+      "group": "B",
+      "why": "metadata accessor over INTERFACE_METHODS"
+    },
+    "core/interfaces.py::record_relay": {
+      "group": "KNOWN",
+      "why": "Known already (`RUN-2#4` refusing stub)"
+    },
+    "core/interfaces.py::render_next": {
+      "group": "B",
+      "why": "rendering helper (ops.py emits JSON)"
+    },
+    "core/interfaces.py::same_process": {
+      "group": "B",
+      "why": "equality helper on ProcessIdentity (lease_store compares pid & created_at directly)"
+    },
+    "core/interfaces.py::stub": {
+      "group": "B",
+      "why": "factory returning refusing interface stub (used by tests & conformance)"
+    },
+    "core/lease_store.py::close_worktree": {
+      "group": "B",
+      "why": "atomic trash+release helper; shipped governor uses lane_workspace.release() (`git worktree remove` + lease release)"
+    },
+    "core/lease_store.py::wall_clock": {
+      "group": "B",
+      "why": "this scan's own hit; the reader's pass does not name it"
+    },
+    "core/ledger.py::advance_attempt": {
+      "group": "B",
+      "why": "generic attempt transition API"
+    },
+    "core/ledger.py::advance_mission": {
+      "group": "B",
+      "why": "generic mission state-machine transition API (no mission-lifecycle caller yet)"
+    },
+    "core/ledger.py::bind_run": {
+      "group": "FALSE_POSITIVE",
+      "why": "called via getattr(ledger, 'bind_run', None) at packages/arguspilot/gov/dispatch.py:2296"
+    },
+    "core/ledger.py::record_ab_item": {
+      "group": "B",
+      "why": "incremental item API (ab_store records items via record_verdict)"
+    },
+    "core/ledger.py::record_attempt": {
+      "group": "B",
+      "why": "generic attempt transition API"
+    },
+    "core/ledger.py::waiver_for": {
+      "group": "B",
+      "why": "lookup helper (ab_verdict queries waivers table directly)"
+    },
+    "core/loop_state.py::journal_append": {
+      "group": "FALSE_POSITIVE",
+      "why": "dispatched via HANDLER_VERBS/getattr in LoopHandlers.mapping() -> StateCommands"
+    },
+    "core/loop_state.py::loop_bind": {
+      "group": "FALSE_POSITIVE",
+      "why": "dispatched via HANDLER_VERBS/getattr in LoopHandlers.mapping() -> StateCommands"
+    },
+    "core/loop_state.py::loop_clear": {
+      "group": "FALSE_POSITIVE",
+      "why": "dispatched via HANDLER_VERBS/getattr in LoopHandlers.mapping() -> StateCommands"
+    },
+    "core/loop_state.py::loop_job0": {
+      "group": "FALSE_POSITIVE",
+      "why": "dispatched via HANDLER_VERBS/getattr in LoopHandlers.mapping() -> StateCommands"
+    },
+    "core/loop_state.py::loop_notify": {
+      "group": "FALSE_POSITIVE",
+      "why": "dispatched via HANDLER_VERBS/getattr in LoopHandlers.mapping() -> StateCommands"
+    },
+    "core/loop_state.py::mode_of": {
+      "group": "B",
+      "why": "convenience wrapper over store_for().mode"
+    },
+    "core/loop_state.py::require_control": {
+      "group": "B",
+      "why": "guard helper on loop_state.Store"
+    },
+    "core/merge_train.py::diff_tree_raw": {
+      "group": "B",
+      "why": "git diff-tree wrapper"
+    },
+    "core/owner_count.py::evidence_pass": {
+      "group": "A",
+      "why": ""
+    },
+    "core/owner_count.py::settle_rewrite": {
+      "group": "A",
+      "why": ""
+    },
+    "core/owner_input.py::mark_unread": {
+      "group": "A",
+      "why": ""
+    },
+    "core/owner_input.py::record_prompt": {
+      "group": "A",
+      "why": ""
+    },
+    "core/paths.py::probe_channels": {
+      "group": "A",
+      "why": ""
+    },
+    "core/paths.py::probe_write_file": {
+      "group": "A",
+      "why": ""
+    },
+    "core/plan_home.py::existing": {
+      "group": "B",
+      "why": "this scan's own hit; the reader's pass does not name it"
+    },
+    "core/plan_home.py::owner_authored": {
+      "group": "B",
+      "why": "predicate helper"
+    },
+    "core/plan_publish.py::published": {
+      "group": "B",
+      "why": "this scan's own hit; the reader's pass does not name it"
+    },
+    "core/plan_watch.py::plan_event": {
+      "group": "B",
+      "why": "convenience wrapper over plan_events()[-1]"
+    },
+    "core/project_config.py::plan_authors": {
+      "group": "B",
+      "why": "config accessor helper"
+    },
+    "core/project_config.py::tracker_owner": {
+      "group": "B",
+      "why": "config accessor helper"
+    },
+    "core/py_start.py::has_prefix": {
+      "group": "B",
+      "why": "verification helper for argv"
+    },
+    "core/py_start.py::writing_on": {
+      "group": "B",
+      "why": "diagnostic helper checking sys.flags.dont_write_bytecode"
+    },
+    "core/readiness.py::readiness_scan": {
+      "group": "FALSE_POSITIVE",
+      "why": "dispatched via HANDLER_VERBS/getattr in ReadinessHandlers.mapping() -> StateCommands"
+    },
+    "core/receipt_store.py::commit_tree": {
+      "group": "KNOWN",
+      "why": "Known already (`RUN-2#5` / LED-3 helper)"
+    },
+    "core/receipt_store.py::file_hash": {
+      "group": "KNOWN",
+      "why": "Known already (`RUN-2#5`: kept generated file byte hash)"
+    },
+    "core/receipt_store.py::tracked_file_hash": {
+      "group": "KNOWN",
+      "why": "Known already (`RUN-2#5`: committed blob hash)"
+    },
+    "core/receipt_store.py::tree_id": {
+      "group": "KNOWN",
+      "why": "Known already (`RUN-2#5` / LED-3 helper)"
+    },
+    "core/remote_writes.py::adopt": {
+      "group": "A",
+      "why": ""
+    },
+    "core/sandbox.py::assert_no_remote_writes": {
+      "group": "B",
+      "why": "assertion helper for dry-run tests"
+    },
+    "core/scan_engine.py::engine_for": {
+      "group": "B",
+      "why": "factory alias for Engine(policy)"
+    },
+    "core/scan_engine.py::to_dict": {
+      "group": "B",
+      "why": "serialization helper on ScanResult"
+    },
+    "core/state_schema.py::states": {
+      "group": "B",
+      "why": "this scan's own hit; the reader's pass does not name it"
+    },
+    "core/state_schema.py::table_names": {
+      "group": "B",
+      "why": "public alias for _table_names"
+    },
+    "core/state_service.py::read_request": {
+      "group": "B",
+      "why": "wrapper over parse_request() (spool loop reads bytes once and calls parse_request)"
+    },
+    "core/state_service.py::write_answer": {
+      "group": "B",
+      "why": "helper writing answer file (state_commands writes answers atomically via _write_answer)"
+    },
+    "core/usage_log.py::wall_clock": {
+      "group": "B",
+      "why": "this scan's own hit; the reader's pass does not name it"
+    },
+    "core/wire_triggers.py::summarize": {
+      "group": "B",
+      "why": "summary counter helper"
+    },
+    "packages/arguspilot/ab_verdict.py::good": {
+      "group": "B",
+      "why": "this scan's own hit; the reader's pass does not name it"
+    },
+    "packages/arguspilot/artifact_acceptance.py::check_head_artifact": {
+      "group": "B",
+      "why": "PARKED S-IMP module (owner queue item 10)"
+    },
+    "packages/arguspilot/bar/approval.py::fact_hash": {
+      "group": "B",
+      "why": "hash helper mirroring remote_writes.body_hash(fact(...))"
+    },
+    "packages/arguspilot/bar/approval.py::post_findings": {
+      "group": "A",
+      "why": ""
+    },
+    "packages/arguspilot/bar/bar_evaluator.py::reached_tier": {
+      "group": "C",
+      "why": "deprecated alias for tier_of() with 0 callers and 0 tests"
+    },
+    "packages/arguspilot/bar/cli.py::cmd_check": {
+      "group": "B",
+      "why": "this scan's own hit; the reader's pass does not name it"
+    },
+    "packages/arguspilot/bar/cli.py::cmd_council": {
+      "group": "B",
+      "why": "this scan's own hit; the reader's pass does not name it"
+    },
+    "packages/arguspilot/bar/cli.py::cmd_drift": {
+      "group": "B",
+      "why": "this scan's own hit; the reader's pass does not name it"
+    },
+    "packages/arguspilot/bar/cli.py::cmd_gate": {
+      "group": "B",
+      "why": "this scan's own hit; the reader's pass does not name it"
+    },
+    "packages/arguspilot/bar/cli.py::cmd_merge": {
+      "group": "B",
+      "why": "this scan's own hit; the reader's pass does not name it"
+    },
+    "packages/arguspilot/bar/cli.py::cmd_prepush": {
+      "group": "B",
+      "why": "this scan's own hit; the reader's pass does not name it"
+    },
+    "packages/arguspilot/bar/cli.py::cmd_receipts": {
+      "group": "B",
+      "why": "this scan's own hit; the reader's pass does not name it"
+    },
+    "packages/arguspilot/bar/cli.py::cmd_suite": {
+      "group": "B",
+      "why": "this scan's own hit; the reader's pass does not name it"
+    },
+    "packages/arguspilot/bar/decision.py::from_host": {
+      "group": "B",
+      "why": "convenience adapter wrapper (bar_hook builds its own readers)"
+    },
+    "packages/arguspilot/bar/drift.py::budget": {
+      "group": "B",
+      "why": "this scan's own hit; the reader's pass does not name it"
+    },
+    "packages/arguspilot/bar/drift.py::save": {
+      "group": "B",
+      "why": "standalone snapshot saver (bar_hook saves combined bar+drift state atomically)"
+    },
+    "packages/arguspilot/bar/drift.py::state_of": {
+      "group": "B",
+      "why": "setting lookup helper"
+    },
+    "packages/arguspilot/bar/hosts.py::answer_required": {
+      "group": "FALSE_POSITIVE",
+      "why": "called via getattr(adapter, 'answer_required') at core/remote_writes.py:398"
+    },
+    "packages/arguspilot/bar/hosts.py::commit_of": {
+      "group": "FALSE_POSITIVE",
+      "why": "called via getattr(host, 'commit_of') at gov/closing.py:523 and gov/item_receipts.py:483"
+    },
+    "packages/arguspilot/bar/hosts.py::list_merged_prs": {
+      "group": "FALSE_POSITIVE",
+      "why": "called via getattr/interface at packages/arguspilot/gov/item_receipts.py:510"
+    },
+    "packages/arguspilot/bar/hosts.py::text_limit": {
+      "group": "A",
+      "why": ""
+    },
+    "packages/arguspilot/bar/inventory.py::called": {
+      "group": "B",
+      "why": "this scan's own hit; the reader's pass does not name it"
+    },
+    "packages/arguspilot/bar/refusal.py::as_list": {
+      "group": "B",
+      "why": "serialization helper"
+    },
+    "packages/arguspilot/bar/refusal.py::sentence": {
+      "group": "B",
+      "why": "this scan's own hit; the reader's pass does not name it"
+    },
+    "packages/arguspilot/bar/train.py::train_for": {
+      "group": "B",
+      "why": "factory wrapper over MergeTrain"
+    },
+    "packages/arguspilot/brief.py::matches": {
+      "group": "KNOWN",
+      "why": "Known already (`RUN-2#2`: brief digest read-back)"
+    },
+    "packages/arguspilot/claim_detector.py::redact": {
+      "group": "B",
+      "why": "CLI/diagnostic redaction helper"
+    },
+    "packages/arguspilot/claim_detector.py::secret_findings": {
+      "group": "B",
+      "why": "CLI/diagnostic wrapper over scan_engine.scan_text"
+    },
+    "packages/arguspilot/closure_record.py::acceptance_items": {
+      "group": "B",
+      "why": "parsing helper (parse_acceptance does both steps)"
+    },
+    "packages/arguspilot/closure_record.py::acceptance_section": {
+      "group": "B",
+      "why": "parsing helper (parse_acceptance does both steps)"
+    },
+    "packages/arguspilot/closure_scope.py::go_from_text": {
+      "group": "B",
+      "why": "parsing helper"
+    },
+    "packages/arguspilot/closure_scope.py::members_from_text": {
+      "group": "B",
+      "why": "parsing helper"
+    },
+    "packages/arguspilot/closure_scope.py::membership_from": {
+      "group": "A",
+      "why": ""
+    },
+    "packages/arguspilot/closure_scope.py::run_r3": {
+      "group": "A",
+      "why": ""
+    },
+    "packages/arguspilot/done_ask.py::delivered": {
+      "group": "B",
+      "why": "this scan's own hit; the reader's pass does not name it"
+    },
+    "packages/arguspilot/gov/adapters.py::invalidate": {
+      "group": "B",
+      "why": "this scan's own hit; the reader's pass does not name it"
+    },
+    "packages/arguspilot/gov/caps.py::free_dead": {
+      "group": "B",
+      "why": "thin wrapper over meter.tick() (tick._cap calls meter.tick() directly)"
+    },
+    "packages/arguspilot/gov/child_sessions.py::open_one": {
+      "group": "B",
+      "why": "this scan's own hit; the reader's pass does not name it"
+    },
+    "packages/arguspilot/gov/dispatch.py::ask_after_close": {
+      "group": "B",
+      "why": "this scan's own hit; the reader's pass does not name it"
+    },
+    "packages/arguspilot/gov/dispatch.py::record_preflight": {
+      "group": "C",
+      "why": "superseded seat-preflight event writer; dispatch.py:1121 reads preflight_verdict() which is always None in production because live _seat() replaced it"
+    },
+    "packages/arguspilot/gov/dispatch.py::red_main": {
+      "group": "B",
+      "why": "this scan's own hit; the reader's pass does not name it"
+    },
+    "packages/arguspilot/gov/hold_eval.py::gated": {
+      "group": "B",
+      "why": "boolean wrapper over gating() (dispatch calls gating() directly)"
+    },
+    "packages/arguspilot/gov/hold_eval.py::lead_work": {
+      "group": "B",
+      "why": "filter helper over gating() (dispatch checks gating() per target)"
+    },
+    "packages/arguspilot/gov/install_release.py::deadman_definition": {
+      "group": "B",
+      "why": "off-machine task definition builder (owner registers manually per GOV-1)"
+    },
+    "packages/arguspilot/gov/install_release.py::point": {
+      "group": "FALSE_POSITIVE",
+      "why": "library wrapper over _point(); shipped install() calls _point() directly"
+    },
+    "packages/arguspilot/gov/install_release.py::unlock_release": {
+      "group": "B",
+      "why": "operator release-unlock wrapper over lock_release.remove_lock"
+    },
+    "packages/arguspilot/gov/item_receipts.py::proof_hash_of": {
+      "group": "B",
+      "why": "hash helper"
+    },
+    "packages/arguspilot/gov/liveness.py::ended": {
+      "group": "B",
+      "why": "this scan's own hit; the reader's pass does not name it"
+    },
+    "packages/arguspilot/gov/liveness.py::watched_end": {
+      "group": "A",
+      "why": ""
+    },
+    "packages/arguspilot/gov/owner_channel.py::done_page": {
+      "group": "FALSE_POSITIVE",
+      "why": "thin wrapper over done_page_or_why(), which gov/closing.py:731 calls directly"
+    },
+    "packages/arguspilot/gov/owner_channel.py::figure": {
+      "group": "B",
+      "why": "reader helper for last owner_account event"
+    },
+    "packages/arguspilot/gov/owner_channel.py::record_hash_of": {
+      "group": "B",
+      "why": "hash reader helper"
+    },
+    "packages/arguspilot/gov/reasons.py::arm_watch": {
+      "group": "A",
+      "why": ""
+    },
+    "packages/arguspilot/gov/retry.py::resumed_session": {
+      "group": "B",
+      "why": "validation helper (gov/dispatch._wake_with_reason already resumes existing view.session_id)"
+    },
+    "packages/arguspilot/gov/seats.py::outcomes_of": {
+      "group": "B",
+      "why": "accessor helper over seat record dict"
+    },
+    "packages/arguspilot/gov/tick.py::ended_marker": {
+      "group": "B",
+      "why": "helper computing ended-marker file path"
+    },
+    "packages/arguspilot/gov/turns.py::questions": {
+      "group": "B",
+      "why": "filtered wrapper over records()"
+    },
+    "packages/arguspilot/gov/wiring.py::land_facts": {
+      "group": "C",
+      "why": "superseded land-facts collector; closure_complete():697 replaced it with gov/land_facts.read()"
+    },
+    "packages/arguspilot/host_api_table.py::check_or_raise": {
+      "group": "B",
+      "why": "filter helper over check()"
+    },
+    "packages/arguspilot/host_instances.py::instance_id": {
+      "group": "B",
+      "why": "alias property/method for self.server_id"
+    },
+    "packages/arguspilot/host_instances.py::masked": {
+      "group": "B",
+      "why": "redacted dict helper (no bearer)"
+    },
+    "packages/arguspilot/jira_adapter.py::comment_body": {
+      "group": "B",
+      "why": "this scan's own hit; the reader's pass does not name it"
+    },
+    "packages/arguspilot/jira_adapter.py::key_line": {
+      "group": "B",
+      "why": "formatting helper"
+    },
+    "packages/arguspilot/jira_adapter.py::moved_since": {
+      "group": "FALSE_POSITIVE",
+      "why": "called via getattr(adapter, 'moved_since') at core/remote_writes.py:810,1153,1187"
+    },
+    "packages/arguspilot/jira_plan.py::acli": {
+      "group": "B",
+      "why": "this scan's own hit; the reader's pass does not name it"
+    },
+    "packages/arguspilot/live_conformance.py::test_the_live_adapter_speaks_the_frozen_surface": {
+      "group": "B",
+      "why": "this scan's own hit; the reader's pass does not name it"
+    },
+    "packages/arguspilot/owner_lines.py::acts_of": {
+      "group": "B",
+      "why": "multi-comment wrapper over acts_in()"
+    },
+    "packages/arguspilot/owner_lines.py::newest": {
+      "group": "B",
+      "why": "filter helper over acts"
+    },
+    "packages/arguspilot/perf_claim.py::script_digest": {
+      "group": "B",
+      "why": "digest helper matching definitional script hashing"
+    },
+    "packages/arguspilot/session_host.py::bootstrap": {
+      "group": "A",
+      "why": ""
+    },
+    "packages/arguspilot/session_host.py::idle": {
+      "group": "B",
+      "why": "this scan's own hit; the reader's pass does not name it"
+    },
+    "packages/arguspilot/session_host.py::lane_view": {
+      "group": "B",
+      "why": "this scan's own hit; the reader's pass does not name it"
+    },
+    "packages/arguspilot/session_host.py::meta": {
+      "group": "B",
+      "why": "this scan's own hit; the reader's pass does not name it"
+    },
+    "packages/arguspilot/session_host.py::steer": {
+      "group": "A",
+      "why": ""
+    },
+    "packages/arguspilot/session_host.py::unknown": {
+      "group": "B",
+      "why": "this scan's own hit; the reader's pass does not name it"
+    }
   }
- }
 }
