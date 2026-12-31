@@ -304,5 +304,41 @@ class M3OtherRepo(TickCase):
         self.assertEqual(refused[0]["subject"], "manifest", refused[0])
 
 
+def renamed_manifest():
+    """The receipt with S2's text moved to a path of the owner's own."""
+    rows, blobs = manifest_parts()
+    renamed = {}
+    for entry in rows["scopes"]:
+        source = entry["file"]
+        path = ("docs/g0/renamed/S2-alt.md" if entry["id"] == "S2" else source)
+        renamed[path] = blobs[source]
+    body = dict(rows)
+    body["scopes"] = [dict(entry, file=("docs/g0/renamed/S2-alt.md"
+                                        if entry["id"] == "S2" else entry["file"]))
+                      for entry in rows["scopes"]]
+    raw = (json.dumps(body, indent=2) + "\n").encode("utf-8")
+    renamed[MANIFEST] = raw
+    return body, renamed
+
+
+class M4Files(TickCase):
+    """M-4: the scope documents are read at the paths the pinned manifest names."""
+
+    def test_a_scope_at_another_path_is_read_where_the_manifest_puts_it(self):
+        _body, blobs = renamed_manifest()
+        self.seed_base(blobs)
+        import hosts
+        host = hosts.GitHubHost(platform_double.github(self.state_doc), REPO)
+        ledger = ledger_module.Ledger(conn=self.conn)
+        import grant_register
+        register = grant_register.AuthorityRegister(ledger)
+        record = g0_pin.pin(ledger, register, host, gov_kit.TARGET["repo"],
+                            BASE_REF, self.checkout_sha)
+        self.assertEqual(record["rulings"], 9, record)
+        report = self.run_tick()
+        self.assertEqual(self.refused(report), [], report.dispatch)
+        self.assertEqual(self.started(report), ["t-1"], report.dispatch)
+
+
 if __name__ == "__main__":
     unittest.main()

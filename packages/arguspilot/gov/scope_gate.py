@@ -135,16 +135,23 @@ def _unpinned(governor, target, cache):
     return answer
 
 
-def _documents(host, ref, scope_ids, cache):
-    """{scope id: (text, why)} at one ref, read once per base per tick."""
+def _documents(host, ref, scope_ids, cache, files=None):
+    """{scope id: (text, why)} at one ref, read once per base per tick.
+
+    The path is the pinned manifest's own (`pin["files"]`); the twelve standard
+    paths are the fallback for an import from before the manifest's paths were
+    stored, so an owner's manifest that names another path is read where it
+    says (M-4).
+    """
     key = ("scope_docs", ref)
     if isinstance(cache, dict):
         held = cache.get(key)
         if isinstance(held, dict):
             return held
+    files = files if isinstance(files, dict) else {}
     out = {}
     for scope_id in scope_ids:
-        path = SCOPE_PATH % (scope_id,)
+        path = str(files.get(scope_id) or SCOPE_PATH % (scope_id,))
         try:
             text = host.read_blob(ref, path)
         except Exception as exc:               # noqa: BLE001 - unknown
@@ -214,7 +221,8 @@ def scope_drift(governor, target, register, cache=None, report=None):
         return (SCOPE_UNREAD, "base",
                 "the target states no base ref to read the scope documents at, "
                 "or the governor has no code host")
-    documents = _documents(host, ref, sorted(scopes), cache)
+    documents = _documents(host, ref, sorted(scopes), cache,
+                           pin.get("files") or {})
     for scope_id in sorted(scopes):
         text, why = documents.get(scope_id, (None, "no read"))
         if text is None:

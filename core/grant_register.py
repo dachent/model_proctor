@@ -493,7 +493,10 @@ def _pin_row(conn, row, call):
                     f"empty answer")
     return {"id": row["id"], "repo": row["repo"], "ref": row["ref"],
             "sha": row["sha"], "pusher": row["pusher"],
-            "scopes": dict(scopes), "ruling_hashes": dict(rulings)}
+            "scopes": dict(scopes), "ruling_hashes": dict(rulings),
+            # M-4: the path each scope text was read from; {} for an import
+            # from before the paths were stored, and the gate falls back then
+            "files": dict(payload.get("files") or {})}
 
 
 #: Forms that are never an approval, whatever they name, with their own code.
