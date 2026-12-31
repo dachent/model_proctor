@@ -160,6 +160,70 @@ def _not_found(exc):
         getattr(exc, "code", None) == ifc.KEY_LOOKUP_MISSING
 
 
+def _exists(host, ref):
+    """The held answer when the host does not hold `ref`, or None.
+
+    A 404 for the ref itself is the host stating that the branch is not there
+    -- not that the branch holds no manifest. The two answers differ (doubt
+    about the base versus a stated absence of the path), so the ref resolves
+    before its path history is read.
+    """
+    read = getattr(host, "read_head", None)
+    if not callable(read):
+        return None
+    try:
+        read(str(ref))
+    except Exception as exc:                   # noqa: BLE001 - absence or doubt
+        if _not_found(exc):
+            return ("held", "the ref %r does not exist at the host: a store "
+                            "with no G0 pin cannot tell whether it holds the "
+                            "owner's manifest" % (ref,))
+        return ("held", "the ref %r cannot be read (%s): a store with no G0 "
+                        "pin cannot tell whether it holds the owner's manifest"
+                        % (ref, getattr(exc, "code", None)
+                           or type(exc).__name__))
+    return None
+
+
+def _tip(host, ref):
+    """The manifest at `ref`'s tip: held when there, free when stated absent."""
+    try:
+        host.read_blob(str(ref), MANIFEST)
+    except Exception as exc:                   # noqa: BLE001 - absence or doubt
+        if _not_found(exc):
+            return ("free", "the store holds no G0 pin and %s holds no %s at "
+                            "its tip: no scope text was approved, and the "
+                            "store's rulings alone judge" % (ref, MANIFEST))
+        return ("held", "%s at %r cannot be read (%s): a store with no G0 pin "
+                        "cannot tell whether the base holds the owner's "
+                        "manifest" % (MANIFEST, ref,
+                                      getattr(exc, "code", None) or
+                                      type(exc).__name__))
+    return ("held", "%s at %r holds the owner's G0 manifest and the store holds "
+                    "no pin: the scopes are not approved here until the pin is "
+                    "imported (scripts/pin_g0.py)" % (MANIFEST, ref))
+
+
+def at_tip(host, ref):
+    """("held"|"free", detail): the protected base's manifest, at its tip.
+
+    The scope gate's second question (AUT-2 R24): `main`, the base the owner's
+    pin is taken from (`scripts/pin_g0.py`). It is read at the tip -- the base
+    the project stands on now, one read -- after the target's own base's
+    history was free; the history read is the target's own base question
+    (`unpinned`), once per head per tick.
+    """
+    if host is None or not str(ref or "").strip():
+        # C-4 (n120): a store that cannot look is held, not free
+        return ("held", "the store holds no G0 pin and no code host or ref is "
+                        "stated, so whether the protected base holds the "
+                        "owner's manifest cannot be read")
+    doubt = _exists(host, ref)
+    if doubt is not None:
+        return doubt
+    return _tip(host, str(ref))
+
+
 def unpinned(host, ref):
     """("held"|"free", detail): the base's manifest, when the store holds no pin.
 
@@ -177,6 +241,9 @@ def unpinned(host, ref):
         return ("held", "the store holds no G0 pin and the target states no code "
                         "host or no base ref, so whether the base holds the "
                         "owner's manifest cannot be read")
+    doubt = _exists(host, ref)
+    if doubt is not None:
+        return doubt
     history = getattr(host, "first_commit_with_path", None)
     if callable(history):
         try:
@@ -196,18 +263,4 @@ def unpinned(host, ref):
                         "store holds no pin: the scopes are not approved here "
                         "until the pin is imported (scripts/pin_g0.py)"
                         % (MANIFEST, sha, ref))
-    try:
-        host.read_blob(str(ref), MANIFEST)
-    except Exception as exc:                   # noqa: BLE001 - absence or doubt
-        if _not_found(exc):
-            return ("free", "the store holds no G0 pin and %s holds no %s: no "
-                            "scope text was approved, and the store's rulings "
-                            "alone judge" % (ref, MANIFEST))
-        return ("held", "%s at %r cannot be read (%s): a store with no G0 pin "
-                        "cannot tell whether the base holds the owner's "
-                        "manifest" % (MANIFEST, ref,
-                                      getattr(exc, "code", None) or
-                                      type(exc).__name__))
-    return ("held", "%s at %r holds the owner's G0 manifest and the store holds "
-                    "no pin: the scopes are not approved here until the pin is "
-                    "imported (scripts/pin_g0.py)" % (MANIFEST, ref))
+    return _tip(host, str(ref))

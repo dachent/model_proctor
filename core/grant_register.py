@@ -468,9 +468,14 @@ def _pin_of(conn, call):
 
 
 def _pin_row(conn, row, call):
+    # AA-4: the newest import event is the pin's latest statement. A legacy
+    # import (written before the event carried the paths and the ruling
+    # hashes) is filled in by a second import event; reading the oldest would
+    # answer the pin without what the fill-in added, while the ledger's own
+    # readers (`manifest_files`, `manifest_rulings`) already read the newest.
     events = _readable(conn, "SELECT payload FROM events WHERE "
                              "entity_type='manifest' AND entity_id=? AND "
-                             "kind='import' ORDER BY seq LIMIT 1",
+                             "kind='import' ORDER BY seq DESC LIMIT 1",
                        (row["id"],), call)
     if not events:
         _refuse(call, ifc.SCHEMA_REFUSED,

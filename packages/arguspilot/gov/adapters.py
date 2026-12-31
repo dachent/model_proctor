@@ -204,6 +204,25 @@ def _platform_repo(transport):
     return slug or "example/repo"
 
 
+def project_source(config, options=None):
+    """The project's file or object, chosen where every adapter chooses it.
+
+    The family's block (`config["adapters"]`) may name `project` beside its
+    other options; the configuration's top-level key is the fallback (the one
+    `gov/wiring.py` names). One function, so a reader outside the adapters --
+    `scripts/pin_g0.py`'s protected base -- cannot read another block than the
+    adapters do.
+    """
+    config = config or {}
+    options = dict(options or {})
+    family = config.get("adapters")
+    if isinstance(family, dict) and family.get("project") is not None:
+        return family["project"]
+    if options.get("project") is not None:
+        return options["project"]
+    return config.get("project")
+
+
 def code_host(config, options=None):
     """The family's code host alone: the G0 pin's reader (AUT-2 R21, R24).
 
@@ -238,8 +257,9 @@ def code_host(config, options=None):
                              "%r is not an adapter family; known: %s"
                              % (family, list(TABLE)))
     _only(options, OPTIONS, "kimi-code")
-    if options.get("project") is None and config.get("project") is not None:
-        options["project"] = config["project"]
+    # the family's block may name the project beside its options; the top-level
+    # key is the fallback, read by the one function every adapter uses (`AA-3`)
+    options["project"] = project_source(config, options)
     if options.get("project_sha256") is None \
             and config.get("project_sha256") is not None:
         options["project_sha256"] = config["project_sha256"]
@@ -471,21 +491,33 @@ def _kimi_code(*, conn=None, leases=None, config=None, wait=None, options=None,
     _only(options, OPTIONS, "kimi-code")
     want = frozenset(PARTS) if want is None else want
     # the governor's configuration names the project once (`project`, the key
-    # `gov/wiring.py` reads); the family block may name it too, and the top-level
-    # key is the one both read
-    if options.get("project") is None and config.get("project") is not None:
-        options["project"] = config["project"]
+    # `gov/wiring.py` reads); the family block may name it too, and the block is
+    # read where the other adapters read it (`project_source`, AA-3)
+    options["project"] = project_source(config, options)
     if options.get("project_sha256") is None             and config.get("project_sha256") is not None:
         options["project_sha256"] = config["project_sha256"]
     project = _project(config or {}, options)
-    # the machine's mapping is checked at start: a profile no command answers is
-    # refused here, once, and no value outlives the check
+    # the machine's mapping is checked at start: a profile the parts this call
+    # builds do not use is not resolved, so an offline recovery of one side
+    # does not fail because the other side's command is down (AB-3)
     profiles = _profiles(options.get("credential_profiles"))
     if profiles:
-        try:
-            _resolve_once(profiles)
-        except ifc.InterfaceRefused as exc:
-            raise AdapterRefused("build", exc.code, exc.detail) from None
+        needed = set()
+        if "tracker" in want:
+            name = options.get("tracker_credential_profile")
+            if isinstance(name, str) and name:
+                needed.add(name)
+        if "code_host" in want:
+            name = options.get("credential_profile")
+            if isinstance(name, str) and name:
+                needed.add(name)
+        chosen = {name: profiles[name] for name in sorted(needed)
+                  if name in profiles}
+        if chosen:
+            try:
+                _resolve_once(chosen)
+            except ifc.InterfaceRefused as exc:
+                raise AdapterRefused("build", exc.code, exc.detail) from None
     words = statuses(project)
     tracker = _tracker(project, words, options) if "tracker" in want else None
     code_host = (_code_host(project, options) if "code_host" in want else None)

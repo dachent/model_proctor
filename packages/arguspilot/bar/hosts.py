@@ -1242,6 +1242,9 @@ class GitHubHost(RestHost):
 
     def lookup_by_key(self, intent_key):
         key = _text(intent_key, "lookup_by_key", "intent_key")
+        pushed = self._branch_found(key)
+        if pushed is not None:
+            return pushed
         findings = approval.findings_parts(key)
         if findings is not None:
             return self._findings_found(key, findings[0], findings[1])
@@ -1252,14 +1255,43 @@ class GitHubHost(RestHost):
                          % (self.repo, quote('"%s"' % key)),
                          call="lookup_by_key")
         items = body.get("items") or ()
-        for one in items:
-            text = "%s\n%s" % (one.get("title") or "", one.get("body") or "")
-            if key in text:
-                return ifc.Found(key=key, remote_id=str(one.get("number")),
-                                 kind=("pr" if one.get("pull_request")
-                                       else "issue"))
+        carrying = [one for one in items
+                    if key in "%s\n%s" % (one.get("title") or "",
+                                          one.get("body") or "")]
+        if len(carrying) > 1:
+            _refuse("lookup_by_key", ifc.DUPLICATE_EVENT,
+                    "%d pull requests carry %s: an adoption needs exactly one"
+                    % (len(carrying), key))
+        if carrying:
+            one = carrying[0]
+            return ifc.Found(key=key, remote_id=str(one.get("number")),
+                             kind=("pr" if one.get("pull_request") else "issue"))
         _refuse("lookup_by_key", ifc.KEY_LOOKUP_MISSING,
                 "%r: no hit carries the key" % key)
+
+    def _branch_found(self, key):
+        """The branch a `bvh:push:` key names, its head as the identity."""
+        import remote_writes
+        if not key.startswith(remote_writes.PUSH_KEY):
+            return None
+        branch = key[len(remote_writes.PUSH_KEY):]
+        try:
+            head = self.read_head(branch)
+        except NotThere:
+            _refuse("lookup_by_key", ifc.KEY_LOOKUP_MISSING,
+                    "%r: no branch carries the key" % key)
+        return ifc.Found(
+            key=key, remote_id=branch, kind="branch",
+            body_hash=hashlib.sha256(head.encode("utf-8")).hexdigest())
+
+    def principal_account(self):
+        """The account our writes go as: the caller the platform names."""
+        body = self.json("GET", "/user", call="principal_account")
+        account = self._account(body)
+        if not account.id:
+            _refuse("principal_account", ifc.ADAPTER_UNKNOWN,
+                    "the platform states no account for the caller")
+        return account.id
 
     def _approval_found(self, key, bar):
         """Our verdict at this head, as the platform itself states it (r16).
@@ -2385,6 +2417,9 @@ class BitbucketHost(RestHost):
 
     def lookup_by_key(self, intent_key):
         key = _text(intent_key, "lookup_by_key", "intent_key")
+        pushed = self._branch_found(key)
+        if pushed is not None:
+            return pushed
         findings = approval.findings_parts(key)
         if findings is not None:
             return self._findings_found(key, findings[0], findings[1])
@@ -2394,14 +2429,39 @@ class BitbucketHost(RestHost):
         body = self.json("GET", "%s/pullrequests?q=%s&pagelen=10"
                          % (self.api, quote('description ~ "%s"' % key)),
                          call="lookup_by_key")
-        for one in body.get("values") or ():
-            text = "%s\n%s" % (one.get("title") or "",
-                               one.get("description") or "")
-            if key in text:
-                return ifc.Found(key=key, remote_id=str(one.get("id")),
-                                 kind=("merge" if str(one.get("state") or "").upper() == "MERGED" else "pr"))
+        carrying = [one for one in body.get("values") or ()
+                    if key in "%s\n%s" % (one.get("title") or "",
+                                          one.get("description") or "")]
+        if len(carrying) > 1:
+            _refuse("lookup_by_key", ifc.DUPLICATE_EVENT,
+                    "%d pull requests carry %s: an adoption needs exactly one"
+                    % (len(carrying), key))
+        if carrying:
+            one = carrying[0]
+            return ifc.Found(key=key, remote_id=str(one.get("id")),
+                             kind=("merge" if str(one.get("state") or "").upper()
+                                   == "MERGED" else "pr"))
         _refuse("lookup_by_key", ifc.KEY_LOOKUP_MISSING,
                 "%r: no hit carries the key" % key)
+
+    def _branch_found(self, key):
+        """The branch a `bvh:push:` key names, its head as the identity."""
+        import remote_writes
+        if not key.startswith(remote_writes.PUSH_KEY):
+            return None
+        branch = key[len(remote_writes.PUSH_KEY):]
+        try:
+            head = self.read_head(branch)
+        except NotThere:
+            _refuse("lookup_by_key", ifc.KEY_LOOKUP_MISSING,
+                    "%r: no branch carries the key" % key)
+        return ifc.Found(
+            key=key, remote_id=branch, kind="branch",
+            body_hash=hashlib.sha256(head.encode("utf-8")).hexdigest())
+
+    def principal_account(self):
+        """The account our writes go as: the caller the platform names."""
+        return self.identity()
 
     def identity(self, call="lookup_by_key"):
         """The account this host writes as: the stated one, else the platform's own."""
