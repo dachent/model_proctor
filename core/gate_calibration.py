@@ -279,6 +279,12 @@ def evaluate(record, base_dir=None):
                     detail=f"the corpus states no gate {gate!r} over {gate_file}")
     held = {one["artifact_id"]: one for one in samples}
     folder = os.path.dirname(os.path.abspath(corpus_path))
+    # L-1: the calibration's counts are the **measured** verdict against the
+    # platform's, not the record's `local` column. A known miss (the platform
+    # rejected what the gate passes) counts as missed even when the corpus's
+    # `local_expected` and the record both claim the gate rejects it.
+    measured_counts = {"samples": len(samples), "agreed_accepted": 0,
+                       "agreed_rejected": 0, "missed": 0, "false_positive": 0}
     for case in [one for one in cases if one["gate"] == gate]:
         one = held.pop(case["id"], None)
         if one is None:
@@ -311,12 +317,42 @@ def evaluate(record, base_dir=None):
                         detail=f"{case['id']}: the corpus fixes "
                                f"{case['local_expected']!r}; the gate answers "
                                f"{measured!r}")
+        if measured == case["platform"]:
+            key = ("agreed_accepted" if measured == "accepted"
+                   else "agreed_rejected")
+            measured_counts[key] += 1
+        elif measured == "accepted":
+            measured_counts["missed"] += 1
+        else:
+            measured_counts["false_positive"] += 1
     if held:
         return dict(unbound, code="calibration_unmeasured_sample",
                     detail="the record holds sample(s) the corpus does not state: "
                            + ", ".join(sorted(held)))
+    if measured_counts["missed"]:
+        return {"gate": gate, "blocking": True, "calibrated": False,
+                "code": "calibration_missed_rejection",
+                "detail": f"the gate accepted {measured_counts['missed']} "
+                          f"sample(s) the platform rejected",
+                "counts": measured_counts}
+    if measured_counts["false_positive"]:
+        return {"gate": gate, "blocking": True, "calibrated": False,
+                "code": "calibration_false_positive",
+                "detail": f"the gate rejected {measured_counts['false_positive']} "
+                          f"sample(s) the platform accepted",
+                "counts": measured_counts}
+    if not measured_counts["agreed_rejected"]:
+        return {"gate": gate, "blocking": True, "calibrated": False,
+                "code": "calibration_no_rejected_sample",
+                "detail": "no sample the platform rejected, so the check was never "
+                          "shown able to refuse", "counts": measured_counts}
+    if not measured_counts["agreed_accepted"]:
+        return {"gate": gate, "blocking": True, "calibrated": False,
+                "code": "calibration_no_agreement",
+                "detail": "no sample the platform accepted is also accepted "
+                          "locally", "counts": measured_counts}
     return {"gate": gate, "blocking": True, "calibrated": True, "code": None,
-            "detail": "", "counts": counts}
+            "detail": "", "counts": measured_counts}
 
 
 def require_blocking(record, base_dir=None):
