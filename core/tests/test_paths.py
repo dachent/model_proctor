@@ -432,11 +432,13 @@ class DirectWriteProbeTest(PathsEnv):
             self.assertTrue(records[channel]["method"])
 
     def test_channel_probe_never_writes_a_global_file(self):
+        # L-4: the host transports try a file of their own in their home; the
+        # rule files and the install locations are never written at all.
         self.paths.ensure_roots(role=self.paths.ROLE_OWNER)
         records = self.paths.probe_channels()
         for rec in records:
             if rec["channel"].startswith("global-") or rec["channel"] in (
-                    "tools", "pip-user-site", "npm-prefix", "claude", "kimi"):
+                    "tools", "pip-user-site", "npm-prefix"):
                 self.assertFalse(rec["write_attempted"], rec)
 
 

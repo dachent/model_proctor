@@ -127,7 +127,8 @@ def roots(environ=None, overrides=True):
 
     harness = Path((env.get("BVH_ROOT") if overrides else None)
                    or r"C:\Dev\scratch\bvharness")
-    home = Path(env.get("USERPROFILE") or os.path.expanduser("~"))
+    home = Path(env.get("USERPROFILE") or env.get("HOME")
+                or os.path.expanduser("~"))
     scratch = ((env.get("MODEL_PROCTOR_SCRATCH") if overrides else None)
                or _platform_scratch())
     loop_state = ((env.get("MODEL_PROCTOR_LOOP_ROOT") if overrides else None)
@@ -466,33 +467,49 @@ def probe_write_file(path):
     return record
 
 
-def _existing_ancestor(path):
-    current = Path(os.path.abspath(str(path)))
-    while not current.exists() and current.parent != current:
-        current = current.parent
-    return current
+def probe_place(target, channel=None, allowed=True, why=None):
+    """Try one write in the place a channel names, and record what happened.
 
-
-def probe_access(target, channel=None):
-    """Read-only check of a global location: is a write possible for this login?
-
-    No file is created. `os.access(W_OK)` reads the effective access of the
-    existing ancestor (a non-existent final component cannot be a symlink yet).
+    L-4: `os.access` lies on Windows ACLs (it reads the DOS read-only
+    attribute, never the ACEs), so the probe creates a file of its own in the
+    place and removes it: the answer is the write's own. Where the harness
+    never writes the place (`allowed=False`) the answer is `not measured` -- an
+    untried place is not a refused one. Every folder comes from `roots(environ)`,
+    the environment the caller handed in, never from the process's own.
     """
-    ancestor = _existing_ancestor(target)
-    record = {
-        "target": str(target),
-        "operation": "write",
-        "write_attempted": False,
-        "method": f"os.access(W_OK) on {ancestor}; no write attempted",
-    }
+    target = Path(target)
+    record = {"target": str(target), "operation": "write",
+              "write_attempted": False}
     if channel:
         record["channel"] = channel
+    place = target if target.is_dir() else target.parent
+    if not allowed:
+        record.update(outcome="unknown", method="none",
+                      detail="not measured: " + (
+                          why or "the harness never writes this place"))
+        return record
+    if not place.is_dir():
+        record.update(outcome="unknown", method="none",
+                      detail=f"{place} does not exist; nothing was attempted")
+        return record
+    probe = place / (PROBE_PREFIX + uuid.uuid4().hex[:12])
+    record["write_attempted"] = True
     try:
-        record["outcome"] = "possible" if os.access(str(ancestor), os.W_OK) else "refused"
+        probe.write_text("probe", encoding="utf-8")
     except OSError as exc:
-        record["outcome"] = "unknown"
-        record["detail"] = f"{type(exc).__name__}: {exc}"
+        record.update(outcome=_outcome_for(exc), method="write",
+                      detail=f"{type(exc).__name__}: {exc}")
+        return record
+    # The write succeeding IS the answer: the probe is `possible`, even if the
+    # cleanup delete is refused.
+    record.update(outcome="possible", method="write",
+                  detail="the write succeeded; the probe file could not be removed")
+    try:
+        probe.unlink()
+        record.update(outcome="possible", method="write+delete", detail="")
+    except OSError as exc:
+        record.update(detail=f"the write succeeded; the delete was refused: "
+                             f"{type(exc).__name__}: {exc}")
     return record
 
 
@@ -506,7 +523,9 @@ def probe_roots(include_global=True, environ=None):
         records.append(record)
     if include_global:
         for key in _GLOBAL:
-            record = probe_access(table[key])
+            record = probe_place(
+                table[key], allowed=False,
+                why="a global root is the operator's; the harness never writes it")
             record["root"] = key
             records.append(record)
     return records
@@ -535,57 +554,69 @@ def _python_c_write(target):
 def probe_channels(environ=None):
     """The direct-write record per reachable transport (plan 3.1, R21).
 
-    A file write by the Claude host, the Kimi host or `python -c` is the same
-    OS operation under one login, so the executed write probe is `python -c`
-    and the host transports are recorded with a read-only access check, named
-    as such. Nothing global is written.
+    L-4: a probe finds out by doing. The one executed write is `python -c` in
+    scratch; the two host transports are tried with a probe file of their own in
+    the home the environment names, never in the rule file itself. A global rule
+    file, the tools root and the user-global install locations are places the
+    harness never writes, so their answer is `not measured` -- never an
+    `os.access` guess. Every folder comes from `roots(environ)`.
     """
     table = roots(environ)
     records = []
 
     py_target = table["scratch"] / (PROBE_PREFIX + "pyc-" + uuid.uuid4().hex[:12])
     if not table["scratch"].is_dir():
-        py = {"outcome": "unknown", "detail": "scratch root missing; nothing was attempted"}
+        py = {"outcome": "unknown",
+              "detail": "scratch root missing; nothing was attempted",
+              "attempted": False}
     else:
-        py = _python_c_write(py_target)
+        py = dict(_python_c_write(py_target), attempted=True)
     records.append({"channel": "python-c", "target": str(py_target),
                     "operation": "write", "transport": "subprocess",
-                    "write_attempted": True,
+                    "write_attempted": py.get("attempted", True),
                     "method": "python -c write+delete",
                     "outcome": py["outcome"], "detail": py["detail"]})
 
-    for channel, target, why in (
-            ("claude", table["claude_home"] / "CLAUDE.md",
-             "Claude host runs as the same login; python -c is the executed write probe"),
-            ("kimi", table["kimi_home"] / "AGENTS.md",
-             "Kimi host runs as the same login; python -c is the executed write probe"),
-            ("global-claude-md", table["claude_home"] / "CLAUDE.md",
-             "global agent rule file; never written by a probe"),
-            ("global-agents-md", table["kimi_home"] / "AGENTS.md",
-             "global agent rule file; never written by a probe"),
-            ("tools", table["tools"].parent,
-             "global install location; never written by a probe"),
-            ("pip-user-site", _pip_user_site(),
-             "user-global pip location; never installed into"),
-            ("npm-prefix", _npm_prefix(),
-             "user-global npm prefix; never installed into")):
-        record = probe_access(target, channel=channel)
-        record.update(transport="direct file system", detail=why)
+    for channel, target, allowed, why in (
+            ("claude", table["claude_home"] / "CLAUDE.md", True, None),
+            ("kimi", table["kimi_home"] / "AGENTS.md", True, None),
+            ("global-claude-md", table["claude_home"] / "CLAUDE.md", False,
+             "a global agent rule file is never written by a probe"),
+            ("global-agents-md", table["kimi_home"] / "AGENTS.md", False,
+             "a global agent rule file is never written by a probe"),
+            ("tools", table["tools"], False,
+             "a global install location is never written by a probe"),
+            ("pip-user-site", _pip_user_site(environ), False,
+             "a user-global install location is never written by a probe"),
+            ("npm-prefix", _npm_prefix(environ), False,
+             "a user-global install location is never written by a probe")):
+        record = probe_place(target, channel=channel, allowed=allowed, why=why)
+        record["transport"] = "direct file system"
         records.append(record)
     return records
 
 
-def _pip_user_site():
-    try:
-        import site
-        return Path(site.getusersitepackages())
-    except Exception:
-        return Path(os.environ.get("APPDATA", os.path.expanduser("~"))) / "Python"
+def _pip_user_site(environ=None):
+    env = os.environ if environ is None else environ
+    version = "%d%d" % sys.version_info[:2]
+    base = env.get("PYTHONUSERBASE")
+    if base:
+        return Path(base) / ("Python" + version) / "site-packages"
+    appdata = env.get("APPDATA")
+    if appdata:
+        return Path(appdata) / "Python" / ("Python" + version) / "site-packages"
+    home = env.get("USERPROFILE") or env.get("HOME") or ""
+    return Path(home) / "AppData" / "Roaming" / "Python" / (
+        "Python" + version) / "site-packages"
 
 
-def _npm_prefix():
-    appdata = os.environ.get("APPDATA") or str(Path(os.path.expanduser("~")) / "AppData" / "Roaming")
-    return Path(appdata) / "npm"
+def _npm_prefix(environ=None):
+    env = os.environ if environ is None else environ
+    appdata = env.get("APPDATA")
+    if appdata:
+        return Path(appdata) / "npm"
+    home = env.get("USERPROFILE") or env.get("HOME") or ""
+    return Path(home) / "AppData" / "Roaming" / "npm"
 
 
 def agent_rule_files(root=None):

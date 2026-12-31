@@ -328,10 +328,11 @@ def transport_probes(environ=None, at=None):
     r49 (STO-1#2, #3, #4, #6): the shipped command had no caller of
     `paths.probe_channels`, so `python-c`, the Kimi and Claude rule files, the
     tools root, the pip user site and the npm prefix were never probed. One row
-    per transport, with the same three statements as every other channel: the
-    one executed write is `python -c` in scratch (its file removed), everything
-    global is a read-only access check and is named as such. `enforced` is true
-    only for a refused write that was attempted.
+    per transport, with the same three statements as every other channel. L-4:
+    `python -c` in scratch and a probe file of their own in the two host homes
+    are the executed writes (each removed); a rule file or an install location
+    the harness never writes answers `not measured`. `enforced` is true only for
+    a refused write that was attempted.
     """
     rows = []
     for one in paths_module.probe_channels(environ):
@@ -346,7 +347,8 @@ def transport_probes(environ=None, at=None):
             "transport": one.get("transport"), "write_attempted": attempted,
             "outcome": outcome, "method": one.get("method"),
             "read_back": ("the probe file was removed"
-                          if channel == "python-c" and outcome == "possible"
+                          if channel in ("python-c", "claude", "kimi")
+                          and outcome == "possible"
                           else "nothing was created"),
             "detail": one.get("detail") or "", "at": _stamp(at),
             "statements": {
