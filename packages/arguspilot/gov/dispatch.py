@@ -1963,6 +1963,16 @@ def _wake(governor, target, view, reason, stamp, model=None):
                    stamp)
         reasons.consume(governor.store(), conn, target.lane,
                         reason["reason_id"], prompt_id, at=stamp)
+        # a watch is for ONE sleep: this wake — for whatever reason — spends
+        # it, and its pending reason goes with it (GOV-2 R23/R24, AG-6/AG-11).
+        # Each session's own row only, so another session's watch is untouched
+        ok, spent = _guarded("watches %s" % target.lane,
+                             reasons.spend_watches, governor, target.lane,
+                             view.session_id, at=stamp,
+                             why="the lane woke; the watch is spent")
+        record["spent_watches"] = spent if ok else []
+        if not ok:
+            record["spent_detail"] = getattr(spent, "detail", None)
         record["delivery"] = getattr(sent, "detail", "")
         return record
     if state == "not_done":

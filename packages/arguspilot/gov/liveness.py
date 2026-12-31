@@ -186,7 +186,11 @@ def state(*, dependencies=(), watch=None, resumed=(), streak=0, turn=None,
        does not buy an endless run of them. A question after that resume is its
        own stall, answered by GOV-2's standing answer (its streak is bounded);
     3. a question, a claim or empty text — as before;
-    4. normal.
+    4. a live watch with nothing else to answer — the lane sleeps: a watch is
+       the lane's own wait, asked whether or not a dependency is open (AG-4).
+       A watch whose deadline has passed is the wake itself, not a sleep: the
+       turn's go-on and the watch's own reason are one wake (AG-11);
+    5. normal.
 
     A standing hold of the lane's is `turns.lane_state`'s mark: the turn keeps
     this answer for the record and its streaks, and `held_by` says nothing wakes
@@ -229,4 +233,10 @@ def state(*, dependencies=(), watch=None, resumed=(), streak=0, turn=None,
                 "counts": dict((turn or {}).get("counts") or {})}
     if kind == "unreadable":
         return {"state": "unreadable"}
+    if watch is not None and not watch_due([watch], float(now or 0.0)):
+        # a live watch is the lane's own wait: it sleeps the turn whether or
+        # not a dependency is open (GOV-2 R23, AG-4). A watch whose deadline
+        # has passed is the wake itself, not a sleep: the turn's go-on and the
+        # watch's own reason are one wake (AG-11)
+        return {"state": "sleep", "watch": watch, "due": False}
     return {"state": "normal"}
