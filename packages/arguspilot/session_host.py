@@ -1036,6 +1036,18 @@ class SessionHost:
         except SessionHostRefused:
             return None
 
+    def landed(self, sid, prompt_id, *, instance=None):
+        """Did this prompt id land? True, False, or None when the host cannot say.
+
+        The look-up a lost reply already makes (`_prompt_gone`), named as the
+        one **read** a wake's intent is settled by (BD-3): the tick asks it
+        before it judges any turn of that lane, and "cannot say" is `None`, not
+        a guess in either direction.
+        """
+        sid = _text(sid, "landed", "a session")
+        prompt_id = _text(prompt_id, "landed", "a prompt id")
+        return self._prompt_gone(self._instance(instance), sid, prompt_id)
+
     def _restarted(self, inst, sid):
         row = self._row_instance(sid)
         return bool(row) and row != inst.server_id

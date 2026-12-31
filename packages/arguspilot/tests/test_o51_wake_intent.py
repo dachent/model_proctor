@@ -1,0 +1,534 @@
+#!/usr/bin/env python3
+"""The wake's prompt identity and its intent (lane F-33, S4-O51).
+
+The four blockers of `S4-repairs-review-22.md` (BD-1 twice, BD-3 twice), each
+through the real `Governor.tick()` on the kit's fake host — never a helper the
+tick does not call:
+
+| clause | what the node proves |
+|---|---|
+| BD-1a | the prompt id is `gov-` and the digest of the reason's ledger identity: a fixed length, so a 7,500-character watch name is a 68-character prompt id, and two names that clean alike are two ids |
+| BD-1b | the id is written into the reason's row when the reason is enqueued and read from there; a row without one is from an older release and keeps the old formula, so a prompt that landed before the upgrade is recognised and not sent twice |
+| BD-3a | the wake is written down before its prompt (an intent row with its seq) and settled after; the tick settles open intents **before** it scans ended turns, by asking the host whether the prompt id landed — landed counts from the intent's seq, not landed is sent under the same id, unreadable is held, named, and that lane's turn is not judged |
+| BD-3b | a wake spends only the watches armed **before** its intent's seq, at every place that spends (the duplicate-id acknowledgement too); a watch armed later counts in full, and no comparison reads a clock |
+
+The six write points are the reader's own table (sent, rename, wake, consume,
+spend, after), each run with and without a watch armed in the same second as
+the delivery. The `after` row is the completed wake (the table's control): it
+holds at the base too, as the reader's table says.
+
+Run: python -m unittest test_o51_wake_intent -v   (from packages/arguspilot/tests)
+"""
+import contextlib
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+_HERE = Path(__file__).resolve().parent
+_PKG = _HERE.parent
+_REPO = _PKG.parents[1]
+for _path in (_HERE, _PKG, str(_PKG / "gov"), str(_REPO / "core"),
+              str(_REPO / "core" / "tests")):
+    if str(_path) not in sys.path:
+        sys.path.insert(0, str(_path))
+
+import adapter_doubles  # noqa: E402
+import gov_kit  # noqa: E402
+import interfaces as ifc  # noqa: E402
+from gov_kit import GovCase  # noqa: E402
+
+LANE = "s7a/lane-a"
+TICKET = adapter_doubles.TICKET
+NORMAL = "I passed it on; the child carries it."
+#: "gov-" and one SHA-256 digest: the fixed length the id must have (BD-1).
+FIXED = 4 + 64
+
+
+def fold(reason_id):
+    """The id the release before this one gave a reason: the old formula."""
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "-", str(reason_id or ""))
+    return "gov-%s" % (safe or "reason")
+
+
+class Base(GovCase):
+    """The kit's start path and the few reads these nodes need."""
+
+    def start_lane(self, **over):
+        governor = self.governor(**over)
+        report = self.tick(governor)
+        for one in report.dispatch.get("started") or ():
+            if one.get("lane") == LANE:
+                return governor, one["session_id"]
+        raise AssertionError("the lane did not start: %s" % (report.dispatch,))
+
+    def _fresh(self):
+        """A root of this row's own (the table's own idiom)."""
+        roots = gov_kit.Roots(revision=gov_kit.REVISION)
+        self.addCleanup(roots.close)
+        conn = roots.migrated_store()
+        self.addCleanup(conn.close)
+        self.roots, self.conn = roots, conn
+        wt = roots.tmp / "wt"
+        wt.mkdir(parents=True, exist_ok=True)
+        os.environ["BVH_PATH_WT"] = str(wt)
+
+    @staticmethod
+    def stamp(seconds=0):
+        moment = datetime.now(timezone.utc) + timedelta(seconds=seconds)
+        return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def new_turn(self, governor, sid, text=NORMAL, outcome="completed",
+                 error=None, prompt_id=None):
+        """One more turn on the session: end what runs, start and end one."""
+        fake = governor.host.fake
+        one = fake.sessions[sid]
+        if one.get("turn"):
+            fake.finish(sid, "completed")
+        fake._prompt(one, prompt_id or "p-%d" % time.monotonic_ns(),
+                     {"content": [{"type": "text", "text": text}]})
+        fake.finish(sid, outcome, error=error)
+
+    def finish(self, governor, sid, outcome="completed"):
+        governor.host.fake.finish(sid, outcome)
+
+    def arm(self, governor, watch_id, deadline, at=None, sid=None):
+        import reasons as reasons_module
+        return reasons_module.arm_watch(governor.store(), self.conn, LANE,
+                                        watch_id, deadline, at=at, sid=sid)
+
+    def watch_state(self, watch_id, lane=LANE):
+        state = None
+        for row in gov_kit.events(self.conn, "watch"):
+            if str(row["entity_id"]) != lane:
+                continue
+            body = json.loads(row["payload"] or "{}")
+            if body.get("watch_id") == watch_id:
+                state = body.get("state")
+        return state
+
+    def _rows(self, entity, lane=LANE):
+        out = []
+        for row in gov_kit.events(self.conn, entity):
+            if str(row["entity_id"]) != lane:
+                continue
+            try:
+                body = json.loads(row["payload"] or "{}")
+            except ValueError:
+                continue
+            if isinstance(body, dict):
+                out.append(body)
+        return out
+
+    def reasons(self, lane=LANE):
+        return self._rows("wake_reason", lane)
+
+    def wake_rows(self, lane=LANE):
+        return self._rows("wake", lane)
+
+    def prompt_rows(self, lane=LANE, kind=None):
+        return [one for one in self._rows("prompt", lane)
+                if kind is None or one.get("kind") == kind]
+
+    def judgement(self, sid, turn_id):
+        """The turn's own judgement row (`turn_check`), or None."""
+        row = self.conn.execute(
+            "SELECT payload FROM events WHERE id=?",
+            ("turn_check:%s:%s" % (sid, turn_id),)).fetchone()
+        return None if row is None else json.loads(row[0] or "{}")
+
+    def last_effect(self, report, lane=LANE):
+        found = [row for row in (report.turns or {}).get("turns") or ()
+                 if row.get("lane") == lane and row.get("effect")]
+        return found[-1]["effect"] if found else None
+
+    def woken(self, report, lane=None):
+        return [str(one.get("reason_id"))
+                for one in (report.dispatch or {}).get("woken") or ()
+                if lane is None or one.get("lane") == lane]
+
+    def tick_or_crash(self, governor):
+        """One tick; a tick the governor dies in is the crash, not an error here."""
+        try:
+            return governor.run_tick(), None
+        except Exception as exc:               # noqa: BLE001 - the crash is data
+            return getattr(exc, "report", None), exc
+
+    def record_directive(self, governor, text="go on", ticket=TICKET, at=None):
+        """The owner's directive on its own rows (the spool is not in play)."""
+        stamp = at if at is not None else governor.now()
+        number = time.monotonic_ns()
+        ruling = "r-%d" % number
+        self.conn.execute(
+            "INSERT INTO rulings(id, kind, text, text_hash, source_id, "
+            "author_kind, verbatim, created_at) VALUES(?, 'directive', ?, ?, "
+            "?, 'owner', 1, ?)",
+            (ruling, text, hashlib.sha256(text.encode("utf-8")).hexdigest(),
+             "src-%d" % number, stamp))
+        self.conn.execute(
+            "INSERT INTO directives(id, ruling_id, ticket_key, text, "
+            "created_at, written_back_at, written_back_comment_id) "
+            "VALUES(?, ?, ?, ?, ?, ?, 'ticket:comment:1')",
+            ("d-%d" % number, ruling, ticket, text, stamp, stamp))
+        self.conn.commit()
+        return "directive:d-%d" % number
+
+    def lease_id(self, sid):
+        row = self.conn.execute("SELECT lease_id FROM sessions WHERE sid=?",
+                                (sid,)).fetchone()
+        self.assertTrue(row is not None and row["lease_id"],
+                        "the lane's session names no lease")
+        return row["lease_id"]
+
+    def lease_process(self, governor, lease, *, role="child"):
+        """A real live process recorded on a lease, with its creation time."""
+        child = subprocess.Popen(
+            [sys.executable, "-c", "import time\ntime.sleep(120)"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(lambda: (child.kill(), child.wait(timeout=30)))
+        stamp = ifc.process_creation_time(child.pid)
+        self.assertIsNotNone(stamp, "the fixture's creation time is unreadable")
+        governor.leases().add_process(
+            lease, ifc.ProcessIdentity(child.pid, stamp), role=role)
+        return child
+
+    def restarted(self, governor, sid):
+        """A fresh governor on the same ledger, the host's sessions preserved."""
+        fake = governor.host.fake
+        governor.close()
+        fake.start()
+        folder = Path(self.roots.tmp) / "host-ext"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "server.token").write_text(fake.token, encoding="utf-8")
+        record = {"server_id": fake.server_id, "host": "127.0.0.1",
+                  "port": fake.port, "pid": os.getpid(),
+                  "host_version": "2.11.0", "started_at": 1,
+                  "heartbeat_at": int(time.time() * 1000)}
+        (folder / ("%s.json" % fake.server_id)).write_text(
+            json.dumps(record), encoding="utf-8")
+        restarted = self.governor(fake_host=str(folder))
+        self.addCleanup(restarted.close)
+        self.assertEqual(restarted.host.session(sid).session_id, sid,
+                         "the restarted governor did not find the same session")
+        return restarted, fake
+
+    @contextlib.contextmanager
+    def dies_at(self, target, name):
+        real = getattr(target, name)
+
+        def dies(*args, **kwargs):
+            raise RuntimeError("the governor died at %s" % name)
+
+        setattr(target, name, dies)
+        try:
+            yield
+        finally:
+            setattr(target, name, real)
+
+    def _target(self, which):
+        import caps
+        import dispatch as dispatch_module
+        import reasons as reasons_module
+        return {"dispatch": dispatch_module, "reasons": reasons_module,
+                "caps": caps}[which]
+
+    def prompt_id_of(self, reason_id):
+        for body in self.wake_rows():
+            if body.get("reason_id") == reason_id:
+                return body.get("prompt_id")
+        return None
+
+
+class PromptIdentity(Base):
+    """BD-1: a fixed-length id from the reason's ledger identity."""
+
+    def test_a_long_watch_name_is_a_short_prompt_id(self):
+        """A valid 7,500-character watch name: the id must not grow with it."""
+        governor, sid = self.start_lane()
+        name = "雪" * 7500
+        self.arm(governor, name, self.stamp(seconds=2), sid=sid)
+        self.new_turn(governor, sid)
+        sleeping = self.tick(governor)
+        self.assertEqual((self.last_effect(sleeping) or {}).get("kind"),
+                         "watches", sleeping.turns)
+        time.sleep(3)
+        due = self.tick(governor)
+        reason_id = "watch:%s" % name
+        # the prompt's own note is written before the send, so the id is here
+        # whatever the transport did with it
+        notes = self.prompt_rows(kind="wake")
+        self.assertTrue(notes, "the deadline recorded no wake prompt at all")
+        prompt_id = notes[-1].get("prompt_id")
+        self.assertEqual(len(prompt_id), FIXED,
+                         "the prompt id is %d characters, not the fixed %d: "
+                         "%r" % (len(prompt_id), FIXED, str(prompt_id)[:80]))
+        self.assertIn(reason_id, self.woken(due), due.dispatch)
+        self.assertEqual(len(governor.host.fake.turns_for(prompt_id)), 1,
+                         "the long-named watch's deadline woke no host turn")
+
+    def test_two_watch_names_that_clean_alike_are_two_ids(self):
+        """`CI run 1` and `CI-run-1` are one id only if the id is a digest."""
+        governor, sid = self.start_lane()
+        self.arm(governor, "CI run 1", self.stamp(seconds=2), sid=sid)
+        self.new_turn(governor, sid)
+        self.tick(governor)
+        time.sleep(3)
+        first = self.tick(governor)
+        first_id = (self.prompt_rows(kind="wake") or [{}])[-1].get("prompt_id")
+        self.assertIn("watch:CI run 1", self.woken(first), first.dispatch)
+        self.arm(governor, "CI-run-1", self.stamp(seconds=2), sid=sid)
+        self.new_turn(governor, sid)
+        self.tick(governor)
+        time.sleep(3)
+        second = self.tick(governor)
+        second_id = (self.prompt_rows(kind="wake") or [{}])[-1].get("prompt_id")
+        self.assertIn("watch:CI-run-1", self.woken(second), second.dispatch)
+        self.assertTrue(first_id and second_id, self.prompt_rows(kind="wake"))
+        self.assertNotEqual(first_id, second_id,
+                            "two watches that clean alike share one prompt id")
+        self.assertEqual((len(first_id), len(second_id)), (FIXED, FIXED),
+                         "the prompt ids are not the fixed %d characters: %r, "
+                         "%r" % (FIXED, first_id, second_id))
+
+    def test_an_old_row_keeps_the_id_its_prompt_landed_under(self):
+        """The upgrade: a row enqueued before the release that stored an id."""
+        governor, sid = self.start_lane()
+        # the old release's row: a pending reason with no prompt id of its own
+        reason_id = "directive:d-old-1"
+        stamp = governor.now()
+        old = fold(reason_id)
+        self.conn.execute(
+            "INSERT INTO events(id, seq, at, kind, entity_type, entity_id, "
+            "actor, actor_role, payload) VALUES(?, "
+            "(SELECT COALESCE(MAX(seq), 0) + 1 FROM events), ?, 'note', "
+            "'wake_reason', ?, 'governor', 'governor', ?)",
+            ("reason:%s:%s" % (LANE, reason_id), stamp, LANE,
+             json.dumps({"reason_id": reason_id, "kind": "new_input",
+                         "text": "the owner's old directive",
+                         "state": "pending", "at": stamp, "detail": ""})))
+        self.conn.commit()
+        # and the host turn that prompt opened under the old id, before the
+        # upgrade: it landed, and the governor died before its own record
+        self.new_turn(governor, sid, prompt_id=old)
+        report = self.tick(governor)
+        self.assertIn(reason_id, self.woken(report), report.dispatch)
+        fake = governor.host.fake
+        self.assertIsNone(fake.sessions[sid].get("turn"),
+                          "the old row's wake opened a second host turn: %s"
+                          % (fake.sessions[sid],))
+        self.assertEqual(len(fake.turns_for(old)), 1,
+                         "the prompt that landed before the upgrade was not "
+                         "the id the recovery used: %s"
+                         % ([one.get("prompt_id") for one in self.wake_rows()],))
+        self.assertEqual(self.prompt_id_of(reason_id), old,
+                         "the old row was recomputed under the installed "
+                         "release: %s" % (self.wake_rows(),))
+        used = [one for one in self.reasons()
+                if one.get("reason_id") == reason_id and one.get("state") == "used"]
+        self.assertEqual(len(used), 1, self.reasons())
+
+
+class Intent(Base):
+    """BD-3: the intent before the prompt, settled before the scan."""
+
+    #: The reader's table: the last durable action before the death, by label.
+    #: `after` is the completed wake (the table's control), so it is not killed.
+    KILLS = (("sent", "dispatch", "_note_sent"),
+             ("rename", "caps", "rename_slot"),
+             ("wake", "dispatch", "_note_wake"),
+             ("consume", "reasons", "consume"),
+             ("spend", "reasons", "spend_watches"))
+
+    def _sleeping_lane(self):
+        """A lane asleep on a watch, an ended turn judged, and a directive due."""
+        self._fresh()
+        governor, sid = self.start_lane()
+        self.arm(governor, "old", self.stamp(seconds=600), sid=sid)
+        self.new_turn(governor, sid)
+        sleeping = self.tick(governor)
+        self.assertEqual((self.last_effect(sleeping) or {}).get("kind"),
+                         "watches", sleeping.turns)
+        reason_id = self.record_directive(governor)
+        return governor, sid, reason_id
+
+    def _one_boundary(self, label, which, name, rearm):
+        governor, sid, reason_id = self._sleeping_lane()
+        if name is None:                        # the control: the wake completes
+            delivered, _exc = self.tick_or_crash(governor)
+        else:
+            with self.dies_at(self._target(which), name):
+                delivered, _exc = self.tick_or_crash(governor)
+        self.assertIsNotNone(delivered, "%s: the tick left no report" % label)
+        stamp = getattr(delivered, "at", None) or governor.now()
+        if rearm:
+            # a watch armed in the same second as the delivery, after the
+            # intent: it must count in full (the ledger's order decides)
+            self.arm(governor, "later", self.stamp(seconds=2), at=stamp, sid=sid)
+        fake = governor.host.fake
+        if fake.sessions[sid].get("turn"):
+            fake.finish(sid, "completed")
+        prompt_id = self.prompt_id_of(reason_id)
+        if prompt_id is None:
+            # the killed tick never wrote the wake row: the prompt's own note,
+            # written before the send, carries the id it went out under
+            notes = self.prompt_rows(kind="wake")
+            self.assertTrue(notes, "%s: the wake left no prompt note" % label)
+            prompt_id = notes[-1].get("prompt_id")
+        self.assertTrue(prompt_id, "%s: the wake names no prompt id" % label)
+        restarted, fake = self.restarted(governor, sid)
+        settled = self.tick(restarted)
+        wakes = [one for one in self.wake_rows()
+                 if one.get("reason_id") == reason_id]
+        self.assertEqual(len(wakes), 1,
+                         "%s: the reason was woken %d times: %s"
+                         % (label, len(wakes), wakes))
+        self.assertEqual(wakes[0].get("prompt_id"), prompt_id, wakes)
+        self.assertEqual(len(fake.turns_for(prompt_id)), 1,
+                         "%s: the reason did not land exactly once: %s"
+                         % (label, fake.sessions[sid]))
+        if rearm:
+            # arming a watch replaces this session's older ones: the watch
+            # armed after the intent is the one that must count in full
+            self.assertIn(self.watch_state("old"), ("fired", "replaced"),
+                          "%s: the watch before the intent is still armed"
+                          % label)
+        else:
+            self.assertEqual(self.watch_state("old"), "fired",
+                             "%s: the watch armed before the intent still "
+                             "counts" % label)
+        used = [one for one in self.reasons()
+                if one.get("reason_id") == reason_id
+                and one.get("state") == "used"]
+        self.assertEqual(len(used), 1,
+                         "%s: the reason was consumed %d times" % (label, len(used)))
+        effect = (self.last_effect(settled) or {}).get("kind")
+        if rearm:
+            self.assertEqual(effect, "watches",
+                             "%s: the watch armed after the intent did not "
+                             "sleep the ended turn: %s" % (label, settled.turns))
+            self.assertEqual(self.watch_state("later"), "armed",
+                             "%s: the watch armed after the intent was spent "
+                             "early: %s" % (label, self._rows("watch")))
+            time.sleep(3)
+            due = self.tick(restarted)
+            self.assertIn("watch:later", self.woken(due), due.dispatch)
+            if fake.sessions[sid].get("turn"):
+                fake.finish(sid, "completed")
+            quiet = self.tick(restarted)
+            self.assertFalse([one for one in self.woken(quiet)
+                              if one.startswith("watch:")], quiet.dispatch)
+        else:
+            self.assertNotEqual(effect, "watches",
+                                "%s: the old watch slept the ended turn again: "
+                                "%s" % (label, settled.turns))
+            # one reason wakes per tick: the arrived turn's "go on" may be the
+            # next tick's, behind the reason this kill left pending
+            woken_ids = list(self.woken(settled))
+            for _ in range(3):
+                if [one for one in woken_ids if one.startswith("turn:")]:
+                    break
+                if fake.sessions[sid].get("turn"):
+                    fake.finish(sid, "completed")
+                woken_ids.extend(self.woken(self.tick(restarted)))
+            self.assertTrue([one for one in woken_ids
+                             if one.startswith("turn:")],
+                            "%s: the arrived turn was never told to go on "
+                            "once: %s" % (label, woken_ids))
+        if rearm:
+            self.assertIn(self.watch_state("old"), ("fired", "replaced"),
+                          "%s: the old watch was rearmed" % label)
+        else:
+            self.assertEqual(self.watch_state("old"), "fired",
+                             "%s: the old watch was withdrawn or rearmed" % label)
+
+    def test_a_kill_at_every_write_point_of_a_wake_settles_once(self):
+        for label, which, name in self.KILLS:
+            for rearm in (False, True):
+                with self.subTest(boundary=label, rearm=rearm):
+                    self._one_boundary(label, which, name, rearm)
+        for rearm in (False, True):
+            with self.subTest(boundary="after", rearm=rearm):
+                self._one_boundary("after", "dispatch", None, rearm)
+
+    def test_an_open_helper_after_a_crash_gets_its_one_resume(self):
+        """BD-3a: the landed wake is settled before the scan, so no sleep."""
+        self._fresh()
+        governor, sid = self.start_lane()
+        lease = self.lease_id(sid)
+        helper = self.lease_process(governor, lease)
+        self.arm(governor, "old", self.stamp(seconds=600), sid=sid)
+        self.new_turn(governor, sid)
+        sleeping = self.tick(governor)
+        self.assertEqual((self.last_effect(sleeping) or {}).get("kind"),
+                         "watches", sleeping.turns)
+        reason_id = self.record_directive(governor)
+        with self.dies_at(self._target("dispatch"), "_note_sent"):
+            killed, _exc = self.tick_or_crash(governor)
+        self.assertIsNotNone(killed, "the killed tick left no report")
+        fake = governor.host.fake
+        if fake.sessions[sid].get("turn"):
+            fake.finish(sid, "completed")
+        restarted, fake = self.restarted(governor, sid)
+        self.assertIsNone(helper.poll() if helper else None,
+                          "the fixture's helper exited")
+        recovered = self.tick(restarted)
+        effect = self.last_effect(recovered) or {}
+        self.assertEqual(self.watch_state("old"), "fired",
+                         "the wake's spend did not reach the old watch")
+        self.assertEqual(effect.get("kind"), "resume",
+                         "the ended turn slept on the old watch instead of "
+                         "resuming its open dependency: %s" % (recovered.turns,))
+        resumed = {str(one.get("reason_id")) for one in self.reasons()
+                   if str(one.get("reason_id") or "").startswith("dependency:")}
+        self.assertEqual(len(resumed), 1,
+                         "the dependency did not get exactly one resume: %s"
+                         % (self.reasons(),))
+        self.assertIn(list(resumed)[0], self.woken(recovered),
+                      recovered.dispatch)
+        if fake.sessions[sid].get("turn"):
+            fake.finish(sid, "completed")
+        again = self.tick(restarted)
+        still = {str(one.get("reason_id")) for one in self.reasons()
+                 if str(one.get("reason_id") or "").startswith("dependency:")}
+        self.assertEqual(still, resumed,
+                         "the dependency was resumed twice: %s" % (again.turns,))
+        self.assertFalse([one for one in self.woken(again)
+                          if one.startswith("dependency:")], again.dispatch)
+
+    def test_a_wake_that_never_landed_is_sent_once_under_the_same_id(self):
+        """Not landed: the same id, sent by the ordinary wake of that tick."""
+        self._fresh()
+        governor, sid = self.start_lane()
+        self.arm(governor, "old", self.stamp(seconds=600), sid=sid)
+        self.new_turn(governor, sid)
+        self.tick(governor)
+        reason_id = self.record_directive(governor)
+        with self.dies_at(self._target("dispatch"), "_note_prompt"):
+            killed, _exc = self.tick_or_crash(governor)
+        self.assertIsNotNone(killed, "the killed tick left no report")
+        fake = governor.host.fake
+        self.assertIsNone(fake.sessions[sid].get("turn"),
+                          "a prompt went out before its intent was settled")
+        restarted, fake = self.restarted(governor, sid)
+        sent = self.tick(restarted)
+        self.assertIn(reason_id, self.woken(sent), sent.dispatch)
+        prompt_id = self.prompt_id_of(reason_id)
+        self.assertTrue(prompt_id, self.wake_rows())
+        self.assertEqual(len(prompt_id), FIXED, prompt_id)
+        self.assertEqual(len(fake.turns_for(prompt_id)), 1,
+                         "the wake did not land exactly once: %s"
+                         % (fake.sessions[sid],))
+        wakes = [one for one in self.wake_rows()
+                 if one.get("reason_id") == reason_id]
+        self.assertEqual(len(wakes), 1, wakes)
+        self.assertEqual(self.watch_state("old"), "fired", self._rows("watch"))
+
+
+if __name__ == "__main__":
+    unittest.main()

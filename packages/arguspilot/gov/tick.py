@@ -860,15 +860,25 @@ class Governor:
 
         The record is one `turn_check` event per (session, turn); the wake is
         swept from those records, so nothing is woken twice and a kill between
-        the two loses nothing (GOV-2, GOV-3).
+        the two loses nothing (GOV-2, GOV-3). A wake written down before its
+        prompt is settled **first** (BD-3): a tick that finds one open asks the
+        host whether it landed before any turn of that lane is judged.
         """
         import dispatch
         import turns
+        ok, settled = dispatch._guarded("wake intents",
+                                        dispatch.settle_wake_intents, self,
+                                        report, at=report.at)
+        if not ok:
+            report.named.append(settled.as_dict())
+            settled = {"state": "named", "open": [], "named": []}
         ok, answer = dispatch._guarded("turns", turns.turn_end, self, report,
-                                       at=report.at)
+                                       at=report.at,
+                                       unjudged=settled.get("open") or ())
         if not ok:
             report.named.append(answer.as_dict())
-            return {"state": "named", "turns": [], "code": answer.code}
+            answer = {"state": "named", "turns": [], "code": answer.code}
+        answer["wake_intents"] = settled
         return answer
 
     def _asks(self, report):

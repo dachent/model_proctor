@@ -90,9 +90,15 @@ class TurnsRefused(RuntimeError):
 
 
 # -- one pass: the record, then the effect ---------------------------------
-def turn_end(governor, report=None, at=None):
-    """The lanes' last finished turns, recorded once each, then their wakes."""
-    checked = scan(governor, report, at=at)
+def turn_end(governor, report=None, at=None, unjudged=None):
+    """The lanes' last finished turns, recorded once each, then their wakes.
+
+    `unjudged` names the lanes whose wake was written down and not settled yet
+    (`dispatch.settle_wake_intents`): no turn of one is judged this tick (BD-3),
+    so a wake that landed before a death still spends its watches before the
+    scan decides whether the lane sleeps.
+    """
+    checked = scan(governor, report, at=at, unjudged=unjudged)
     woken = wake(governor, report, at=at)
     body = dict(checked)
     body["woken"] = woken
@@ -101,11 +107,17 @@ def turn_end(governor, report=None, at=None):
     return body
 
 
-def scan(governor, report=None, at=None):
-    """The scan: one `turn_check` event per (session, turn), never a second."""
+def scan(governor, report=None, at=None, unjudged=None):
+    """The scan: one `turn_check` event per (session, turn), never a second.
+
+    A lane in `unjudged` is left alone: its wake is written down and not settled
+    (BD-3), and a judgement made before the settlement would read the store as
+    if the wake had not been written down at all.
+    """
     body = {"state": "not_due", "turns": []}
     if governor.host is None:
         return body
+    unsettled = {str(one) for one in (unjudged or ())}
     # the lanes are read here, not from the dispatch's body: the scan runs
     # **before** the dispatch decides, so a turn's own record decides its answer
     import lane_view
@@ -119,6 +131,9 @@ def scan(governor, report=None, at=None):
         return body
     for lane, view in sorted(lanes.items()):
         if not isinstance(view, dict):
+            continue
+        if lane in unsettled:
+            body.setdefault("unsettled", []).append(lane)
             continue
         sid = view.get("session_id")
         if not sid:

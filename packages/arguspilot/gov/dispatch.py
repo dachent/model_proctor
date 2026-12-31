@@ -1859,13 +1859,26 @@ def _wake_with_reason(governor, target, view, stamp, model=None, plan=None):
                 "dropped": collected.get("dropped") or [],
                 "detail": "held: %s" % (held_rows[-1].get("why") or
                                         "a reason the plan does not wake")}
-    waiting = collected.get("due") or []
+    waiting = [one for one in (collected.get("due") or [])
+               if str(one.get("reason_id")) not in _in_flight(conn, target.lane)]
     if not waiting:
         # a lane that has never had its first prompt is due, whatever else is
         # quiet here (X1): the reason carries the start's own prompt id
         first_reason(governor, target.lane, view.session_id, at=stamp)
-        waiting = reasons.due(conn, target.lane, stamp)
+        waiting = [one for one in reasons.due(conn, target.lane, stamp)
+                   if str(one.get("reason_id"))
+                   not in _in_flight(conn, target.lane)]
     if not waiting:
+        in_flight = _in_flight(conn, target.lane)
+        if in_flight:
+            # its wake was written down and not settled: the tick's own settle
+            # could not read the host, and a second send under the same id is
+            # exactly what that intent is for (BD-3)
+            return {"target": target.key, "state": "no_start",
+                    "lane": target.lane, "session_id": view.session_id,
+                    "reason_id": None, "code": ifc.ADAPTER_UNKNOWN,
+                    "detail": "the lane's wake is not settled, so nothing is "
+                              "sent twice: %s" % ", ".join(sorted(in_flight))}
         return {"target": target.key, "state": "no_start", "lane": target.lane,
                 "reason_id": None,
                 "detail": "no reason to wake this lane, so its slot goes back"}
@@ -1911,13 +1924,12 @@ def _wake(governor, target, view, reason, stamp, model=None):
     else:
         slot_key = "%s/%s" % (target.lane, view.session_id)
     lease_id = lease["id"] if lease is not None else ""
-    # the prompt id is the reason's own **ledger identity** — its entity and its
-    # reason id, the row no two reasons share — encoded one to one: never a watch
-    # name cleaned up beside it (BD-1). A reason that carries its own id (the
-    # start's, X1) keeps it, and the encoding is a pure function, so the same
-    # reason after a crash or a restore is the same prompt id.
-    prompt_id = reason.get("prompt_id") or prompt_id_for(
-        "reason:%s:%s" % (target.lane, reason["reason_id"]))
+    # the prompt id is the reason's own **ledger identity**: a fixed-length
+    # digest of it, written into the reason's row when the reason was recorded
+    # and read from there ever after (BD-1). A row from before that release
+    # carries none and keeps the formula it landed under (`reasons.prompt_id`),
+    # so an upgrade recognises the prompt the host already took.
+    prompt_id = reasons.prompt_id(target.lane, reason)
     record = {"target": target.key, "state": "woken", "lane": target.lane,
               "session_id": view.session_id, "reason_id": reason["reason_id"],
               "reason": reason.get("kind"), "prompt_id": prompt_id}
@@ -1940,7 +1952,12 @@ def _wake(governor, target, view, reason, stamp, model=None):
     except lane_order.LaneOrderRefused as exc:
         record.update(state="refused", code=exc.code, detail=exc.detail)
         return record
-    # LED-6: the wake's prompt is in its record before the send (as the start's).
+    # LED-6: the wake's prompt is in its record before the send (as the start's)
+    # and its **intent** is written down before that: what the lane was told is
+    # on the ledger before the host is asked, so a death in between is settled
+    # by the next tick's read of the host, never guessed (BD-3)
+    intent = _open_intent(governor, target.lane, view.session_id, reason,
+                          prompt_id, stamp)
     note = _note_prompt(governor, target.lane, view.session_id, prompt_id,
                         "wake", stamp,
                         order_digest=record.get("order_digest"),
@@ -1965,27 +1982,23 @@ def _wake(governor, target, view, reason, stamp, model=None):
                                  % renamed.detail)
             return record
     if state == "done":
-        _note_wake(governor, target.lane, reason, prompt_id, view.session_id,
-                   stamp)
-        reasons.consume(governor.store(), conn, target.lane,
-                        reason["reason_id"], prompt_id, at=stamp)
-        # a watch is for ONE sleep: this wake — for whatever reason — spends
-        # it, and its pending reason goes with it (GOV-2 R23/R24, AG-6/AG-11).
-        # Each session's own row only, so another session's watch is untouched
-        ok, spent = _guarded("watches %s" % target.lane,
-                             reasons.spend_watches, governor, target.lane,
-                             view.session_id, at=stamp,
-                             why="the lane woke; the watch is spent")
-        record["spent_watches"] = spent if ok else []
-        if not ok:
-            record["spent_detail"] = getattr(spent, "detail", None)
+        landed = _land_wake(governor, intent, stamp)
+        _settle_intent(governor, intent, "landed", stamp)
+        record["spent_watches"] = landed.get("spent") or []
+        if landed.get("spent_failed"):
+            record["spent_detail"] = landed["spent_failed"]
         record["delivery"] = getattr(sent, "detail", "")
         return record
     if state == "not_done":
+        # the host says it did not land: the reason stays pending and the next
+        # tick's ordinary wake sends it under the same id
+        _settle_intent(governor, intent, "not_landed", stamp)
         record.update(state="refused", code=getattr(sent, "code", None)
                       or ifc.ADAPTER_UNKNOWN,
                       detail=getattr(sent, "detail", ""))
         return record
+    # the outcome is unknown: the intent stays open, and the next tick settles
+    # it by asking the host before it judges any turn of this lane (BD-3)
     record.update(state="unresolved", code=getattr(sent, "code", None)
                   or ifc.ADAPTER_UNKNOWN, detail=getattr(sent, "detail", ""))
     return record
@@ -2014,25 +2027,36 @@ def _id_bytes(text):
 
 
 def prompt_id_for(identity):
-    """One prompt id per identity — a reason's ledger row, or a session's start.
+    """One prompt id per identity — a session's start, for ever.
 
     The id is derived from the identity the caller names and not from a name
     cleaned up beside it: the host echoes it back inside a path segment, so every
     character outside `[A-Za-z0-9.-]` is **encoded, never folded**, and no two
-    identities share a prompt id (`_wake` names the reason's ledger row, BD-1).
-    It is a pure function of that identity, so the same reason after a crash or a
-    restore carries the same id — the host answers 40927 for it and the text is
-    never sent twice.
+    identities share a prompt id. It is a pure function of that identity, so the
+    same start after a crash or a restore carries the same id — the host answers
+    40927 for it and the text is never sent twice. A **wake's** id is
+    `reasons.reason_prompt_id`'s fixed-length digest, written into the reason's
+    row (BD-1); this one is the start's, whose identity is bounded by the
+    session id.
     """
     return "gov-%s" % (_id_bytes(identity) or "reason")
 
 
-def _note_wake(governor, lane, reason, prompt_id, sid, at=None):
-    """The wake's own record: one per reason, so the next tick reads it."""
+def _note_wake(governor, lane, reason, prompt_id, sid, at=None,
+               intent_seq=None):
+    """The wake's own record: one per reason, so the next tick reads it.
+
+    `intent_seq` is the seq of the row that wrote the wake down **before** its
+    prompt (`_open_intent`): the wake counts from there, never from when the
+    settlement happened to write this record, so a watch armed between the two
+    counts in full (BD-3).
+    """
     conn = governor.store().connection()
     body = {"reason_id": reason["reason_id"], "kind": reason.get("kind"),
             "prompt_id": prompt_id, "session_id": sid,
             "at": clock.now(at)}
+    if intent_seq is not None:
+        body["intent_seq"] = int(intent_seq)
     revision = governor.store().current_revision(conn, reasons.WAKE, lane)
     try:
         governor.store().append(conn, ifc.Event(
@@ -2042,6 +2066,164 @@ def _note_wake(governor, lane, reason, prompt_id, sid, at=None):
     except ifc.InterfaceRefused:
         pass
     return body
+
+
+#: A wake written down before its prompt (BD-3): one entity per lane, a row when
+#: the wake is intended and a settlement when the host's answer is known. The
+#: tick reads the open ones **before** it scans any ended turn, so a wake that
+#: landed before a death spends its watches before a turn is judged.
+WAKE_INTENT = "wake_intent"
+
+
+def wake_intents(conn, lane=None):
+    """The wake intents not settled yet, latest per (lane, reason), with the seq."""
+    latest = {}
+    for row in conn.execute("SELECT seq, entity_id, payload FROM events WHERE "
+                            "entity_type=? ORDER BY seq", (WAKE_INTENT,)):
+        if lane is not None and str(row["entity_id"]) != str(lane):
+            continue
+        try:
+            body = json.loads(row["payload"] or "{}")
+        except ValueError:
+            continue
+        if not isinstance(body, dict) or not body.get("reason_id"):
+            continue
+        latest[(str(row["entity_id"]), str(body["reason_id"]))] = dict(
+            body, lane=str(row["entity_id"]), seq=int(row["seq"]))
+    return [one for one in latest.values() if one.get("state") == "open"]
+
+
+def _in_flight(conn, lane):
+    """The reason ids whose wake is written down and not settled yet."""
+    return {str(one.get("reason_id")) for one in wake_intents(conn, lane)}
+
+
+def _open_intent(governor, lane, sid, reason, prompt_id, at=None):
+    """Write the wake down before its prompt; the row and the seq it holds."""
+    store = governor.store()
+    conn = store.connection()
+    revision = store.current_revision(conn, WAKE_INTENT, lane)
+    body = {"reason_id": reason["reason_id"], "kind": reason.get("kind"),
+            "prompt_id": prompt_id, "session_id": sid, "lane": lane,
+            "state": "open", "at": clock.now(at)}
+    event_id = "%s:%s:%s:%d" % (WAKE_INTENT, lane, reason["reason_id"],
+                                revision + 1)
+    store.append(conn, ifc.Event(event_id=event_id, kind="state",
+                                 entity_type=WAKE_INTENT, entity_id=lane,
+                                 at=clock.now(at), payload=body), revision)
+    row = conn.execute("SELECT seq FROM events WHERE id=?",
+                       (event_id,)).fetchone()
+    body["seq"] = int(row["seq"]) if row is not None else 0
+    return body
+
+
+def _settle_intent(governor, intent, state, at=None):
+    """The intent's other half: `landed`, or `not_landed` (BD-3)."""
+    store = governor.store()
+    conn = store.connection()
+    lane = intent["lane"]
+    revision = store.current_revision(conn, WAKE_INTENT, lane)
+    body = {"reason_id": intent["reason_id"], "prompt_id": intent["prompt_id"],
+            "session_id": intent.get("session_id"), "lane": lane,
+            "state": state, "intent_seq": int(intent.get("seq") or 0),
+            "at": clock.now(at)}
+    event_id = "%s:%s:%s:%s:%d" % (WAKE_INTENT, lane, intent["reason_id"],
+                                   state, revision + 1)
+    try:
+        store.append(conn, ifc.Event(event_id=event_id, kind="state",
+                                     entity_type=WAKE_INTENT, entity_id=lane,
+                                     at=clock.now(at), payload=body), revision)
+    except ifc.InterfaceRefused as exc:
+        if exc.code != ifc.DUPLICATE_EVENT:
+            raise
+    return body
+
+
+def _land_wake(governor, intent, at=None):
+    """The wake landed: its row, its reason used, and the watches it spends.
+
+    The row names the **intent's** seq; the spend takes only the watches armed
+    before it, so a watch armed after the wake was written down — even in the
+    same second, even while this row was still unwritten — counts in full
+    (BD-3). A fresh acknowledgement and a duplicate one take the same path.
+    """
+    lane, sid = intent["lane"], intent.get("session_id")
+    _note_wake(governor, lane, intent, intent["prompt_id"], sid, at,
+               intent_seq=intent.get("seq"))
+    reasons.consume(governor.store(), governor.store().connection(), lane,
+                    intent["reason_id"], intent["prompt_id"], at=at)
+    ok, spent = _guarded("watches %s" % lane, reasons.spend_watches, governor,
+                         lane, sid, at=at, before=intent.get("seq"),
+                         why="the lane woke; the watch is spent")
+    return {"spent": spent if ok else [],
+            "spent_failed": None if ok else getattr(spent, "detail", None)}
+
+
+def _landed(governor, sid, prompt_id):
+    """Did this prompt id land? "landed", "not_landed", or None (unreadable)."""
+    host = getattr(governor, "host", None)
+    ask = getattr(host, "landed", None)
+    if host is None or not sid or not prompt_id or not callable(ask):
+        return None
+    try:
+        seen = ask(sid, prompt_id)
+    except Exception:                          # noqa: BLE001 - unreadable is held
+        return None
+    if seen is False:
+        return "landed"
+    if seen is True:
+        return "not_landed"
+    return None
+
+
+def settle_wake_intents(governor, report=None, at=None):
+    """Settle every open wake intent, before the scan judges any turn (BD-3).
+
+    An intent is written before its prompt and settled after. A tick that finds
+    one open asks the host by the prompt id whether it landed:
+
+    * **landed** — the wake counts from the **intent's** seq (`_land_wake`): the
+      watches armed before it are spent and a watch armed after it counts in
+      full, whatever the acknowledgement said and however long the restart took;
+    * **not landed** — settled as such: the reason stays pending and this tick's
+      ordinary wake sends it under the same id;
+    * **unreadable** — the intent stays open, the tick names it, and no turn of
+      that lane is judged until it is settled (the scan is told by `open`).
+
+    A session that is closed or missing cannot run the prompt and cannot be
+    asked: its intent settles as not landed, so a lane is not held by a session
+    that no longer exists.
+    """
+    conn = governor.store().connection()
+    landed_rows, not_landed, opened, named = [], [], [], []
+    for intent in wake_intents(conn):
+        lane, sid = intent["lane"], intent.get("session_id")
+        row = conn.execute("SELECT state FROM sessions WHERE sid=?",
+                           (sid,)).fetchone() if sid else None
+        gone = row is None or str(row["state"] or "") in ("closed", "missing")
+        answer = None if gone else _landed(governor, sid, intent["prompt_id"])
+        if answer == "landed":
+            _land_wake(governor, intent, at)
+            _settle_intent(governor, intent, "landed", at)
+            landed_rows.append({"lane": lane, "reason_id": intent["reason_id"],
+                                "prompt_id": intent["prompt_id"],
+                                "intent_seq": intent.get("seq")})
+            continue
+        if answer == "not_landed" or gone:
+            _settle_intent(governor, intent, "not_landed", at)
+            not_landed.append({"lane": lane, "reason_id": intent["reason_id"]})
+            continue
+        opened.append(lane)
+        one = {"lane": lane, "reason_id": intent["reason_id"],
+               "prompt_id": intent["prompt_id"], "code": ifc.ADAPTER_UNKNOWN,
+               "why": "the host cannot say whether the wake landed; no turn of "
+                      "the lane is judged until it is settled"}
+        named.append(one)
+        if report is not None:
+            report.named.append(one)
+    return {"state": "settled" if (landed_rows or not_landed) else "open",
+            "landed": landed_rows, "not_landed": not_landed,
+            "open": opened, "named": named}
 
 
 def _settle(governor, lane, view, stamp, report=None):
