@@ -133,22 +133,84 @@ assert CODE_HOST_KINDS < set(KIND_TABLE), "every kind it names is a write kind"
 #: there). A write whose key starts with one is settled there whatever its kind.
 CODE_HOST_KEY_PREFIXES = ("bvh:bar-approve",)
 
+#: The key families that **spell the write kind in the key itself**. A tracker
+#: answers the same `Found.kind` ("comment") for a page, a comment and a prompt,
+#: so the one act that writes a row from a read (an adoption, LED-4) takes the
+#: kind from here where the key carries one and from `OBJECT_KINDS` otherwise.
+#: The findings list and the bar's approval share a prefix and are two writes.
+KEY_KINDS = (
+    ("bvh:bar-approve:findings:", "status_write"),
+    ("bvh:bar-approve", "approval"),
+    ("bvh:pr-open:", "pr_open"),
+    ("bvh:page:", "page"),
+    ("bvh:field:", "field_write"),
+    ("bvh:publish-", "plan_publish"),
+    ("bvh:s6-done:", "status_write"),
+    ("bvh:anchor-", "anchor_post"),
+)
 
-def adapter_of(intent):
-    """Which side an intent's object stands on: `"code_host"` or `"tracker"`.
 
-    The intent's **own key** decides first, then its kind, because a kind alone
-    cannot tell: `status_write` is a check on a code host (the bar's findings) and
-    a transition on a tracker (r17). The intent row carries no adapter column (the
-    schema is frozen), so its key is the record of where it was written.
+def kind_for_key(key):
+    """The write kind a key's own family names, or None when it names none."""
+    text = str(key or "")
+    for stem, kind in KEY_KINDS:
+        if stem.endswith(":") or stem.endswith("-"):
+            if text.startswith(stem):
+                return kind
+        elif (text == stem or text.startswith(stem + ":")
+              or text.startswith(stem + "-")):
+            return kind
+    return None
+
+
+#: The write kind each `Found.kind` reports, per side — the inverse of
+#: `KIND_TABLE`. "comment" is the one word several write kinds share, so a key
+#: family settles it (`kind_for_key`); these are what an object's own kind can.
+OBJECT_KINDS = {
+    "tracker": {"comment": "comment", "plan": "plan_publish",
+                "transition": "status_write", "field": "field_write",
+                "custody": "custody_export"},
+    "code_host": {"pr": "pr_open", "merge": "pr_merge",
+                  "approval": "approval", "branch": "push",
+                  "check": "status_write", "comment": "comment",
+                  "plan": "plan_publish", "field": "field_write",
+                  "custody": "custody_export"},
+}
+
+
+def _check_object_kinds():
+    for side, column in (("tracker", 0), ("code_host", 1)):
+        for found, kind in OBJECT_KINDS[side].items():
+            assert found in KIND_TABLE[kind][column], (side, found, kind)
+
+
+_check_object_kinds()
+
+
+def side_of(key, kind=""):
+    """Which side an object stands on: `"code_host"` or `"tracker"`.
+
+    The key's own family decides first (an approval and a pull request are on the
+    host whatever kind a caller passes), then the kind, because a kind alone
+    cannot tell: `status_write` is a check on a code host (the bar's findings)
+    and a transition on a tracker. A row carries no adapter column (the schema is
+    frozen), so the key is the record of where it was written.
     """
-    key = str(getattr(intent, "key", "") or "")
+    text = str(key or "")
     for prefix in CODE_HOST_KEY_PREFIXES:
-        if key == prefix or key.startswith(prefix + ":"):
+        if text == prefix or text.startswith(prefix + ":"):
             return "code_host"
-    if str(getattr(intent, "kind", "")) in CODE_HOST_KINDS:
+    family = kind_for_key(text)
+    if family is not None:
+        return "code_host" if family in CODE_HOST_KINDS else "tracker"
+    if str(kind or "") in CODE_HOST_KINDS:
         return "code_host"
     return "tracker"
+
+
+def adapter_of(intent):
+    """Which side an intent's object stands on (`side_of` for a stored row)."""
+    return side_of(getattr(intent, "key", ""), getattr(intent, "kind", ""))
 
 
 REFUSALS = set(ifc.CODES) | set(outbound_gate.CODES)
@@ -1715,14 +1777,14 @@ class RemoteWriter:
                             "may be written again")
 
     # -- send and reconcile -------------------------------------------------
-    def restored(self):
+    def restored(self, call="send"):
         """(unaccepted marker, restored seq, drill) for this store, or Nones."""
         import resume
         try:
             marker = resume.restore_state(self._conn)
         except Exception as exc:
             raise RemoteWriteRefused(
-                "send", getattr(exc, "code", None) or ifc.SCHEMA_REFUSED,
+                call, getattr(exc, "code", None) or ifc.SCHEMA_REFUSED,
                 f"the restore marker cannot be read: {type(exc).__name__}: {exc}"
             ) from None
         if marker.get("state") in (None, "none"):
@@ -2349,6 +2411,15 @@ class RemoteWriter:
         It never sends anything, and it refuses a key with no object, two
         objects, an object whose content hash was not read, and a key that
         already has a row: a guess is not an adoption.
+
+        What is taken in is an object **our own account wrote** (LED-4#0: the
+        account the adapter is authenticated as), the object **the ticket lists
+        and the key finds are the same** one (id and content), and the stored
+        kind is **the kind of the write** — the key's own family where the
+        object's kind cannot tell them apart — so the honest repeat of that write
+        finds its row confirmed. A code host is read through its own fields where
+        it states no content hash (a pull request's number and branch), and a
+        store whose restore has not been accepted adopts nothing (`send`'s rule).
         """
         self._require_gated(adapter, "adopt")
         key = _text(key, "adopt", "key")
@@ -2358,10 +2429,132 @@ class RemoteWriter:
         if not key.startswith(KEY_PREFIX) or len(key) == len(KEY_PREFIX):
             raise RemoteWriteRefused("adopt", ifc.INTENT_KEY_REQUIRED,
                                      f"a key is {KEY_PREFIX}<intent id>")
+        if key.startswith(ANCHOR_KEY_PREFIX):
+            raise RemoteWriteRefused(
+                "adopt", ifc.POLICY_REFUSED,
+                "an anchor comment belongs to anchor.py; it has no intent row on "
+                "this path, and nothing is adopted")
         if self.intent_by_key(key) is not None:
             raise RemoteWriteRefused(
                 "adopt", ifc.REQUEST_ID_REUSED,
                 f"the key {key} already has a row; nothing is adopted")
+        unaccepted, _seq, drill = self.restored("adopt")
+        if unaccepted is not None:
+            raise RemoteWriteRefused(
+                "adopt", ifc.POLICY_REFUSED,
+                f"the store holds a restore that has not been accepted "
+                f"({drill}): nothing is adopted from it. accept_restore records "
+                f"the act, then reconcile and adopt settle what is there")
+        family = kind_for_key(key)
+        host = isinstance(adapter, outbound_gate.GatedCodeHost)
+        if host:
+            read = self._adopt_host(adapter, key, ticket, family)
+        else:
+            read = self._adopt_tracker(adapter, key, ticket, family)
+        kind, digest, remote_id, target, ticket_key, note = read
+        if side_of(key, kind) != ("code_host" if host else "tracker"):
+            raise RemoteWriteRefused(
+                "adopt", ifc.ADAPTER_UNKNOWN,
+                f"the key {key} names a {kind} whose object does not stand on "
+                f"this adapter: nothing is adopted")
+        intent_id = key[len(KEY_PREFIX):]
+        placement = ("comment:last-line"
+                     if kind in ("comment", "page", "status_write",
+                                 "plan_publish", "approval")
+                     else "object:body")
+        intent = Intent(intent_id=intent_id, key=key, kind=kind,
+                        state="CONFIRMED", target=target,
+                        key_placement=placement, ticket_key=ticket_key,
+                        run_id=None, body_hash=digest, body_ref=None,
+                        created_by=actor, created_at=self._now())
+        read_back = f"adopted by {actor}: {reason}" + (f"; {note}" if note else "")
+        # the row, its result and the act's event are one unit: a kill between
+        # them would leave a row no event vouches for (r6, v6)
+        import ledger as ledger_module
+        store = ledger_module.Ledger(conn=self._conn)
+        with self._writing("adopt") as conn:
+            if conn.execute("SELECT 1 FROM remote_write_intents WHERE key=?",
+                            (key,)).fetchone() is not None:
+                raise RemoteWriteRefused(
+                    "adopt", ifc.REQUEST_ID_REUSED,
+                    f"the key {key} was claimed by another writer: nothing is "
+                    f"adopted")
+            conn.execute(
+                "INSERT INTO remote_write_intents(intent_id, key, kind, state, "
+                "target, key_placement, ticket_key, run_id, body_hash, "
+                "body_ref, created_by, created_at) VALUES(?, ?, ?, 'WRITTEN', "
+                "?, ?, ?, NULL, ?, NULL, ?, ?)",
+                (intent_id, key, kind, target, intent.key_placement, ticket_key,
+                 digest, actor, intent.created_at))
+            conn.execute(
+                "INSERT INTO remote_write_results(intent_id, outcome, "
+                "remote_id, read_back, body_hash, written_at, confirmed_at, "
+                "reconcile_seq) VALUES(?, 'LANDED', ?, ?, ?, ?, ?, 0)",
+                (intent_id, remote_id, read_back, digest, intent.created_at,
+                 intent.created_at))
+            changed = conn.execute(
+                "UPDATE remote_write_intents SET state='CONFIRMED' WHERE "
+                "intent_id=? AND state='WRITTEN'", (intent_id,))
+            if changed.rowcount != 1:
+                raise RemoteWriteRefused(
+                    "adopt", ifc.ILLEGAL_TRANSITION,
+                    "the row moved under the adoption; nothing is adopted")
+            revision = store.current_revision(conn, "remote_write", intent_id)
+            store.append(conn, ifc.Event(
+                event_id="adopt:%s:1" % intent_id, kind="decision",
+                entity_type="remote_write", entity_id=intent_id,
+                at=intent.created_at,
+                payload={"action": "adopt", "key": key, "ticket": ticket,
+                         "actor": actor, "reason": reason, "kind": kind,
+                         "remote_id": remote_id}),
+                revision)
+        return intent
+
+    def _key_object(self, adapter, key):
+        """The object the key alone finds, or a typed refusal."""
+        try:
+            found = adapter.lookup_by_key(key)
+        except ifc.InterfaceRefused as exc:
+            raise RemoteWriteRefused(
+                "adopt", ifc.KEY_LOOKUP_MISSING if exc.code ==
+                ifc.KEY_LOOKUP_MISSING else ifc.ADAPTER_UNKNOWN,
+                f"the lookup answered {exc.code}: nothing is adopted") from None
+        except Exception as exc:
+            raise RemoteWriteRefused(
+                "adopt", ifc.ADAPTER_UNKNOWN,
+                f"the lookup failed ({type(exc).__name__}): nothing is "
+                f"adopted") from None
+        if getattr(found, "key", None) != key:
+            raise RemoteWriteRefused(
+                "adopt", ifc.ADAPTER_UNKNOWN,
+                "the lookup answered another key: nothing is adopted")
+        return found
+
+    @staticmethod
+    def _object_kind(found, adapter, family):
+        """The write kind of the object found: the key's family or its own kind."""
+        side = ("code_host"
+                if isinstance(adapter, outbound_gate.GatedCodeHost) else "tracker")
+        found_kind = str(getattr(found, "kind", "") or "")
+        mapped = OBJECT_KINDS[side].get(found_kind)
+        if mapped is None:
+            raise RemoteWriteRefused(
+                "adopt", ifc.ADAPTER_UNKNOWN,
+                f"the key finds an object of kind {found_kind!r}, which no write "
+                f"of this build makes: nothing is adopted")
+        if family is not None:
+            kinds, _uses_listing = _expected(family, adapter)
+            if found_kind not in kinds:
+                raise RemoteWriteRefused(
+                    "adopt", ifc.ADAPTER_UNKNOWN,
+                    f"the key names a {family!r} and the object it finds is "
+                    f"{found_kind!r}: they are not the same write, so nothing is "
+                    f"adopted")
+            return family
+        return mapped
+
+    def _adopt_tracker(self, adapter, key, ticket, family):
+        """A tracker adoption: the ticket's listing, its author, the key's object."""
         reader = getattr(adapter, "read_comments", None)
         try:
             listing = reader(ticket) if callable(reader) else None
@@ -2381,22 +2574,15 @@ class RemoteWriter:
                 f"{len(carrying)} objects carry {key} on {ticket}; an adoption "
                 f"needs exactly one: delete all but one on the tracker, then "
                 f"reconcile")
-        try:
-            found = adapter.lookup_by_key(key)
-        except ifc.InterfaceRefused as exc:
-            raise RemoteWriteRefused(
-                "adopt", ifc.KEY_LOOKUP_MISSING if exc.code ==
-                ifc.KEY_LOOKUP_MISSING else ifc.ADAPTER_UNKNOWN,
-                f"the lookup answered {exc.code}: nothing is adopted") from None
-        except Exception as exc:
+        listed = carrying[0]
+        listed_id = str(getattr(listed, "comment_id", "") or "")
+        found = self._key_object(adapter, key)
+        if str(getattr(found, "remote_id", "")) != listed_id:
             raise RemoteWriteRefused(
                 "adopt", ifc.ADAPTER_UNKNOWN,
-                f"the lookup failed ({type(exc).__name__}): nothing is "
-                f"adopted") from None
-        if getattr(found, "key", None) != key:
-            raise RemoteWriteRefused(
-                "adopt", ifc.ADAPTER_UNKNOWN,
-                "the lookup answered another key: nothing is adopted")
+                f"{ticket} lists {listed_id or 'an object'} for {key} and the "
+                f"key finds {getattr(found, 'remote_id', None) or 'none'}: they "
+                f"are not the same object, so nothing is adopted")
         digest = getattr(found, "body_hash", None)
         if not digest:
             raise RemoteWriteRefused(
@@ -2404,53 +2590,123 @@ class RemoteWriter:
                 "the object was found but its content hash was not read: an "
                 "adoption needs the content to tell this object from another, "
                 "so the adapter must deliver body_hash, and nothing is adopted")
-        kind = getattr(found, "kind", None)
-        kind = kind if kind in KINDS else "comment"
-        intent_id = key[len(KEY_PREFIX):]
-        intent = Intent(intent_id=intent_id, key=key, kind=kind,
-                        state="CONFIRMED", target=ticket,
-                        key_placement="comment:last-line", ticket_key=ticket,
-                        run_id=None, body_hash=digest, body_ref=None,
-                        created_by=actor, created_at=self._now())
-        # the row, its result and the act's event are one unit: a kill between
-        # them would leave a row no event vouches for (r6, v6)
-        import ledger as ledger_module
-        store = ledger_module.Ledger(conn=self._conn)
-        with self._writing("adopt") as conn:
-            if conn.execute("SELECT 1 FROM remote_write_intents WHERE key=?",
-                            (key,)).fetchone() is not None:
+        own = self._own_account(adapter)
+        if not own:
+            raise RemoteWriteRefused(
+                "adopt", ifc.ADAPTER_UNKNOWN,
+                f"the account these writes go as cannot be read, so whether "
+                f"{listed_id or 'the object'} on {ticket} is ours cannot be "
+                f"told: nothing is adopted")
+        author = str(getattr(listed, "author_id", "") or "").strip()
+        if not author:
+            raise RemoteWriteRefused(
+                "adopt", ifc.ADAPTER_UNKNOWN,
+                f"{listed_id or 'the object'} on {ticket} states no author, so "
+                f"whether it is ours cannot be told: nothing is adopted")
+        if author.casefold() != own.casefold():
+            raise RemoteWriteRefused(
+                "adopt", ifc.POLICY_REFUSED,
+                f"{listed_id or 'the object'} on {ticket} was written by "
+                f"{author!r}, not by the account these writes go as ({own!r}): "
+                f"only our own account's object is taken in")
+        kind = self._object_kind(found, adapter, family)
+        # a field write's hash is of the field's value, never of its note (T6),
+        # so its id is the identity; every other kind's hash is the object's
+        if kind != "field_write" and not self._same_body(
+                adapter, ticket, key, listed, found):
+            raise RemoteWriteRefused(
+                "adopt", ifc.ADAPTER_UNKNOWN,
+                f"the object {listed_id} on {ticket} and the object the key "
+                f"finds are not the same content: nothing is adopted")
+        return (kind, str(digest), str(found.remote_id), ticket, ticket, "")
+
+    def _same_body(self, adapter, ticket, key, listed, found):
+        """Is the listed object the found one, by the content it states?
+
+        The adapter's own read of the ticket (`lookup_on`, when it has one) is
+        the comparison the platform itself makes; without it, the listing's body
+        is hashed here — the same bytes the adapter hashed for the key.
+        """
+        reader = getattr(adapter, "lookup_on", None)
+        if callable(reader):
+            try:
+                on = reader(ticket, key)
+            except Exception:                  # noqa: BLE001 - not the same thing
+                return False
+            return (getattr(on, "remote_id", None) == getattr(found, "remote_id",
+                                                              None)
+                    and getattr(on, "body_hash", None) == getattr(
+                        found, "body_hash", None))
+        return body_hash(getattr(listed, "body", None) or "") == getattr(
+            found, "body_hash", None)
+
+    def _adopt_host(self, adapter, key, ticket, family):
+        """A code host adoption: the number's own object, then the key's, one.
+
+        The host names an object by a number (`--ticket`), and states a pull
+        request's content by its fields — its number, its head branch, its base
+        — never by a body hash. Where it states a hash (an approval, the
+        findings list) the hash is the identity; where it does not, the fields it
+        does state are, and the row's hash is of them, so nothing here claims a
+        content the host never gave.
+        """
+        text = str(ticket or "").strip()
+        if not text.isdigit() or int(text) <= 0:
+            raise RemoteWriteRefused(
+                "adopt", ifc.ARGUMENT_MISSING,
+                f"a code-host object is named by its number on the host: "
+                f"{ticket!r} is not one")
+        number = int(text)
+        try:
+            view = adapter.pr_state(number)
+        except ifc.InterfaceRefused as exc:
+            raise RemoteWriteRefused(
+                "adopt", ifc.ADAPTER_UNKNOWN,
+                f"{number} cannot be read ({exc.code}): without it the object "
+                f"the key finds cannot be told from another, so nothing is "
+                f"adopted") from None
+        except Exception as exc:
+            raise RemoteWriteRefused(
+                "adopt", ifc.ADAPTER_UNKNOWN,
+                f"{number} cannot be read ({type(exc).__name__}): nothing is "
+                f"adopted") from None
+        found = self._key_object(adapter, key)
+        kind = self._object_kind(found, adapter, family)
+        digest = getattr(found, "body_hash", None)
+        if kind in ("pr_open", "pr_merge"):
+            if str(getattr(found, "remote_id", "")) != str(number):
                 raise RemoteWriteRefused(
-                    "adopt", ifc.REQUEST_ID_REUSED,
-                    f"the key {key} was claimed by another writer: nothing is "
-                    f"adopted")
-            conn.execute(
-                "INSERT INTO remote_write_intents(intent_id, key, kind, state, "
-                "target, key_placement, ticket_key, run_id, body_hash, "
-                "body_ref, created_by, created_at) VALUES(?, ?, ?, 'WRITTEN', "
-                "?, ?, ?, NULL, ?, NULL, ?, ?)",
-                (intent_id, key, kind, ticket, intent.key_placement, ticket,
-                 digest, actor, intent.created_at))
-            conn.execute(
-                "INSERT INTO remote_write_results(intent_id, outcome, "
-                "remote_id, read_back, body_hash, written_at, confirmed_at, "
-                "reconcile_seq) VALUES(?, 'LANDED', ?, ?, ?, ?, ?, 0)",
-                (intent_id, getattr(found, "remote_id", None),
-                 f"adopted by {actor}: {reason}", digest, intent.created_at,
-                 intent.created_at))
-            changed = conn.execute(
-                "UPDATE remote_write_intents SET state='CONFIRMED' WHERE "
-                "intent_id=? AND state='WRITTEN'", (intent_id,))
-            if changed.rowcount != 1:
+                    "adopt", ifc.ADAPTER_UNKNOWN,
+                    f"{number} and the object the key finds "
+                    f"({getattr(found, 'remote_id', None) or 'none'}) are not "
+                    f"the same pull request: nothing is adopted")
+            branch = str(getattr(view, "head_ref", "") or "").strip()
+            if not branch:
                 raise RemoteWriteRefused(
-                    "adopt", ifc.ILLEGAL_TRANSITION,
-                    "the row moved under the adoption; nothing is adopted")
-            revision = store.current_revision(conn, "remote_write", intent_id)
-            store.append(conn, ifc.Event(
-                event_id="adopt:%s:1" % intent_id, kind="decision",
-                entity_type="remote_write", entity_id=intent_id,
-                at=intent.created_at,
-                payload={"action": "adopt", "key": key, "ticket": ticket,
-                         "actor": actor, "reason": reason,
-                         "remote_id": getattr(found, "remote_id", None)}),
-                revision)
-        return intent
+                    "adopt", ifc.ADAPTER_UNKNOWN,
+                    f"the host states no head branch for {number}: a pull "
+                    f"request is found by its number and its branch, and nothing "
+                    f"is adopted")
+            if not digest:
+                digest = body_hash(f"pull request {number} on {branch}")
+                note = (f"the host states no content hash: pull request "
+                        f"{number} on {branch} is the identity it gives")
+            else:
+                note = f"pull request {number} on {branch}"
+            return (kind, str(digest), str(number), str(number), branch, note)
+        if not digest:
+            raise RemoteWriteRefused(
+                "adopt", ifc.ADAPTER_UNKNOWN,
+                f"the host found the {kind} for {key} but stated no content "
+                f"hash, and this kind's identity is its hash: nothing is "
+                f"adopted")
+        if kind == "push":
+            if str(getattr(found, "remote_id", "")) != text:
+                raise RemoteWriteRefused(
+                    "adopt", ifc.ADAPTER_UNKNOWN,
+                    f"{text} and the branch the key finds are not the same: "
+                    f"nothing is adopted")
+            return (kind, str(digest), str(found.remote_id), text, None, "")
+        # an approval and the findings check stand on the pull request the key
+        # itself names; `ops.adopt` has compared that number with --ticket
+        return (kind, str(digest), str(found.remote_id), str(number), None, "")

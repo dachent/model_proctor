@@ -270,6 +270,40 @@ def newest_scope_ruling(register, ticket):
     return row
 
 
+def disputed_ruling(register, ticket):
+    """(ruling, relay_a, relay_b) when a ruling this ticket depends on is disputed.
+
+    AUT-2 R23: the work that depends on a ruling is held when two relays on it
+    differ. A ticket depends on its newest owner scope ruling and on the ruling
+    every directive of the ticket names (`record_directive`), read from the
+    register's own rows: no new field. The register's own `conflicts` name the two
+    relays; a register that cannot be read raises, and the caller holds the work.
+    """
+    rulings = []
+    try:
+        newest = newest_scope_ruling(register, ticket)
+    except ScopeRefused as exc:
+        if exc.code != SCOPE_RULING_MISSING:
+            raise
+        newest = None
+    if newest is not None and newest["id"] not in rulings:
+        rulings.append(newest["id"])
+    for one in register.directives(ticket) or ():
+        ruling = (one.get("ruling_id") if isinstance(one, dict)
+                  else getattr(one, "ruling_id", None))
+        if isinstance(ruling, str) and ruling and ruling not in rulings:
+            rulings.append(ruling)
+    for ruling in rulings:
+        if not register.relay_conflict_for(ruling):
+            continue
+        rows = [row for row in (register.conflicts(open_only=True) or ())
+                if isinstance(row, dict) and row.get("ruling_claimed") == ruling]
+        first = rows[0] if rows else {}
+        return (ruling, str(first.get("relay_a") or ""),
+                str(first.get("relay_b") or ""))
+    return None
+
+
 def _ruling_row(register, ruling_id):
     """One ruling row, read on the register's own connection (a read only)."""
     if not isinstance(ruling_id, str) or not ruling_id.strip():

@@ -16,6 +16,7 @@ is a thin name over code that exists:
 | `backup` | `gov/backups.hour` — the tick's own backup, taken now |
 | `restore` | `state_service.init_lock` + `core/backup.restore` (its drill, its verify-after) |
 | `accept-restore` | `core/anchor.accept_restored` over the withheld post the store itself recorded |
+| `adopt` | `RemoteWriter.adopt` over an object the restore forgot (read by its key; nothing sent) |
 | `settle` | `RemoteWriter.reconcile` over a **recorded** lookup — no live call, ever |
 
 Three of those answer a question the store keeps for the operator. `restore` and
@@ -69,6 +70,7 @@ import anchor as anchor_module  # noqa: E402
 import backup as backup_module  # noqa: E402
 import outbound_gate  # noqa: E402
 import remote_writes  # noqa: E402
+from gov import adapters as adapters_module  # noqa: E402
 from gov import backups as backups_module  # noqa: E402
 from gov import probes as probes_module  # noqa: E402
 
@@ -76,8 +78,9 @@ INTERFACE = "Ops"
 CONTROLS = ("ctl-s9-init-config",)
 SCHEMA = "bvh.ops/1"
 VERBS = ("init", "status", "reconcile", "next", "doctor", "pause", "resume",
-         "cancel", "export-evidence", "backup", "restore", "accept-restore",
-         "settle", "probes", "revision", "close-finding")
+         "cancel", "relay", "resolve", "export-evidence", "backup",
+         "restore", "accept-restore", "adopt", "settle", "probes", "revision",
+         "close-finding")
 READER_ROLE = "reader"
 DEFAULT_SID = "ops"
 LOOKUP_SCHEMA = "bvh.lookup/1"
@@ -765,6 +768,159 @@ def accept_restore(state_root, *, actor, reason, db_path=None, now=None,
                     "stated, not proven, and the governor pages it once")}
 
 
+def _key_number(key):
+    """The pull request a code-host key names, from its own grammar, or None.
+
+    Two families on the host name their number in the key: the bar's approval
+    (`bar.approval.KEY_SHAPE`) and its findings list (`bar.hosts.FINDINGS_KEY`).
+    The number is the object's ticket, and the one the command must be given.
+    """
+    try:
+        from bar import approval as approval_module
+        from bar import hosts as hosts_module
+    except Exception:                              # noqa: BLE001 - no grammar
+        return None
+    parsed = approval_module.parse_key(str(key or ""))
+    if parsed is not None:
+        return parsed.number
+    hit = hosts_module.FINDINGS_KEY.match(str(key or ""))
+    if hit is not None:
+        return int(hit.group(1))
+    return None
+
+
+def adopt(state_root, *, config_path, key, ticket, actor, reason, db_path=None,
+          now=None, holder="ops-adopt"):
+    """Record an object a restore forgot, by its key, writing nothing remote.
+
+    The act is the writer's own (`RemoteWriter.adopt`): it reads the object
+    again by its key and refuses one that is not our account's, one the ticket
+    does not list, one whose content hash was not read, two objects and a key
+    that already has a row, and a store whose restore has not been accepted;
+    one unit writes the intent and the result from what was read. It never
+    sends. The store is written, so it takes the same lock a restore does:
+    refused while a governor holds it.
+
+    Only the adapter the key needs is built (`adapters.build(only=...)`): a
+    tracker key builds no code host and no session host — an offline recovery
+    does not wait for a desktop host — and a code-host key builds only the
+    host. The repo is the first target's, or, in an install's config that names
+    no targets, the project's `code.repo`; the page policy is the tick's own
+    (`config["policy"]` first, then the first target's).
+    """
+    root = _state(state_root)
+    db = Path(db_path) if db_path else root / "control.db"
+    if not config_path:
+        raise OpsRefused("adopt", "config_required",
+                         "an adoption builds the tick's tracker and policy from "
+                         "the governor config (--config)")
+    try:
+        config = json.loads(Path(config_path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise OpsRefused("adopt", "config_invalid",
+                         "%s: %s" % (config_path, type(exc).__name__)) from None
+    if not isinstance(config, dict):
+        raise OpsRefused("adopt", "config_invalid",
+                         "%s is not a JSON object" % (config_path,))
+    if not db.is_file():
+        raise OpsRefused("adopt", "store_missing", "%s is not there" % (db,))
+    # the tick's own two readings (`tick.Governor.repo`, `.page_policy`)
+    targets = config.get("targets")
+    first = targets[0] if isinstance(targets, (list, tuple)) and targets else None
+    first = first if isinstance(first, dict) else {}
+    policy = (config.get("policy") if config.get("policy") is not None
+              else first.get("data_policy"))
+    repo = first.get("repo")
+    if not isinstance(repo, str) or not repo.strip():
+        # an install's config names no targets: the project it names carries
+        # the one repo (CFG-1), and its hash is checked by the same read
+        block = config.get("adapters")
+        block = block if isinstance(block, dict) else None
+        try:
+            project = adapters_module.read_project(config, block)[0]
+        except adapters_module.AdapterRefused:
+            project = None
+        code = (project or {}).get("code")
+        repo = (code or {}).get("repo") if isinstance(code, dict) else None
+    if not isinstance(repo, str) or not repo.strip():
+        raise OpsRefused("adopt", "argument_missing",
+                         "neither the config's first target nor the project it "
+                         "names carries a repo: the writer stands on one repo")
+    side = remote_writes.side_of(key, remote_writes.kind_for_key(key) or "")
+    if side == "code_host":
+        named = _key_number(key)
+        if named is not None and str(named) != str(ticket).strip():
+            raise OpsRefused(
+                "adopt", "request_invalid",
+                "the key names pull request %d and --ticket names %r: they are "
+                "not the same object, and nothing is adopted"
+                % (named, ticket))
+    stated = "%s (stated, not proven)" % (actor,)
+    try:
+        with state_service.init_lock(root, holder, now=now):
+            store = ledger_module.Ledger.open(db)
+            family = None
+            try:
+                conn = store.connection()
+                family = adapters_module.build(config.get("adapters"),
+                                               conn=conn, config=config,
+                                               only=(side,))
+                gate = outbound_gate.OutboundGate(conn=conn, lane="governor",
+                                                  policy=policy)
+                writer = remote_writes.RemoteWriter(
+                    db, lane="governor", policy=policy, repo=repo.strip(),
+                    gate=gate, owner_id="governor")
+                try:
+                    if side == "code_host":
+                        adapter = gate.gated_code_host(family.code_host)
+                    else:
+                        adapter = gate.gated_tracker(family.tracker)
+                    intent = writer.adopt(adapter, key, ticket, stated, reason)
+                    result = writer.result(intent.intent_id)
+                    # under one login the actor is stated, not proven: the one
+                    # event the governor pages (as accept_restore's own does)
+                    with store.unit(conn):
+                        store.append(conn, ifc.Event(
+                            event_id="adoption_unproven:%s:1" % intent.key,
+                            kind="page", entity_type="adoption_unproven",
+                            entity_id=intent.key, at=_now_text(),
+                            payload={"intent": intent.intent_id,
+                                     "key": intent.key,
+                                     "ticket": intent.target,
+                                     "kind": intent.kind, "actor": actor,
+                                     "why": "the actor is stated, not proven; "
+                                            "the governor pages this once"}), 0)
+                finally:
+                    writer.close()
+            finally:
+                if family is not None:
+                    fake = getattr(family.session_host, "fake", None)
+                    if fake is not None:
+                        try:
+                            fake.stop()
+                        except Exception:          # noqa: BLE001 - closing anyway
+                            pass
+                store.close()
+    except adapters_module.AdapterRefused as exc:
+        raise OpsRefused("adopt", exc.code, exc.detail) from None
+    except outbound_gate.OutboundGateRefused as exc:
+        raise OpsRefused("adopt", exc.code, exc.reason) from None
+    except remote_writes.RemoteWriteRefused as exc:
+        raise OpsRefused("adopt", exc.code, exc.detail) from None
+    except ifc.InterfaceRefused as exc:
+        raise OpsRefused("adopt", exc.code, exc.detail) from None
+    except state_schema.SchemaRefused as exc:
+        raise OpsRefused("adopt", exc.code, exc.detail) from None
+    return {"schema": SCHEMA, "verb": "adopt", "key": intent.key,
+            "ticket": intent.target, "state": intent.state,
+            "intent": intent.intent_id, "kind": intent.kind,
+            "body_hash": intent.body_hash,
+            "remote_id": getattr(result, "remote_id", None),
+            "actor": actor, "actor_proven": False,
+            "why": ("read again by its key and recorded; nothing was sent; the "
+                    "actor is stated, not proven")}
+
+
 def revision(state_root, *, ticket=None, db_path=None):
     """The register revision a spool request must carry, read from the ledger.
 
@@ -807,15 +963,25 @@ def revision(state_root, *, ticket=None, db_path=None):
             "register_revision": value, "door": "reader"}
 
 
+SPOOL_VERBS = ("pause", "resume", "cancel", "relay", "resolve")
+
+
 def submit(state_root, verb, *, sid=DEFAULT_SID, scope=None, ticket=None,
-           revision=0, spool_root=None):
-    """pause, resume and cancel are spool requests; the governor applies them."""
-    if verb not in ("pause", "resume", "cancel"):
+           revision=0, spool_root=None, payload=None):
+    """The spool verbs are requests; the governor is the only applier.
+
+    `relay` and `resolve` carry their own fields (AUT-2 R23): the relay's ruling,
+    sequence number and words; the resolution's conflict, holding side, owner
+    source and reason.
+    """
+    if verb not in SPOOL_VERBS:
         raise OpsRefused("submit", "request_invalid",
                          "%r is not a spool verb" % (verb,))
     root = _state(state_root)
     spool = Path(spool_root) if spool_root else root / "spool"
-    payload = {"scope": scope} if scope else {}
+    payload = dict(payload or ())
+    if scope:
+        payload["scope"] = scope
     request = _request(verb, sid=sid, ticket=ticket, payload=payload,
                        revision=revision)
     path = state_service.write_request(spool, request)
@@ -900,6 +1066,7 @@ def main(argv=None):
     parser.add_argument("--sid", default=DEFAULT_SID)
     parser.add_argument("--tickets", default="")
     parser.add_argument("--ticket")
+    parser.add_argument("--key")
     parser.add_argument("--scope")
     parser.add_argument("--config")
     parser.add_argument("--revision", type=int, default=0)
@@ -916,6 +1083,13 @@ def main(argv=None):
     parser.add_argument("--roots-json")
     parser.add_argument("--no-stop", action="store_true")
     parser.add_argument("--reason")
+    parser.add_argument("--ruling")
+    parser.add_argument("--seq", type=int)
+    parser.add_argument("--text")
+    parser.add_argument("--session-name", dest="session_name")
+    parser.add_argument("--conflict")
+    parser.add_argument("--holds")
+    parser.add_argument("--source")
     args = parser.parse_args(argv)
     try:
         if args.verb == "init":
@@ -953,6 +1127,16 @@ def main(argv=None):
             answer = accept_restore(args.state, actor=args.actor,
                                     reason=args.reason, db_path=args.db,
                                     now=args.now)
+        elif args.verb == "adopt":
+            if not args.key or not args.ticket or not args.actor \
+                    or not args.reason:
+                raise OpsRefused("adopt", "argument_missing",
+                                 "an adoption names its key (--key), its ticket "
+                                 "(--ticket), its actor (--actor) and its "
+                                 "reason (--reason)")
+            answer = adopt(args.state, config_path=args.config, key=args.key,
+                           ticket=args.ticket, actor=args.actor,
+                           reason=args.reason, db_path=args.db, now=args.now)
         elif args.verb == "probes":
             roots = None
             if args.roots_json:
@@ -976,9 +1160,18 @@ def main(argv=None):
                                    by=args.actor, reason=args.reason,
                                    db_path=args.db)
         else:
+            payload = None
+            if args.verb in ("relay", "resolve"):
+                payload = {name: value for name, value in
+                           (("ruling", args.ruling), ("seq", args.seq),
+                            ("text", args.text), ("session_name", args.session_name),
+                            ("conflict", args.conflict), ("holds", args.holds),
+                            ("source", args.source), ("reason", args.reason))
+                           if value not in (None, "")}
             answer = submit(args.state, args.verb, sid=args.sid,
                             scope=args.scope, ticket=args.ticket,
-                            revision=args.revision, spool_root=args.spool)
+                            revision=args.revision, spool_root=args.spool,
+                            payload=payload)
     except OpsRefused as exc:
         print(json.dumps({"ok": False, "code": exc.code, "verb": args.verb,
                           "detail": exc.detail}, sort_keys=True))
