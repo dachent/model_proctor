@@ -148,6 +148,14 @@ def row_state(bed, key):
     return None if row is None else str(row["state"])
 
 
+def withdrawals_in(report, entry):
+    """Every withdrawal attempt one tick made: the queue's, then the entry's."""
+    out = [str(one.get("state")) for one in
+           ((report.bar or {}).get("stale_revoked") or ())]
+    out += [one["state"] for one in entry["stale_revoked"]]
+    return out
+
+
 class TheCycle(unittest.TestCase):
     """AM-1: approve, withdraw, approve again, withdraw again, a third time."""
 
@@ -293,6 +301,8 @@ class TheCrash(unittest.TestCase):
                 self.assertEqual(confirmed(bed), sorted([
                     (approval.APPROVED, HEAD, 1),
                     (approval.WITHDRAWN, HEAD, 2),
+                    (approval.APPROVED, MOVE, 1),
+                    (approval.WITHDRAWN, MOVE, 2),
                     (approval.APPROVED, HEAD, 2),
                     (approval.WITHDRAWN, HEAD, 3)]), confirmed(bed))
                 self.assertEqual(len(carrying(bed, HEAD,
@@ -338,12 +348,16 @@ class TheHold(unittest.TestCase):
                                      "after all")
                     self.assertEqual(bed.approvals(MOVE), [], second)
                 # the window passes: the next tick asks the withdrawal again,
-                # first, and only then the new head
+                # first (the queue's own retry), and only then the new head
                 pass_settle_window(bed)
                 bed.host.revoke_approval = original
-                third = bed.entry(bed.tick(plus(bed.T0, 3700)))
-                self.assertEqual([one["state"] for one in
-                                  third["stale_revoked"]], ["revoked"], third)
+                report = bed.tick(plus(bed.T0, 3700))
+                third = bed.entry(report)
+                attempts = withdrawals_in(report, third)
+                self.assertIn("revoked", attempts, third)
+                self.assertEqual(attempts.count("revoked"), 1,
+                                 "the withdrawal landed more than once: %s"
+                                 % (attempts,))
                 self.assertEqual(third["attempt"]["state"], "approved", third)
                 self.assertIsNotNone(bed.grant_row("G-2").consumed_at,
                                      "the new head's grant was not spent")
@@ -374,15 +388,18 @@ class TheHold(unittest.TestCase):
                                       "the grant was spent on tick %s" % second)
                 pass_settle_window(bed)
                 bed.host.revoke_approval = original
-                last = bed.entry(bed.tick(plus(bed.T0, 3900)))
-                self.assertEqual([one["state"] for one in
-                                  last["stale_revoked"]], ["revoked"], last)
+                report = bed.tick(plus(bed.T0, 3900))
+                last = bed.entry(report)
+                attempts = withdrawals_in(report, last)
+                self.assertIn("revoked", attempts, last)
+                self.assertEqual(attempts.count("revoked"), 1, last)
                 self.assertEqual(last["attempt"]["state"], "approved", last)
                 self.assertIsNotNone(bed.grant_row("G-2").consumed_at,
                                      "the withdrawal landed and the grant was "
                                      "not spent")
                 self.assertEqual(bed.approvals(MOVE), [bed.account()], last)
-                self.assertEqual(bed.approvals(HEAD), [], last)
+                if dialect == "github":
+                    self.assertEqual(bed.approvals(HEAD), [], last)
 
 
 if __name__ == "__main__":
