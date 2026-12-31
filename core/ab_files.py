@@ -15,6 +15,7 @@ import hashlib
 import json
 import os
 import shutil
+import stat
 from pathlib import Path
 from typing import Any, Dict, List, Sequence, Tuple
 
@@ -63,20 +64,52 @@ def outputs_folder(named: str, report_path) -> Path:
 
 
 SHARED_MARKER = ".bvh-shared-state.json"
-SHARED_RESTORED = ".bvh-restored.json"
 
 
 def _unsafe(reason: str):
     raise AbRefused("state_unsafe", reason)
 
 
+def _is_link(path: Path) -> bool:
+    """A symlink or a junction at this very path — never through it (r81)."""
+    try:
+        status = os.lstat(str(path))
+    except OSError as exc:
+        _unsafe("a step cannot be read, so it cannot be cleared: %s (%s)"
+                % (path, exc))
+    return stat.S_ISLNK(status.st_mode) or bool(
+        getattr(status, "st_reparse_tag", 0))
+
+
+def _walk_links(one: Path, name: str) -> None:
+    """Every path inside the folder, read WITHOUT following: a link inside refuses.
+
+    `Path.rglob` follows a junction on Windows and `islink` does not see one, so
+    a folder the state holds could point anywhere and a restore would delete
+    through it. This walks with `os.scandir` and `entry.is_symlink()`/lstat, so
+    a link or a junction anywhere inside is found before anything is touched.
+    """
+    try:
+        entries = list(os.scandir(str(one)))
+    except OSError as exc:
+        _unsafe("%s cannot be read, so it cannot be cleared: %s (%s)"
+                % (name, one, exc))
+    for entry in entries:
+        here = Path(entry.path)
+        if entry.is_symlink() or _is_link(here):
+            _unsafe("%s holds a link or a junction: %s" % (name, here))
+        if entry.is_dir(follow_symlinks=False):
+            _walk_links(here, name)
+
+
 def _guarded(path: Path, snapshot: Path, repo=None) -> None:
     """Every guard the shared state's folder needs, before anything is touched (AB-1#9).
 
     The state is a folder the run declares: absolute, a real directory, no link
-    or junction in it or on the way, not a drive root, not a home folder or a
-    parent of one, not the repository or a parent of it, and the snapshot
-    outside it both ways.
+    or junction on the way or INSIDE it (or the snapshot), not a drive root, not
+    a home folder or a parent of one, not the repository or a parent of it, not
+    the repository's own `.git`, and the snapshot outside it both ways. A step
+    that cannot be read refuses: an unreadable path is not "no link".
     """
     for name, one in (("the state", path), ("the snapshot", snapshot)):
         if not one.is_absolute():
@@ -88,12 +121,7 @@ def _guarded(path: Path, snapshot: Path, repo=None) -> None:
         if raw == home or raw in home.parents:
             _unsafe("%s is a home folder or a parent of one: %s" % (name, raw))
         for step in (raw, *raw.parents):
-            try:
-                link = os.path.islink(step) or bool(
-                    getattr(os.lstat(step), "st_reparse_tag", 0))
-            except OSError:
-                link = False
-            if link:
+            if _is_link(step):
                 _unsafe("%s has a link or a junction on the way: %s" % (name, step))
     if not path.is_dir():
         _unsafe("the state is not a directory: %s" % path)
@@ -101,9 +129,20 @@ def _guarded(path: Path, snapshot: Path, repo=None) -> None:
         repo = Path(os.path.abspath(str(repo)))
         if path == repo or path in repo.parents:
             _unsafe("the state is the repository or a parent of it: %s" % path)
+    for one, name in ((path, "the state"), (snapshot, "the snapshot")):
+        if one.name.lower() in (".git", ".bvh") or ".git" in [
+                part.lower() for part in one.parts]:
+            _unsafe("%s is the repository's own bookkeeping: %s" % (name, one))
+        if one.is_dir():
+            _walk_links(one, name)
     if path in snapshot.parents or snapshot in path.parents or path == snapshot:
         _unsafe("the snapshot and the state hold one another: %s, %s"
                 % (path, snapshot))
+
+
+def _record_path(snapshot: Path) -> Path:
+    """The restore's record, named by its snapshot: two snapshots never collide (r81)."""
+    return snapshot.parent / (".bvh-restored-%s.json" % snapshot.name)
 
 
 def take_state(folder, snapshot, repo=None) -> Dict[str, Any]:
@@ -113,8 +152,12 @@ def take_state(folder, snapshot, repo=None) -> Dict[str, Any]:
     _guarded(path, target, repo)
     if target.exists():
         _unsafe("the snapshot is already there: %s" % target)
+    stale = _record_path(target)
+    if stale.exists():
+        stale.unlink()          # a record of an earlier run does not survive a take
     shutil.copytree(path, target)
-    marker = {"path": str(path), "files": files_under(target)}
+    marker = {"path": str(path), "files": files_under(target),
+              "dirs": dirs_under(target)}
     (target / SHARED_MARKER).write_text(json.dumps(marker, indent=1),
                                         encoding="utf-8")
     return marker
@@ -151,18 +194,25 @@ def restore_state(folder, snapshot, repo=None) -> Dict[str, Any]:
         raise AbRefused("restore_unproven",
                         "the snapshot was taken of another folder: %s" % marker.get("path"))
     wanted = dict(marker["files"])
+    wanted_dirs = list(marker.get("dirs") or ())
     here = files_under(source)
     here.pop(SHARED_MARKER, None)
-    if here != wanted:
+    if here != wanted or dirs_under(source) != wanted_dirs:
         apart = sorted(rel for rel in set(here) | set(wanted)
                        if here.get(rel) != wanted.get(rel))
         raise AbRefused("snapshot_changed",
                         "the snapshot no longer holds what it took: %s"
-                        % ", ".join(apart[:3]))
+                        % (", ".join(apart[:3]) or "its folders"))
     try:
         for old in sorted(path.rglob("*"), reverse=True):
             if old.is_file() and old.relative_to(path).as_posix() not in wanted:
                 old.unlink()
+        for old in sorted(path.rglob("*"), reverse=True):
+            # a folder A created (empty ones included) belongs to the state too
+            if old.is_dir() and old.relative_to(path).as_posix() not in wanted_dirs:
+                old.rmdir()
+        for rel in wanted_dirs:
+            (path / rel).mkdir(parents=True, exist_ok=True)
         for rel in sorted(wanted):
             destination = path / rel
             destination.parent.mkdir(parents=True, exist_ok=True)
@@ -171,21 +221,22 @@ def restore_state(folder, snapshot, repo=None) -> Dict[str, Any]:
         raise AbRefused("restore_failed",
                         "the restore broke off: %s" % exc) from None
     put_back = files_under(path)
-    if put_back != wanted:
+    if put_back != wanted or dirs_under(path) != wanted_dirs:
         apart = sorted(rel for rel in set(put_back) | set(wanted)
                        if put_back.get(rel) != wanted.get(rel))
         raise AbRefused("restore_failed",
-                        "the state put back differs at %s" % ", ".join(apart[:3]))
-    record = {"path": str(path), "files": put_back}
-    (source.parent / SHARED_RESTORED).write_text(json.dumps(record, indent=1),
-                                                 encoding="utf-8")
+                        "the state put back differs at %s"
+                        % (", ".join(apart[:3]) or "its folders"))
+    record = {"path": str(path), "files": put_back, "dirs": dirs_under(path)}
+    _record_path(source).write_text(json.dumps(record, indent=1),
+                                    encoding="utf-8")
     return record
 
 
 def restored_record(snapshot, path) -> Dict[str, Any]:
     """What before_b put back for this snapshot, or a refusal by name (collect)."""
     source = Path(os.path.abspath(str(snapshot)))
-    named = source.parent / SHARED_RESTORED
+    named = _record_path(source)
     if not named.is_file():
         raise AbRefused("restore_failed", "no restore was recorded for %s" % source)
     try:
@@ -196,9 +247,19 @@ def restored_record(snapshot, path) -> Dict[str, Any]:
             or not isinstance(record.get("files"), dict):
         raise AbRefused("restore_failed", "the restore's record names another folder")
     marker = _marker(source)
-    if record["files"] != marker["files"]:
+    if record["files"] != marker["files"] \
+            or list(record.get("dirs") or ()) != list(marker.get("dirs") or ()):
         raise AbRefused("restore_failed", "the restore put back another state")
     return record
+
+
+def dirs_under(folder) -> List[str]:
+    """Every folder under a folder, by relative path, empty ones included (r81)."""
+    base = Path(folder)
+    if not base.is_dir():
+        return []
+    return sorted(one.relative_to(base).as_posix()
+                  for one in base.rglob("*") if one.is_dir())
 
 
 def files_under(folder) -> Dict[str, str]:

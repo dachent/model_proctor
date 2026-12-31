@@ -380,12 +380,17 @@ def grant_exception(read, cfg, reasons):
     `evaluate` runs every tick, so this only reads. It answers at all only when
     every remaining refusal is on the closed list above (a code the list does
     not carry, a new code included, refuses), the register is handed in and
-    readable, and exactly one live grant names this repository, this pull
-    request and this full head. The spend is the approval write's act.
+    readable, and exactly one grant names this repository, this pull request and
+    this full head: either a live one, or one THIS act already spent (same
+    scope, same action key, neither revoked nor expired), so an approval once
+    given stands until its grant is revoked or expires and is never spent twice.
+    A pull request into main takes no exception.
     """
     codes = sorted({one.code for one in reasons})
     if not codes or any(code not in GRANT_EXCEPTABLE for code in codes):
         return None
+    if str(cfg.get("base_ref") or "") == "main":
+        return None           # an admission is merged by the owner, never excepted
     register = cfg.get("grant_register")
     if register is None:
         return None           # no register handed in is no exception
@@ -395,15 +400,29 @@ def grant_exception(read, cfg, reasons):
         if not isinstance(repo, str) or not repo:
             return None       # a run that names no repository takes no exception
         scope = merge_scope(repo, read.pr)
+    acted = str(cfg.get("merge_key") or "")
     try:
         found = list(register.grants(str(scope)))
+        if not found and acted:
+            # the grant this head's approval already relied on, if THIS act spent it
+            for grant_id in cfg.get("relied") or ():
+                held = register.grant(str(grant_id))
+                if str(held.scope) != str(scope) or held.consumed_at is None:
+                    continue
+                if str(held.action_id or "") != acted:
+                    continue
+                if str(getattr(held, "state", "active")) != "active":
+                    continue      # revoked or expired before the merge: withdrawn
+                found = [held]
+                break
     except Exception:         # noqa: BLE001 - an unreadable register is no exception
         return None
     if len(found) != 1:
         return None
     grant = found[0]
     return {"grant_id": str(grant.grant_id), "scope": str(grant.scope),
-            "excepted": codes, "expires_at": grant.expires_at}
+            "excepted": codes, "expires_at": grant.expires_at,
+            "spent": grant.consumed_at is not None}
 
 
 def evaluate(read, cfg=None):

@@ -914,10 +914,18 @@ class Hook:
             read, bar, unread, _stock = decision.read_all(self.host, number,
                                                           stores, cfg=cfg)
             # AUT-1#2: the register is read for an exception; `evaluate` only
-            # reads it, and the approval write spends it once
+            # reads it, and the approval write spends it once. The grant this
+            # head's approval already relied on is handed in too, so a spent
+            # grant of THIS act keeps the approval standing on the next tick.
             repo = str(getattr(self.host, "repo", "") or "")
+            head_now = str(getattr(pr, "head_sha", "") or "")
             bar = dict(bar, repository=repo,
+                       base_ref=str(getattr(pr, "base_ref", "") or ""),
                        grant_register=self._register(),
+                       merge_key=(approval.key_for(number, head_now)
+                                  if head_now else ""),
+                       relied=list((self.reliance.get((number, head_now)) or {})
+                                   .get("grants") or ()),
                        merge_scope=(evaluator.merge_scope(repo, pr)
                                     if repo else None))
             verdict = evaluator.evaluate(read, bar)
@@ -926,9 +934,19 @@ class Hook:
         scope_reason, scope_answer = self._scope(bar)
         if scope_reason is not None:
             # J-c's call: the PR's own diff against the owner's ruled scope of
-            # its ticket. A refusal here is the bar's, before any write.
+            # its ticket. A refusal here is the bar's, before any write — and
+            # `scope_outside` is judged with the bar's own refusals by the
+            # exception, so a grant fitted for this merge can except it, while
+            # any other scope code still refuses.
             codes = list(codes) + [scope_reason.code]
             approved = False
+            if scope_reason.code in evaluator.GRANT_EXCEPTABLE:
+                excepted = evaluator.grant_exception(
+                    read_for, bar, list(getattr(verdict, "reasons", ())
+                                        or ()) + [scope_reason])
+                if excepted is not None:
+                    verdict = verdict._replace(approved=True, grant=excepted)
+                    approved, codes = True, []
         head = str(getattr(pr, "head_sha", "") or "")
         if head:
             # MRG-1: the SHA this verdict is for; the merge is read against it
