@@ -19,16 +19,22 @@ One order, and every step is one function so that the installer, `point` and
      is not claimed; the state (including the deny entries that existed before)
      is stored beside the release, in `<gov>/locks/<rev>.json`;
   6. **compare the folder with its manifest again** after the lock, then — and
-     only then — **authorize** it, or, for an upgrade, point the phase at it and
-     keep the previous **confirmed** revision;
+     only then — **authorize** it: one `os.replace` of the release record
+     (`<state>/authorized.json`) writes the release, its configuration and its
+     store path together, and keeps the previous **confirmed** revision;
   7. **one tick from the new release**, through the definition's own command,
-     started from a different folder; a tick that does not complete rolls the
-     authorization back and the command exits 4.
+     started from a different folder, on a probe authorization; a tick that does
+     not complete writes nothing and the command exits 4 (P4);
+  8. **a schema change** runs on a copy beside the old store (LED-1 R24): the
+     probe tick reads the copy, under a lock of its own, while the installer
+     keeps the state root's mutex; only a completed tick replaces the record.
+     The old store file is never moved, overwritten or deleted.
 
-A repeat is not a failure: a complete and locked release says "installed" (exit
-0), a partial folder is checked again (names, hashes, runtime) and goes on where
-it stopped, and a folder that is neither (a foreign or changed tree) is refused.
-`authorized.json` is only ever written through a temporary file and a replace.
+A repeat is not a failure: a complete and locked release whose record and store
+are already in force says "installed" and runs nothing (K-4c); a partial folder
+is checked again (names, hashes, runtime) and goes on where it stopped; a folder
+that is neither (a foreign or changed tree) is refused. The release record is
+only ever written through a temporary file and a replace.
 
 The task definition names an absolute, quoted command — the release's own
 interpreter, the release's own entry point, the release's own config — so a space
@@ -40,7 +46,7 @@ CLI (through the shipped installer, `scripts/install.py --governor-release`):
       [--repo-root <dir>] [--principal <acct>] [--runtime <dir>]
 Exit: 0 installed and authorized (or already installed), 2 refused, 3 installed
 but the lock is unproven (nothing authorized), 4 the new release's first tick did
-not complete and the previous revision is authorized again.
+not complete (the record in force is untouched).
 
 Stdlib only, Python 3.10.
 """
@@ -436,7 +442,10 @@ def config_body(root, folder, at=None, family="kimi-code",
             "custody": str(root / "custody"),
             "gov": str(root), "sessions": str(_state(state_root, root) / "sessions"),
             "manifest": str(Path(folder) / MANIFEST_NAME),
-            "authorized": str(root / AUTHORIZED_NAME),
+            # LED-1 R24: the release record this start reads — release,
+            # configuration and store in one file — stands beside the store it
+            # names, where every command given only a state root finds it.
+            "authorized": str(_state(state_root, root) / AUTHORIZED_NAME),
             # the host adapter family the tick wires; the release's own config
             "adapters": adapters}
     body.update(_settings_block(settings))
@@ -1120,8 +1129,6 @@ def readiness(root, revision):
         runtime = folder / RUNTIME_DIR / "python.exe"
         if not runtime.is_file():
             why.append("no interpreter under %s/" % (RUNTIME_DIR,))
-        if not (config_path(root).is_file() or (folder / CONFIG_NAME).is_file()):
-            why.append("no %s" % (CONFIG_NAME,))
     state = lock_state(root, revision)
     if state is None:
         why.append("lock: no record beside the release")
@@ -1174,21 +1181,60 @@ def readiness(root, revision):
 
 
 # -- 6/7. the install, the switch, the first tick ---------------------------
-def _authorize(root, revision):
-    target = Path(root) / AUTHORIZED_NAME
-    target.parent.mkdir(parents=True, exist_ok=True)
-    temporal = target.with_suffix(".json.tmp")
-    temporal.write_text(json.dumps({"revision": revision}), encoding="utf-8")
-    os.replace(str(temporal), str(target))
+def _state_home(root, state_root=None):
+    """The state root this run is bound to: the caller's, or `<gov>/state`."""
+    if state_root is not None:
+        return Path(state_root)
+    return Path(_state(None, gov_root(root)))
+
+
+def _pointer(state_home):
+    """The release record in force at a state root, or None; broken refuses."""
+    try:
+        return state_service.authorized_record(str(state_home))
+    except ifc.InterfaceRefused as exc:
+        raise InstallRefused("install_release", exc.code, exc.detail) from None
+
+
+def _store_in_force(state_home):
+    """The store the release record names there (the one function's answer)."""
+    try:
+        return state_service.store_path(str(state_home))
+    except ifc.InterfaceRefused as exc:
+        raise InstallRefused("install_release", exc.code, exc.detail) from None
+
+
+def _authorize(root, revision, state_root=None, config=None, store=None):
+    """Write the release record: release, configuration and store together."""
+    state_home = _state_home(root, state_root)
+    body = {"revision": revision}
+    if config is not None:
+        body["config"] = str(config)
+    if store is not None:
+        body["store"] = str(store)
+    try:
+        state_service.write_authorized(
+            state_home / state_service.AUTHORIZED_NAME, body)
+    except ifc.InterfaceRefused as exc:
+        raise InstallRefused("install_release", exc.code, exc.detail) from None
     return revision
 
 
-def authorized(root):
-    path = Path(_absolute(str(root), "authorized", "the governor root")) \
-        / AUTHORIZED_NAME
+def _replace_pointer(state_home, revision, config, store):
+    """**The switch**: one `os.replace` of the record, naming all three."""
+    return _authorize(None, revision, state_root=state_home, config=config,
+                      store=store)
+
+
+def authorized(root, state_root=None):
+    path = _state_home(root, state_root) / state_service.AUTHORIZED_NAME
     if not path.exists():
         return None
-    return release_module.read_authorized(str(path))
+    try:
+        body = state_service.authorized_record(str(_state_home(root, state_root)))
+    except ifc.InterfaceRefused as exc:
+        raise InstallRefused("authorized", exc.code, exc.detail) from None
+    return None if body is None else body["revision"]
 
 
 def _write_manifest(folder, sha, source, files=None, at=None,
@@ -1221,13 +1267,11 @@ def _install_lock(state_root):
             % (state_root, type(exc).__name__, exc)) from None
 
 
-def _owes_tick(root, store):
-    """True when this run has a store or a record that a first tick must carry."""
+def _owes_tick(root, state_home):
+    """True when this run has a store a first tick must carry across."""
     try:
-        if store_upgrade.record(root) is not None:
-            return True
-        return store_upgrade.older(store)
-    except store_upgrade.StoreRefused:
+        return store_upgrade.older(_store_in_force(state_home))
+    except (store_upgrade.StoreRefused, InstallRefused):
         return False
 
 
@@ -1249,24 +1293,25 @@ def install_release(repo, revision, root, *, principal=None, runtime_source=None
                     first_tick=True, family="kimi-code", at=None, project=None,
                     credentials=None, transports=None, settings=None,
                     state_root=None, tracker=None):
-    """One install under the governor's own lock, and one pair at its end.
+    """One install under the governor's own lock, and one record at its end.
 
-    The governor's mutex is taken before anything is copied: a running governor
-    (or a second installer) is refused by name. A store of an earlier schema is
-    carried across by `store_upgrade` and the release is authorized only on the
-    same decision that switches the store; a store newer than this code refuses
-    `schema_newer` before any file is written.
+    The governor's mutex is taken before anything is read and held to the end
+    of the run, the release's first tick included: a running governor (or a
+    second installer) is refused by name. A store of an earlier schema is
+    carried to a new file beside it and the release is authorized only on the
+    same `os.replace` that names the new store; a store newer than this code
+    refuses `schema_newer` before any file is written.
 
-    A repeat is not a failure: a complete and locked release says "installed". A
-    folder whose manifest and content are right but whose lock was never proven
-    goes on at the lock step (P2); a folder that is neither is refused.
+    A repeat is not a failure: a release and store already in force say
+    "installed" and nothing is run again (K-4c). A folder whose manifest and
+    content are right but whose lock was never proven goes on at the lock step
+    (P2); a folder that is neither is refused.
     """
     root = gov_root(root)
-    state_home = _state(state_root, root)
-    store = Path(state_home) / "control.db"
+    state_home = _state_home(root, state_root)
     lock = _install_lock(state_home)
     if not lock.acquire():
-        if first_tick and _owes_tick(root, store):
+        if first_tick and _owes_tick(root, state_home):
             return _held_run(root, revision, at, lock)
         raise InstallRefused(
             "install_lock", "governor_running",
@@ -1274,7 +1319,7 @@ def install_release(repo, revision, root, *, principal=None, runtime_source=None
             % lock.name)
     try:
         return _install_locked(
-            repo, revision, root, state_home, store, lock,
+            repo, revision, root, state_home, lock,
             principal=principal, runtime_source=runtime_source,
             first_tick=first_tick, family=family, at=at, project=project,
             credentials=credentials, transports=transports, settings=settings,
@@ -1283,16 +1328,25 @@ def install_release(repo, revision, root, *, principal=None, runtime_source=None
         lock.release()
 
 
-def _install_locked(repo, revision, root, state_home, store, lock, *,
+def _install_locked(repo, revision, root, state_home, lock, *,
                     principal=None, runtime_source=None, first_tick=True,
                     family="kimi-code", at=None, project=None,
                     credentials=None, transports=None, settings=None,
                     tracker=None):
     """The install itself, with the governor's mutex already held."""
-    try:
-        store_upgrade.recover(root, store)
-    except store_upgrade.StoreRefused as exc:
-        raise InstallRefused("store_upgrade", exc.code, exc.detail) from None
+    # Y-3: a run binds the state root, the store in force and the revision. The
+    # record names the store; a record for another state root is not this
+    # run's to carry, and nothing is copied.
+    in_force = _pointer(state_home)
+    store = _store_in_force(state_home)
+    if in_force is not None and in_force.get("store") \
+            and not state_service.same_root(Path(in_force["store"]).parent,
+                                            state_home):
+        raise InstallRefused(
+            "install_release", "state_root_mismatch",
+            "the release record in force names the store %s under %s, and this "
+            "run was given the state root %s; nothing was copied"
+            % (in_force["store"], Path(in_force["store"]).parent, state_home))
     found = _store_step("install", lambda: store_upgrade.version(store), None)
     target = store_upgrade.target_version()
     if found is not None and found > target:
@@ -1317,50 +1371,28 @@ def _install_locked(repo, revision, root, state_home, store, lock, *,
     partial = releases / (sha + PARTIAL_SUFFIX)
     record = {"revision": sha, "revision_name": revision_name,
               "root": str(root), "folder": str(final), "at": _stamp(at)}
-    owed = _store_step("install", lambda: store_upgrade.record(root),
-                       None) is not None
-    if not owed:
-        owed = bool(_store_step("install", lambda: store_upgrade.older(store),
-                                None))
+    owed = found is not None and found < target
     body = None
-    if owed and first_tick:
-        # refused before the export if the owner's file cannot be read
+    if first_tick or not owed:
+        # the owner's configuration as this install would write it; refused
+        # before the export if the project's file cannot be read
         body = config_body(root, final, at=at, family=family, project=project,
                            credentials=credentials, transports=transports,
-                           settings=settings, state_root=state_home,
+                           settings=settings, state_root=str(state_home),
                            tracker=tracker)
     state = readiness(root, sha)
     if state["ready"]:
-        # a repeat converges: the config is the owner's file and is rewritten
-        # from the arguments this run was given, so a second run of the same
-        # command leaves the same file (and a changed --state-root is honoured)
-        if owed:
-            # the old configuration stays in force until the switch is decided
-            record["store_deferred"] = {"from": found, "to": target,
-                                        "state": "first_tick_required"}
-        else:
-            record["config"] = write_config(root, final, at=at, family=family,
-                                            project=project,
-                                            credentials=credentials,
-                                            transports=transports,
-                                            settings=settings,
-                                            state_root=state_home,
-                                            tracker=tracker)
         return _finish_ready(record, root, sha, principal, first_tick, at,
-                             lock=lock, owed=owed, store=store, body=body)
+                             lock=lock, owed=owed, store=store, body=body,
+                             state_home=state_home)
     if final.is_dir():
         if all("lock" in why for why in state["why"]):
             # content right, lock never proven: go on at the lock (P2)
             record["resumed_at"] = "lock"
             record["ready_why"] = state["why"]
-            if not owed:
-                record["config"] = write_config(
-                    root, final, at=at, family=family, project=project,
-                    credentials=credentials, transports=transports,
-                    settings=settings, state_root=state_home, tracker=tracker)
             return _lock_and_finish(record, root, sha, principal, first_tick,
                                     at, lock=lock, owed=owed, store=store,
-                                    body=body)
+                                    body=body, state_home=state_home)
         raise InstallRefused(
             "install_release", ifc.CHECK_REFUSED,
             "%s exists but is not a release this module made (%s): a foreign or "
@@ -1390,17 +1422,13 @@ def _install_locked(repo, revision, root, state_home, store, lock, *,
                comparison["changed"][:5]), record=record)
 
     # everything the release writes itself goes into the partial folder, which is
-    # renamed last (P2). The config is the one exception: it is the owner's file,
-    # written beside the releases at config_path(root) and outside the manifest,
-    # so it can be edited after the lock without breaking the release (STO-1 R21).
+    # renamed last (P2). The configuration is the one exception: it is the
+    # owner's file, written beside the releases and outside the manifest, so it
+    # can be edited after the lock without breaking the release (STO-1 R21); the
+    # install writes it for the release after its tick (LED-1 R24).
     runtime = copy_runtime(runtime_source or sys.base_prefix, partial)
     record["runtime"] = {key: runtime[key]
                          for key in ("runtime", "files", "source")}
-    if not owed:
-        record["config"] = write_config(root, final, at=at, family=family,
-                                        project=project, credentials=credentials,
-                                        transports=transports, settings=settings,
-                                        state_root=state_home, tracker=tracker)
     hashes = dict(landed)              # the commit's files, hashed as they landed
     hashes.update(runtime["hashes"])
     _write_manifest(partial, sha, "%s@%s" % (Path(repo).name, sha), files=hashes,
@@ -1411,7 +1439,8 @@ def _install_locked(repo, revision, root, state_home, store, lock, *,
     os.replace(str(partial), str(final))
     record["folder"] = str(final)
     return _lock_and_finish(record, root, sha, principal, first_tick, at,
-                            lock=lock, owed=owed, store=store, body=body)
+                            lock=lock, owed=owed, store=store, body=body,
+                            state_home=state_home)
 
 
 def _shim_python(folder):
@@ -1447,15 +1476,55 @@ def write_shims(root, folder, python=None):
     return names
 
 
+def _config_for(root, state_home, sha, body, previous=None):
+    """Where the configuration in force for this release is written.
+
+    The first install of the default state root keeps the owner's one name,
+    `<gov>/config.json`; every later switch writes a configuration of its own,
+    so a kill before the record's replace leaves the old release's file whole
+    and the new file is the next run's to overwrite by name.
+    """
+    root, state_home = Path(root), Path(state_home)
+    legacy = config_path(root)
+    if previous is None and not legacy.exists() \
+            and state_service.same_root(state_home, _state_home(root)):
+        return legacy
+    if previous is None:
+        return state_home / ("config.%s.json" % sha)
+    return root / ("config.%s.%s.json"
+                   % (sha, state_service.root_key(state_home)[:8]))
+
+
+def _write_config_for(root, state_home, sha, db, body, previous=None):
+    """The configuration in force, its `db` the store this switch names."""
+    body = dict(body)
+    body["db"] = str(db)
+    target = _config_for(root, state_home, sha, body, previous=previous)
+    try:
+        return store_upgrade.write_config(target, body)
+    except store_upgrade.StoreRefused as exc:
+        raise InstallRefused("store_upgrade", exc.code, exc.detail) from None
+
+
+def _write_probe_config(state_home, db, body, revision):
+    """The probe configuration and its authorization, beside the store."""
+    try:
+        return store_upgrade.upgrade_config(state_home, db, body, revision)
+    except store_upgrade.StoreRefused as exc:
+        raise InstallRefused("store_upgrade", exc.code, exc.detail) from None
+
+
 def _lock_and_finish(record, root, sha, principal, first_tick, at=None,
-                     lock=None, owed=False, store=None, body=None):
+                     lock=None, owed=False, store=None, body=None,
+                     state_home=None):
     """The lock, the compare again, the authorization, and the first tick.
 
     With a store to carry across (`owed`), the release is **not** authorized
-    here: the one decision `store_upgrade.complete` writes after the completed
-    tick authorizes it together with the store switch, so the old release and
-    the old store stay in force until then (LED-1 R24).
+    here: the one decision `_maybe_first_tick` makes after the completed tick
+    names the new store and the release together, so the old release and the
+    old store stay in force until then (LED-1 R24).
     """
+    state_home = Path(state_home or _state_home(root))
     final = Path(record["folder"])
     record["lock"] = lock_release(root, final, sha, principal, at=at)
     proven, lock_why = lock_proof(record["lock"], sha)
@@ -1472,62 +1541,86 @@ def _lock_and_finish(record, root, sha, principal, first_tick, at=None,
             "the release changed while it was being locked (changed %s, extra %s)"
             % (after.changed, after.extra), record=record)
     record["shims"] = write_shims(root, final, python=_shim_python(final))
-    previous = authorized(str(root))
+    previous = authorized(str(root), state_home)
     record["previous"] = previous
-    if owed:
-        record["store_deferred"] = {
-            "from": _store_step("install",
-                                lambda: store_upgrade.version(store), record),
-            "to": store_upgrade.target_version(), "previous": previous,
-            "state": "first_tick_required"}
-    else:
+    if not first_tick:
+        if owed:
+            record["store_deferred"] = {
+                "from": _store_step("install",
+                                    lambda: store_upgrade.version(store), record),
+                "to": store_upgrade.target_version(), "previous": previous,
+                "state": "deferred"}
+            record["state"] = "installed"
+            return record             # installed; the old pair stays
+        config_file = _write_config_for(root, state_home, sha, store, body,
+                                        previous=previous)
+        if not Path(store).is_file():
+            # a fixture's install without a tick still leaves a store the
+            # release can open (the owner's no-incident record), as it did
+            _store_step("store_point", lambda: _record_store_point(
+                "write_config", str(store), final), record)
         if previous is None:
-            _authorize(str(root), sha)
+            _replace_pointer(state_home, sha, config_file, store)
             record["authorized"] = sha
             record["state"] = "installed"
         else:
-            record.update(_point(str(root), sha, previous, at=at))
-        record["task"] = task_definition(final, principal)
+            record.update(_point(root, sha, previous, at=at,
+                                 state_home=state_home, config=config_file,
+                                 store=store))
+        record["config"] = str(config_file)
+        record["task"] = task_definition(final, principal, config=config_file)
         record["definition"] = _write_definition(root, record["task"])
+        return record
     return _maybe_first_tick(record, root, sha, principal, first_tick, at,
-                             lock=lock, owed=owed, store=store, body=body)
+                             lock=lock, owed=owed, store=store, body=body,
+                             state_home=state_home)
 
 
 def _finish_ready(record, root, sha, principal, first_tick, at=None,
-                  lock=None, owed=False, store=None, body=None):
+                  lock=None, owed=False, store=None, body=None,
+                  state_home=None):
     """A release that is already installed and locked: repeat, upgrade, or tick."""
+    state_home = Path(state_home or _state_home(root))
     final = Path(record["folder"])
     record.update(state="installed", after="ready")
-    record["shims"] = write_shims(root, final, python=_shim_python(final))
-    current = authorized(str(root))
+    current = authorized(str(root), state_home)
     record["previous"] = current
-    if owed:
-        record["store_deferred"] = {
-            "from": _store_step("install",
-                                lambda: store_upgrade.version(store), record),
-            "to": store_upgrade.target_version(), "previous": current,
-            "state": "first_tick_required" if first_tick else "deferred"}
-        if not first_tick:
-            return record                # installed; the old pair stays
-        return _maybe_first_tick(record, root, sha, principal, first_tick, at,
-                                 lock=lock, owed=True, store=store, body=body)
-    standing = _standing_switch(root)
-    if standing and str(standing.get("revision")) == sha \
-            and standing.get("switched") is not True:
-        record["pointed"] = standing
-        record["previous"] = standing.get("previous")
-    elif current != sha:
+    found = _store_step("install", lambda: store_upgrade.version(store), record)
+    target = store_upgrade.target_version()
+    if not owed and current == sha \
+            and (not first_tick or (found == target and Path(store).is_file())):
+        # K-4c: the release and the store it names are in force; a repeat of
+        # the same install runs nothing and writes nothing. A fixture's install
+        # without a tick ("installed") repeats the same way.
+        record["repeat"] = True
+        return record
+    record["shims"] = write_shims(root, final, python=_shim_python(final))
+    if not first_tick:
+        if owed:
+            record["store_deferred"] = {
+                "from": found, "to": target, "previous": current,
+                "state": "deferred"}
+            record["state"] = "installed"
+            return record             # installed; the old pair stays
+        config_file = _write_config_for(root, state_home, sha, store, body,
+                                        previous=current)
+        if not Path(store).is_file():
+            _store_step("store_point", lambda: _record_store_point(
+                "write_config", str(store), final), record)
         if current is None:
-            _authorize(str(root), sha)
+            _replace_pointer(state_home, sha, config_file, store)
             record["authorized"] = sha
         else:
-            record.update(_point(str(root), sha, current, at=at))
-    elif not first_tick:
-        return record                    # installed, authorized, nothing owed
-    record["task"] = task_definition(final, principal)
-    record["definition"] = _write_definition(root, record["task"])
+            record.update(_point(root, sha, current, at=at,
+                                 state_home=state_home, config=config_file,
+                                 store=store))
+        record["config"] = str(config_file)
+        record["task"] = task_definition(final, principal, config=config_file)
+        record["definition"] = _write_definition(root, record["task"])
+        return record
     return _maybe_first_tick(record, root, sha, principal, first_tick, at,
-                             lock=lock, owed=False, store=store, body=body)
+                             lock=lock, owed=owed, store=store, body=body,
+                             state_home=state_home)
 def _write_definition(root, definition):
     """The task definition beside the release: built and compared, never registered."""
     target = Path(root) / "task.json"
@@ -1538,14 +1631,17 @@ def _write_definition(root, definition):
     return str(target)
 
 
-def point(root, revision, at=None):
-    """Authorize `revision`, but only a release that may be authorized (P1).
+def point(root, revision, at=None, state_root=None):
+    """Authorize `revision` over the store in force, but only a release that
+    may be authorized (P1).
 
-    It asks the same `readiness` `confirm` asks: a folder, a manifest that matches
-    what is on disk (extra files included) and a **proven** lock. A release that
-    was never locked is refused with its reasons.
+    It asks the same `readiness` `confirm` asks: a folder, a manifest that
+    matches what is on disk (extra files included) and a **proven** lock. A
+    release that was never locked is refused with its reasons. The store and
+    the configuration in force stay; the record's revision moves.
     """
     root = gov_root(root)
+    state_home = _state_home(root, state_root)
     revision = _text(revision, "point", "the revision")
     state = readiness(str(root), revision)
     if not state["ready"]:
@@ -1553,41 +1649,44 @@ def point(root, revision, at=None):
             "point", ifc.CHECK_REFUSED,
             "%s is not a release that may be authorized: %s"
             % (revision, "; ".join(state["why"])), record=state)
-    previous = authorized(str(root))
-    lock = _install_lock(_config_store(str(root)).parent)
+    lock = _install_lock(state_home)
     if not lock.acquire():
         raise InstallRefused(
             "install_lock", "governor_running",
             "a governor holds %s on this state root; nothing was pointed"
             % lock.name)
     try:
-        body = _point(str(root), revision, previous, at=at)
+        body = _point(str(root), revision, authorized(str(root), state_home),
+                      at=at, state_home=state_home)
     finally:
         lock.release()
     pointed = body.get("pointed") or {}
     return {"state": "pointed", "revision": pointed.get("revision"),
             "previous": pointed.get("previous"), "at": pointed.get("at")}
-def _point(root, revision, previous, at=None):
+
+
+def _point(root, revision, previous, at=None, state_home=None, config=None,
+           store=None):
     """Authorize the new release and keep the previous **confirmed** one.
 
     Two points in a row keep the release that ran (ruling 6): if the switch
     standing at `previous` was never confirmed, its own previous is the one.
+    Without `config` and `store` the record's own pair stays; an install passes
+    the configuration it just wrote and the store it is changing to.
     """
-    standing = Path(root) / "switch.json"
-    if standing.is_file():
-        try:
-            body = json.loads(standing.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            body = None
-        if isinstance(body, dict) and body.get("revision") == previous                 and body.get("switched") is not True:
-            previous = body.get("previous")
+    state_home = Path(state_home or _state_home(root))
+    if previous is not None:
+        standing = _standing_switch(root)
+        if isinstance(standing, dict) and standing.get("revision") == previous \
+                and standing.get("switched") is not True:
+            previous = standing.get("previous")
     confirmed = _confirmed_previous(root, previous)
     body = {"revision": revision, "previous": confirmed, "at": _stamp(at)}
-    target = Path(root) / "switch.json"
-    temporal = target.with_suffix(".json.tmp")
-    temporal.write_text(json.dumps(body, sort_keys=True) + "\n", encoding="utf-8")
-    os.replace(str(temporal), str(target))
-    _authorize(str(root), revision)
+    _write_switch(root, revision, confirmed, switched=False, at=at)
+    in_force = _pointer(state_home) or {}
+    config = config or in_force.get("config") or str(config_path(root))
+    store = store or in_force.get("store") or str(_store_in_force(state_home))
+    _replace_pointer(state_home, revision, config, store)
     return {"state": "pointed", "pointed": body, "authorized": revision}
 
 
@@ -1633,139 +1732,106 @@ def run_first_tick(root, revision, definition, at=None):
 
 
 def _maybe_first_tick(record, root, sha, principal, first_tick, at=None,
-                      lock=None, owed=False, store=None, body=None):
-    """One tick from the new release; a tick that did not complete authorizes
-    nothing and the folder stays (P4).
+                      lock=None, owed=False, store=None, body=None,
+                      state_home=None):
+    """One tick from the new release, then the one switch that names the pair.
 
-    A store of an earlier schema is carried across first (LED-1 R24): the tick
-    of the new release reads a **migrated copy**, and `store_upgrade.complete`
-    writes the store, the configuration and the authorized release as one
-    decision on that completed tick — so the release and the store can never
-    come apart. The run's lock is handed to the release's own tick (which takes
-    the same mutex) and taken back before the decision.
+    A store of an earlier schema is carried to a new file beside it first
+    (LED-1 R24): the tick of the new release reads that **copy**, through a
+    probe configuration, while the installer keeps the state root's mutex and
+    the child takes a lock of its own on the copy (Y-4). Only a completed tick
+    leads to the one `os.replace` of the release record; a tick that did not
+    complete, or an old store that changed since its copy, leaves the old
+    record in force and drops the copy and the probe files.
     """
     if not first_tick:
         return record
     folder = Path(record["folder"])
-    if store is None:
-        store = _config_store(root)
+    state_home = Path(state_home or _state_home(root))
+    store = Path(store if store is not None else _store_in_force(state_home))
+    previous = authorized(str(root), state_home)
+    copy = None
     plan = None
     if owed:
-        plan = _store_step("prepare", lambda: store_upgrade.prepare(
-            root, store, revision=sha, previous=record.get("previous"),
-            at=at), record)
-        if plan is not None and plan["switched"]:
-            # the replace landed before the record was closed: finish the pair
-            try:
-                record["store_switch"] = store_upgrade.complete(
-                    root, store, config=body, at=at)
-            except store_upgrade.StoreRefused as exc:
-                raise InstallRefused("store_upgrade", exc.code, exc.detail,
-                                     record=record) from None
-            record["state"] = ("upgraded" if record.get("previous") is not None
-                               else "installed")
-            record["config"] = str(config_path(root))
-            record["task"] = task_definition(folder, principal)
-            record["definition"] = _write_definition(root, record["task"])
-            return record
+        plan = _store_step(
+            "prepare",
+            lambda: store_upgrade.prepare(state_home, store, at=at), record)
         if plan is None:
             owed = False
-    task = None
-    if owed and plan is not None:
-        config = _store_step(
-            "upgrade_config",
-            lambda: store_upgrade.upgrade_config(root, plan["copy"], body=body,
-                                                 revision=sha), record)
-        _store_step("incident_source", lambda: _record_no_incident_source(
-            str(plan["copy"]), folder), record)
-        task = task_definition(folder, principal, config=config)
-        record["store"] = {"from": plan["from"], "to": plan["to"],
-                           "copy": str(plan["copy"]), "config": str(config)}
-    if task is None:
-        task = record.get("task")
-    if task is None:
-        task = task_definition(folder, principal)
-    # the release's own tick takes the governor's mutex; the run hands it over
-    if lock is not None:
-        lock.release()
-    try:
-        tick = run_first_tick(root, sha, task, at=at)
-    finally:
-        if lock is not None and not lock.acquire():
-            raise InstallRefused(
-                "install_lock", "governor_running",
-                "the first tick ran, but %s could not be taken back; the record "
-                "is left for the next run" % lock.name)
-    record["first_tick"] = tick
-    if tick["completed"]:
-        record["state"] = ("upgraded" if record.get("previous") is not None
-                           else "installed")
-        if owed and plan is not None:
-            try:
-                record["store_switch"] = store_upgrade.complete(
-                    root, store, config=body, at=at)
-            except store_upgrade.StoreRefused as exc:
-                switching = False
-                try:
-                    pending = store_upgrade.record(root)
-                except store_upgrade.StoreRefused:
-                    pending = None
-                if pending is not None and pending.get("state") == "switching":
-                    switching = True
-                try:
-                    store_upgrade.rollback(root, store)
-                except store_upgrade.StoreRefused:
-                    pass
-                if switching:
-                    try:
-                        finished = (store_upgrade.record(root) is None
-                                    and store_upgrade.version(store)
-                                    == store_upgrade.target_version()
-                                    and authorized(str(root)) == sha)
-                    except store_upgrade.StoreRefused:
-                        finished = False
-                    if finished:
-                        # the pair was written by complete's retry
-                        record["config"] = str(config_path(root))
-                        record["task"] = task_definition(folder, principal)
-                        record["definition"] = _write_definition(root,
-                                                                 record["task"])
-                        return record
-                raise InstallRefused("store_upgrade", exc.code, exc.detail,
-                                     record=record) from None
-            record["config"] = str(config_path(root))
-            record["task"] = task_definition(folder, principal)
-            record["definition"] = _write_definition(root, record["task"])
         else:
-            record["store_switch"] = _store_step(
-                "complete", lambda: store_upgrade.complete(root, store), record)
-            _write_switch(root, sha,
-                          (record.get("pointed") or {}).get("previous"),
-                          switched=True, at=at)
-        return record
-    if owed:
-        record["store_switch"] = _store_step(
-            "rollback", lambda: store_upgrade.rollback(root, store), record)
-        back = record.get("previous")
-        if back is not None:
-            _authorize(str(root), back)
+            copy = Path(plan["copy"])
+            record["store"] = {"from": plan["from"], "to": plan["to"],
+                               "copy": str(copy)}
+    db = copy if owed else store
+    if previous is None:
+        # the first install of this state root: the owner's configuration and
+        # the fresh store's own record are written before the probe (nothing is
+        # in force yet, so a kill here leaves no half pair)
+        config_file = _write_config_for(root, state_home, sha, db, body,
+                                        previous=None)
+        if not owed:
+            _store_step("store_point", lambda: _record_store_point(
+                "write_config", str(db), folder), record)
+    probe = _write_probe_config(state_home, db, body, sha)
+    task = task_definition(folder, principal, config=probe)
+    tick = run_first_tick(str(root), sha, task, at=at)
+    record["first_tick"] = tick
+    if not tick["completed"]:
+        left = _store_step(
+            "rollback",
+            lambda: store_upgrade.rollback(state_home, copy, store), record)
+        record["store_switch"] = left
         record.update(state="rolled_back", rolled_back=True,
-                      authorized=authorized(str(root)), exit_code=4,
+                      authorized=authorized(str(root), state_home), exit_code=4,
                       why="the release's first tick did not complete")
         return record
-    back = (record.get("pointed") or {}).get("previous")
-    if back is None:
-        back = record.get("previous")
-    if back is not None:
-        _authorize(str(root), back)
-    elif (Path(root) / AUTHORIZED_NAME).exists():
-        (Path(root) / AUTHORIZED_NAME).unlink()
-    record.update(state="rolled_back", rolled_back=True,
-                  authorized=authorized(str(root)), exit_code=4,
-                  why="the release's first tick did not complete")
-    record["store_switch"] = _store_step(
-        "rollback", lambda: store_upgrade.rollback(root, store), record)
-    _write_switch(root, sha, back, switched=False, at=at)
+    if owed:
+        now = _store_step("fingerprint",
+                          lambda: store_upgrade.fingerprint(store), record)
+        if now != plan["fingerprint"]:
+            _store_step("rollback", lambda: store_upgrade.rollback(
+                state_home, copy, store), record)
+            raise InstallRefused(
+                "store_upgrade", "store_changed",
+                "the old store changed since its copy (events/head/bytes "
+                "%r/%r/%r/%r now %r/%r/%r/%r); the copy was thrown away and "
+                "the old store is in force"
+                % ((plan["fingerprint"] or {}).get("events"),
+                   (plan["fingerprint"] or {}).get("head"),
+                   (plan["fingerprint"] or {}).get("sha256"),
+                   (plan["fingerprint"] or {}).get("wal_sha256"),
+                   now.get("events"), now.get("head"), now.get("sha256"),
+                   now.get("wal_sha256")), record=record)
+    try:
+        _store_step("settle", lambda: store_upgrade.settle_copy(db), record)
+        if previous is not None:
+            config_file = _write_config_for(root, state_home, sha, db, body,
+                                            previous=previous)
+        _store_step("probe",
+                    lambda: store_upgrade.drop_probe(state_home), record)
+        _replace_pointer(state_home, sha, config_file, db)
+    except InstallRefused:
+        # a copy that cannot be verified, a configuration that cannot be
+        # written: the old record is still in force, and the copy and the probe
+        # files go with the refusal (the next run would sweep them all the same)
+        if copy is not None:
+            try:
+                store_upgrade.rollback(state_home, copy, store)
+            except store_upgrade.StoreRefused:
+                pass
+        else:
+            store_upgrade.drop_probe(state_home)
+        raise
+    try:
+        _write_switch(root, sha, previous, switched=True, at=at)
+    except OSError as exc:
+        # the record is the truth; this file is the report beside it, and a
+        # report that cannot be written does not undo the switch
+        record["switch_record"] = "unwritten: %s: %s" % (type(exc).__name__, exc)
+    record.update(state=("upgraded" if previous is not None else "installed"),
+                  config=str(config_file), store=str(db), authorized=sha)
+    record["task"] = task_definition(folder, principal, config=config_file)
+    record["definition"] = _write_definition(root, record["task"])
     return record
 
 
@@ -1783,24 +1849,6 @@ def _store_step(call, action, record):
                              ) from None
 
 
-def _config_store(root):
-    """The store the configuration in force names: `db` from `config.json`.
-
-    The configuration is where the install put the store (`--state-root` is
-    honoured there), so the switch is made on that file and not on a guess.
-    """
-    path = config_path(root)
-    try:
-        body = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        raise InstallRefused("store_upgrade", ifc.SCHEMA_REFUSED,
-                             "%s cannot be read (%s): the store in force is "
-                             "unknown" % (path, type(exc).__name__)) from None
-    db = body.get("db") if isinstance(body, dict) else None
-    if not isinstance(db, str) or not db:
-        raise InstallRefused("store_upgrade", ifc.SCHEMA_REFUSED,
-                             "%s names no store" % (path,))
-    return Path(db)
 def _standing_switch(root, strict=False):
     """The switch standing at `root`: a pointed release nobody confirmed yet.
 
@@ -1837,71 +1885,54 @@ def _write_switch(root, revision, previous, switched, at=None):
     return body
 
 
-def confirm(root, revision, report=None, at=None):
-    """Keep a switch only on a completed tick of the new revision; else roll back.
+def confirm(root, revision, report=None, at=None, state_root=None):
+    """Report whether a completed tick of `revision` stands. Writes nothing.
 
     The report is checked by type (P5): `tick` an integer that is not a bool,
     `release` an object, `ok` true; a report of another shape is one refusal, and
     a broken `switch.json` is refused with its own name, never read as "no
-    switch".
+    switch". A failing report is **reported**: the record already in force is
+    not moved back by this call (Y-5) — the one switch that names the release,
+    its configuration and its store is the installer's.
     """
     root = gov_root(root)
-    store = _config_store(root)
-    lock = _install_lock(store.parent)
-    if not lock.acquire():
+    state_home = _state_home(root, state_root)
+    state = readiness(root, revision)
+    switch_path = Path(root) / "switch.json"
+    body = _standing_switch(root, strict=True)
+    if body is None:
+        raise InstallRefused("confirm", ifc.SCHEMA_REFUSED,
+                             "no switch to confirm at %s" % (switch_path,))
+    if str(body.get("revision")) != revision:
+        raise InstallRefused("confirm", ifc.SCHEMA_REFUSED,
+                             "%s switches to %r, not %r"
+                             % (switch_path, body.get("revision"),
+                                revision))
+    if body.get("switched") is True:
+        # a kept switch is history: a later report cannot undo the pair
+        return {"switched": True, "rolled_back": False, "already": True,
+                "revision": revision, "previous": body.get("previous"),
+                "at": _stamp(at)}
+    if authorized(str(root), state_home) != revision:
         raise InstallRefused(
-            "install_lock", "governor_running",
-            "a governor holds %s on this state root; the switch was not "
-            "confirmed and nothing was written" % lock.name)
-    try:
-        state = readiness(root, revision)
-        switch_path = Path(root) / "switch.json"
-        body = _standing_switch(root, strict=True)
-        if body is None:
-            raise InstallRefused("confirm", ifc.SCHEMA_REFUSED,
-                                 "no switch to confirm at %s" % (switch_path,))
-        if str(body.get("revision")) != revision:
-            raise InstallRefused("confirm", ifc.SCHEMA_REFUSED,
-                                 "%s switches to %r, not %r"
-                                 % (switch_path, body.get("revision"),
-                                    revision))
-        if body.get("switched") is True:
-            # a kept switch is history: a later report cannot undo the pair
-            return {"switched": True, "rolled_back": False, "already": True,
-                    "revision": revision, "previous": body.get("previous"),
-                    "at": _stamp(at)}
-        if authorized(str(root)) != revision:
-            raise InstallRefused(
-                "confirm", ifc.POLICY_REFUSED,
-                "the authorized revision is %r, not the one being confirmed "
-                "(%r): another release was authorized after the switch"
-                % (authorized(str(root)), revision))
-        ran = _report(report) if report is not None else None
-        completed = _completed_tick(ran, revision)
-        if completed and state["ready"]:
-            switch = _store_step("complete", lambda: store_upgrade.complete(
-                root, store), {})
-            _write_switch(root, revision, body.get("previous"), switched=True,
-                          at=at)
-            return {"switched": True, "rolled_back": False,
-                    "revision": revision, "previous": body.get("previous"),
-                    "tick": ran["tick"], "store_switch": switch,
-                    "at": _stamp(at)}
-        back = body.get("previous")
-        if back is not None:
-            _authorize(str(root), back)
-        record = {"switched": False, "rolled_back": True, "revision": revision,
-                  "previous": back, "authorized": authorized(str(root)),
-                  "why": "; ".join(state["why"]) or
-                         "the tick did not complete on the new revision",
-                  "at": _stamp(at)}
-        record["store_switch"] = _store_step("rollback", lambda:
-                                             store_upgrade.rollback(root, store),
-                                             record)
-        _write_switch(root, revision, back, switched=False, at=at)
-        return record
-    finally:
-        lock.release()
+            "confirm", ifc.POLICY_REFUSED,
+            "the authorized revision is %r, not the one being confirmed "
+            "(%r): another release was authorized after the switch"
+            % (authorized(str(root), state_home), revision))
+    ran = _report(report) if report is not None else None
+    completed = _completed_tick(ran, revision)
+    switched = bool(completed and state["ready"])
+    record = {"switched": switched, "confirmed": switched,
+              "rolled_back": False, "revision": revision,
+              "previous": body.get("previous"),
+              "authorized": authorized(str(root), state_home),
+              "at": _stamp(at)}
+    if isinstance(ran, dict):
+        record["tick"] = ran.get("tick")
+    if not switched:
+        record["why"] = ("; ".join(state["why"])
+                         or "the tick did not complete on the new revision")
+    return record
 
 
 def _completed_tick(ran, revision):
@@ -2004,6 +2035,10 @@ def main(argv=None):
                           "detail": exc.detail}, sort_keys=True))
         return 2
     except store_upgrade.StoreRefused as exc:
+        print(json.dumps({"state": "refused", "code": exc.code,
+                          "detail": exc.detail}, sort_keys=True))
+        return 2
+    except ifc.InterfaceRefused as exc:
         print(json.dumps({"state": "refused", "code": exc.code,
                           "detail": exc.detail}, sort_keys=True))
         return 2

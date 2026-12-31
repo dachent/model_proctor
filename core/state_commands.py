@@ -1270,13 +1270,14 @@ class StateCommands:
         return answer
 
     def _init(self, request):
+        """The onboarding answer; the caller holds `state_service.init_lock`.
+
+        `ops.init` takes the governor's mutex before the store is created and
+        keeps it around this call, so the exclusion is the caller's and is not
+        taken twice (Y-7).
+        """
         holder = f"{self.actor}:{request.sid}:{request.request_id}"
         before = state_service.read_snapshot(self.state_root)
-        try:
-            with state_service.init_lock(self.state_root, holder):
-                pass
-        except ifc.InterfaceRefused as exc:
-            raise CommandsRefused("init", exc.code, str(exc)) from None
         return {"initialized": True, "holder": holder,
                 "store": str(self.db_path),
                 "checked": {"snapshot_reason": before.reason,
