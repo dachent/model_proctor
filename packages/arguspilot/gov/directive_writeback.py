@@ -100,8 +100,10 @@ def record_directives(governor, register, at, out, found=None):
                                 "detail": str(exc)[:300]})
             continue
         # one row per line: the comment id and the line's own hash name it, so
-        # edited words are a new row and two lines are two rows
-        live = {}
+        # edited words are a new row and two lines are two rows; a line whose
+        # words are **current** again is a new occurrence, not the old row
+        gone = register.superseded_directives()
+        live = {}                              # ticket -> the ids the lines stand for
         for line in acts:
             ticket_key = line.ticket or ticket
             text = str(line.value or "").strip()
@@ -110,36 +112,65 @@ def record_directives(governor, register, at, out, found=None):
                                     "comment": comment.comment_id,
                                     "code": "directive_empty"})
                 continue
-            digest = ledger_module.text_hash(text)
-            ruling_id = "ruling-%s-%s" % (comment.comment_id, digest[:12])
-            slot = live.setdefault(ticket_key, {"rulings": set(), "rows": set()})
-            slot["rulings"].add(ruling_id)
-            rows = [row for row in register.directives(ticket_key)
-                    if row.get("ruling_id") == ruling_id]
-            if rows:
-                slot["rows"].update(row["id"] for row in rows)
+            try:
+                digest = ledger_module.text_hash(text)
+                rows = register.directives_from_source(ticket_key, source)
+                current = [row for row in rows if row["id"] not in gone]
+                match = [row for row in current
+                         if ledger_module.text_hash(row["text"]) == digest]
+                if match:
+                    live.setdefault(ticket_key, set()).update(
+                        row["id"] for row in match)
+                    continue
+                prefix = "ruling-%s-%s" % (comment.comment_id, digest[:12])
+                occurrence = 1 + sum(
+                    1 for row in rows
+                    if str(row.get("ruling_id") or "").startswith(prefix + "-"))
+                ruling_id = "%s-%d" % (prefix, occurrence)
+                register.record_ruling(ifc.Ruling(
+                    ruling_id=ruling_id, kind="directive", text=text,
+                    text_hash="", source_id=source, author_kind="owner",
+                    created_at=clock.plain(at)))
+                row = register.record_directive(ruling_id, text,
+                                                ticket_key=ticket_key)
+                out["recorded"].append(row["id"])
+                live.setdefault(ticket_key, set()).add(row["id"])
+            except Exception as exc:           # noqa: BLE001 - this line's ticket
+                out["held"].append({"ticket": ticket_key, "kind": "unread",
+                                    "code": getattr(exc, "code", None)
+                                    or ifc.ADAPTER_UNKNOWN,
+                                    "detail": "%s: %s" % (type(exc).__name__,
+                                                          str(exc)[:400])})
                 continue
-            register.record_ruling(ifc.Ruling(
-                ruling_id=ruling_id, kind="directive", text=text, text_hash="",
-                source_id=source, author_kind="owner",
-                created_at=clock.plain(at)))
-            row = register.record_directive(ruling_id, text,
-                                            ticket_key=ticket_key)
-            out["recorded"].append(row["id"])
-            slot["rows"].add(row["id"])
-        # the words the comment carries now replace the rows it carried before:
-        # an edited line's old row is superseded by name, never written back
-        for ticket_key, slot in live.items():
-            stale = [row for row in
-                     register.directives_from_source(ticket_key, source)
-                     if row["ruling_id"] not in slot["rulings"]]
-            if not stale:
-                continue
-            by = sorted(slot["rows"])
-            for row in stale:
-                register.supersede_directive(row["id"], by=by)
-                out["superseded"].append({"directive": row["id"],
-                                          "ticket": ticket_key, "by": by})
+        # the words the comment carries now replace the rows it carried before,
+        # on every ticket it named: an edited line's old row is superseded by
+        # name, and a line that moved ticket ends the old ticket's row too
+        by = sorted({row_id for ids in live.values() for row_id in ids})
+        if not by:
+            continue
+        try:
+            tickets = register.directive_tickets_from_source(source)
+        except Exception as exc:               # noqa: BLE001 - unreadable, named
+            out["held"].append({"ticket": ticket, "kind": "unread",
+                                "code": getattr(exc, "code", None)
+                                or ifc.ADAPTER_UNKNOWN,
+                                "detail": str(exc)[:400]})
+            tickets = []
+        for ticket_key in tickets:
+            try:
+                keep = live.get(ticket_key, set())
+                for row in register.directives_from_source(ticket_key, source):
+                    if row["id"] in gone or row["id"] in keep:
+                        continue
+                    register.supersede_directive(row["id"], by=by)
+                    out["superseded"].append({"directive": row["id"],
+                                              "ticket": ticket_key, "by": by})
+            except Exception as exc:           # noqa: BLE001 - this ticket's hold
+                out["held"].append({"ticket": ticket_key, "kind": "unread",
+                                    "code": getattr(exc, "code", None)
+                                    or ifc.ADAPTER_UNKNOWN,
+                                    "detail": "%s: %s" % (type(exc).__name__,
+                                                          str(exc)[:400])})
 
 
 def write_back(governor, register, at, out, fresh=()):

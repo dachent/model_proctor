@@ -1152,6 +1152,16 @@ class AuthorityRegister:
             (ticket_key, source_id), "directives_from_source")
         return [_as_directive(row) for row in rows]
 
+    def directive_tickets_from_source(self, source_id: str) -> List[str]:
+        """Every ticket one owner comment's directive rows name, sorted."""
+        rows = _readable(
+            self.connection(),
+            "SELECT DISTINCT d.ticket_key FROM directives d JOIN rulings r "
+            "ON r.id=d.ruling_id WHERE r.source_id=? ORDER BY d.ticket_key",
+            (source_id,), "directive_tickets_from_source")
+        return [str(row["ticket_key"]) for row in rows
+                if str(row["ticket_key"] or "")]
+
     def superseded_directives(self) -> frozenset:
         """The ids of directives a newer row of the same comment replaced."""
         rows = _readable(
