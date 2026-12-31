@@ -24,9 +24,13 @@ One stage, one direction:
   * **what cannot be read or written is held and named** (`held` with the code):
     the directive stays unwritten, and the gate keeps refusing it by name.
 
-The stage runs **after** the dispatch: this tick's start is still refused with
+The stage runs **before** the dispatch: this tick's start is still refused with
 `directive_unwritten` (the owner sees the reason), the write-back commits, and
-the next tick starts the ticket.
+the next tick starts the ticket. A ticket whose owner words could not be read —
+no account the platform can state, one shared login, a thread that failed, a
+crash in the record step — is held by name, that ticket alone, and does not
+start. A project that names no owner has no owner channel at all: the stage
+writes nothing and the register's own rule stands.
 
 Stdlib only, Python 3.10.
 """
@@ -49,19 +53,14 @@ KEY_PREFIX = "bvh:directive:"
 CONTROLS = ()
 
 
-def directive_comments(governor):
-    """[(ticket, comment)] — the owner comments of every target's ticket."""
-    import owner_channel
+def target_tickets(governor):
+    """The tickets this tick's targets name, once each, in their order."""
     tickets = []
     for one in getattr(governor, "targets", ()) or ():
         ticket = str((one or {}).get("tracker_ticket") or "")
         if ticket and ticket not in tickets:
             tickets.append(ticket)
-    found = []
-    for ticket in tickets:
-        for comment in owner_channel.owner_comments(governor, ticket):
-            found.append((ticket, comment))
-    return found
+    return tickets
 
 
 def record_directives(governor, register, at, out, found=None):
@@ -69,12 +68,15 @@ def record_directives(governor, register, at, out, found=None):
     import owner_channel
     import owner_lines
     if found is None:
-        found = directive_comments(governor)
+        found = [(ticket, comment)
+                 for ticket in target_tickets(governor)
+                 for comment in owner_channel.owner_comments(governor, ticket)]
     for ticket, comment in found:
         try:
             lines = owner_lines.acts_in(comment)
         except Exception as exc:               # noqa: BLE001 - unreadable, named
-            out["held"].append({"ticket": ticket, "comment": comment.comment_id,
+            out["held"].append({"ticket": ticket, "kind": "unread",
+                                "comment": comment.comment_id,
                                 "code": getattr(exc, "code", None)
                                 or "comment_unreadable"})
             continue
@@ -83,7 +85,7 @@ def record_directives(governor, register, at, out, found=None):
                 continue
             text = str(line.value or "").strip()
             if not text:
-                out["held"].append({"ticket": ticket,
+                out["held"].append({"ticket": ticket, "kind": "unread",
                                     "comment": comment.comment_id,
                                     "code": "directive_empty"})
                 continue
@@ -150,12 +152,14 @@ def _one(governor, writer, adapter, register, directive, at, out):
         outcome = writer.send(adapter, call, kind="comment", target=ticket,
                               body=body, key=key, ticket_key=ticket)
     except remote_writes.RemoteWriteRefused as exc:
-        out["held"].append({"ticket": ticket, "directive": directive["id"],
+        out["held"].append({"ticket": ticket, "kind": "write",
+                            "directive": directive["id"],
                             "code": exc.code, "detail": exc.detail})
         return
     settled = str(getattr(getattr(outcome, "intent", None), "state", "") or "")
     if settled not in ("CONFIRMED", "LANDED"):
-        out["held"].append({"ticket": ticket, "directive": directive["id"],
+        out["held"].append({"ticket": ticket, "kind": "write",
+                            "directive": directive["id"],
                             "code": "write_not_confirmed",
                             "detail": settled or "unrecorded"})
         return
@@ -167,17 +171,60 @@ def _one(governor, writer, adapter, register, directive, at, out):
 
 
 def stage(governor, report=None, at=None):
-    """AUT-3#1, one pass: record, write back, mark; unreadable is held by name."""
+    """AUT-3#1, one pass: read, record, write back, mark; unreadable is held.
+
+    Each target's ticket is read once, strictly: an account the platform cannot
+    state, a shared login, or a thread that cannot be read raises, and **that
+    ticket** is held by name (`kind` "unread") — never mistaken for "no
+    directives", and never a hold on another ticket. A crash inside the record
+    step is the same ticket's hold. The stage runs **before** the dispatch, so a
+    held ticket does not start this tick; the next tick reads again and starts it
+    when the owner's words are read and every directive is written back.
+    """
+    import owner_channel
     at = at or governor.now()
-    out = {"state": "ok", "recorded": [], "written": [], "held": [], "why": None}
+    out = {"state": "ok", "recorded": [], "written": [], "held": [],
+           "why": None}
     try:
         register = governor.register()
-        found = directive_comments(governor)
-        record_directives(governor, register, at, out, found=found)
-        write_back(governor, register, at, out, fresh=tuple(out["recorded"]))
+        tickets = target_tickets(governor)
+        named = bool(owner_channel.accounts(governor)[0])
     except Exception as exc:                   # noqa: BLE001 - one named hold
         out.update(state="held", why="%s: %s" % (type(exc).__name__,
                                                  str(exc)[:400]))
-        out["held"].append({"code": getattr(exc, "code", None)
-                            or ifc.ADAPTER_UNKNOWN})
+        out["held"].append({"kind": "unread",
+                            "code": getattr(exc, "code", None)
+                            or ifc.ADAPTER_UNKNOWN,
+                            "detail": "the stage could not start: %s" % (
+                                str(exc)[:400],)})
+        return out
+    for ticket in tickets:
+        try:
+            found = [(ticket, comment)
+                     for comment in owner_channel.owner_comments(
+                         governor, ticket, strict=True)]
+            record_directives(governor, register, at, out, found=found)
+        except Exception as exc:               # noqa: BLE001 - this ticket's hold
+            out["held"].append({"ticket": ticket, "kind": "unread",
+                                "code": getattr(exc, "code", None)
+                                or ifc.ADAPTER_UNKNOWN,
+                                "detail": "%s: %s" % (type(exc).__name__,
+                                                      str(exc)[:400])})
+    if not named:
+        # a project that names no owner has no owner channel (AUT-2): the stage
+        # writes nothing, and the register's own rule (`directive_unwritten`
+        # until a write-back is made) stands
+        if out["held"]:
+            out["state"] = "held"
+        return out
+    try:
+        write_back(governor, register, at, out, fresh=tuple(out["recorded"]))
+    except Exception as exc:                   # noqa: BLE001 - one named hold
+        out["held"].append({"kind": "write",
+                            "code": getattr(exc, "code", None)
+                            or ifc.ADAPTER_UNKNOWN,
+                            "detail": "the write-back could not run: %s: %s"
+                            % (type(exc).__name__, str(exc)[:400])})
+    if out["held"]:
+        out["state"] = "held"
     return out

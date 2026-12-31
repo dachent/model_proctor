@@ -125,16 +125,41 @@ def accounts(governor):
             str(code.get("host") or "") if isinstance(code, Mapping) else "")
 
 
+def _principal(governor, channel):
+    """The platform's own "who am I": the credential's account, or "".
+
+    The tracker answers it with its "myself" call (AUT-2: the platform's word,
+    never a declared name). A code host has no such call in this port, and a
+    refused or empty answer is `unknown`, never a guess.
+    """
+    if channel != "tracker":
+        return ""
+    ask = getattr(getattr(governor, "tracker", None), "principal_account", None)
+    if not callable(ask):
+        return ""
+    try:
+        return str(ask() or "").strip()
+    except Exception:                          # noqa: BLE001 - unknown, not a guess
+        return ""
+
+
 def own_account(governor, channel="tracker", ticket=None):
     """The account the governor itself writes as, on this channel, or "".
 
-    Stated by the platform, not by us: the governor wrote a page, the store holds
-    its remote id, and the thread states that comment's `author_id` — that is the
-    governor's account. The code host's PR comments state theirs the same way.
-    Nothing readable yet is `unknown`, and an unknown account takes no owner act
-    (under one login the governor and a lane cannot be told apart). A declared
-    name never stands alone: it may only confirm what the platform answers.
+    Stated by the platform, not by us. The platform's "myself" answer is the
+    credential's own account and is asked first — that is the honest source on a
+    fresh ticket, where the governor has written no page to state it. A page of
+    ours on an item (or on the ticket, when `ticket` is given) states the same
+    fact and is the fallback for an adapter that cannot answer "myself": the
+    store holds our comment's remote id and the thread states that comment's
+    `author_id`. Nothing readable yet is `unknown`, and an unknown account takes
+    no owner act (under one login the governor and a lane cannot be told apart).
+    A declared name never stands alone: it may only confirm what the platform
+    answers.
     """
+    answered = _principal(governor, channel)
+    if answered:
+        return answered
     ids = _own_comments(governor)
     if not ids:
         return ""
@@ -319,7 +344,7 @@ def channel_state(governor, channel="tracker"):
     return "ok"
 
 
-def owner_comments(governor, ticket):
+def owner_comments(governor, ticket, *, strict=False):
     """The comments on a ticket the owner wrote, oldest first; [] is not read.
 
     One guard for every reader of the owner's own words, in one place: the
@@ -329,18 +354,38 @@ def owner_comments(governor, ticket):
     or shared account takes nothing), and never a comment the governor wrote
     itself (its own remote ids and its own marker). An unreadable thread is `[]`:
     no words, and the caller names nothing it did not read.
+
+    `strict` is the dispatch rule's reading (AUT-3#1): an account that cannot be
+    known, a shared login, or a thread that cannot be read is **raised** with its
+    own code instead of `[]`, so the caller holds that ticket by name and never
+    mistakes "not read" for "no directives". A project that names no owner is no
+    channel at all and answers `[]` in both readings.
     """
     tracker_owner = accounts(governor)[0]
     if not tracker_owner:
         return []
     mine = own_account(governor, "tracker", ticket=ticket)
-    if not mine or mine.lower() == tracker_owner.lower():
-        # unknown, or one login for both: no owner act is taken
+    if not mine:
+        if strict:
+            raise ifc.InterfaceRefused(
+                INTERFACE, "owner_comments", "owner_account_unknown",
+                "the platform states no account for the governor on the "
+                "tracker, so whose words are whose cannot be read")
+        return []
+    if mine.lower() == tracker_owner.lower():
+        if strict:
+            raise ifc.InterfaceRefused(
+                INTERFACE, "owner_comments", "owner_account_shared",
+                "the owner's account %r is this governor's own: one login, so "
+                "an owner act cannot be told from ours (LED-4#0)"
+                % (tracker_owner,))
         return []
     own = _own_comments(governor)
     try:
         comments = list(governor.tracker.read_comments(ticket) or ())
     except Exception:                          # noqa: BLE001 - unreadable, no words
+        if strict:
+            raise
         return []
     out = []
     for comment in comments:
