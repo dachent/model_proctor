@@ -534,12 +534,18 @@ def spend_watches(governor, lane, sid, *, at=None,
     """One sleep, one wake: spend every armed watch of the lane's own session.
 
     `GOV-2`'s watch is for **one** sleep: a wake of the lane — for whatever
-    reason — or the close of the child it waited for spends it, and the watch's
-    pending reason is dropped with it (the sleep it named is over). Who wants to
+    reason — or the close of the child it waited for spends it. Who wants to
     sleep again arms again. Only a row this session armed is spent
     (`watch_belongs`), so another session's row is left alone.
+
+    A watch's own reason that the **same tick** recorded is part of that same
+    decision and is dropped with the spend (the turn's go-on and the watch are
+    one wake, AG-11). A reason recorded by an earlier tick is a wake that
+    survived a kill, and is never withdrawn: it still wakes its lane once (the
+    crash rule).
     """
     conn = governor.store().connection()
+    stamp = clock.now(at)
     spent, dropped = [], []
     for body in watches(conn, lane):
         if not watch_belongs(body, sid):
@@ -552,8 +558,10 @@ def spend_watches(governor, lane, sid, *, at=None,
     for body in pending(conn, lane):
         if body.get("kind") != "watch_due" or not body.get("reason_id"):
             continue
+        if str(body.get("at")) != stamp:
+            continue
         drop(governor.store(), conn, lane, body["reason_id"],
-             "the lane woke; the watch's wake is spent with it", at=at)
+             "the lane woke; this tick's watch wake is spent with it", at=at)
         dropped.append(body["reason_id"])
     return spent
 

@@ -21,6 +21,7 @@ fake host:
 | 12 | `another_lanes_watch_costs_one_sleep` | the cross-lane watch costs one sleep, named as a limit (AG-7a) |
 | 13 | `a_running_turn_is_not_judged` | only an ENDED turn is judged (AG-8) |
 | 14 | `a_stall_falls_only_when_no_dependency_is_open` | one sleep, one close (AG-13) |
+| 15 | `a_kill_between_the_reason_and_the_spend_wakes_once` | nothing twice, nothing withdrawn (the crash rule) |
 
 Run: python -m unittest discover -s packages/arguspilot/tests -p "test_o43_watch_sleep.py" -v
 """
@@ -172,6 +173,7 @@ class MissingRows(Base):
         "another_lanes_watch_costs_one_sleep",
         "a_running_turn_is_not_judged",
         "a_stall_falls_only_when_no_dependency_is_open",
+        "a_kill_between_the_reason_and_the_spend_wakes_once",
     )
 
     def test_the_table_lists_every_row(self):
@@ -546,6 +548,48 @@ class MissingRows(Base):
         self.assertTrue([name for name in self.woken(final)
                          if name.startswith("dependency_done:")],
                         "the last close woke nothing: %s" % (final.dispatch,))
+
+    # 15 — the crash rule: a watch's reason recorded before the kill is not
+    # withdrawn; the next tick spends it once and it wakes once.
+    def test_a_kill_between_the_reason_and_the_spend_wakes_once(self):
+        import reasons as reasons_module
+        governor, sid = self.start_lane()
+        governor.host.fake.finish(sid, "completed")
+        self.arm(governor, "w-crash", "2000-01-01T00:00:00Z")
+        real = reasons_module._spend_watch
+
+        def dies(*args, **kwargs):
+            raise RuntimeError("the governor died before the spend")
+
+        reasons_module._spend_watch = dies
+        try:
+            killed = self.tick(governor)
+        finally:
+            reasons_module._spend_watch = real
+        self.assertEqual(self.woken(killed), [],
+                         "the killed tick woke the lane: %s" % (killed.dispatch,))
+        self.assertEqual(self.watch_state("w-crash"), "armed",
+                         "the kill lost the watch")
+        self.assertIn("watch:w-crash", self.pending_ids(),
+                      "the watch's reason was not recorded: %s"
+                      % (self.pending_ids(),))
+        second = self.tick(governor)
+        self.assertEqual(self.watch_state("w-crash"), "fired",
+                         "the watch was never spent after the kill")
+        self.assertTrue(any(one.startswith("turn:") for one in self.woken(second)),
+                        "the turn recorded before the kill did not wake: %s"
+                        % (second.dispatch,))
+        governor.host.fake.finish(sid, "completed")
+        third = self.tick(governor)
+        self.assertEqual([one for one in self.woken(third)
+                          if one == "watch:w-crash"], ["watch:w-crash"],
+                         "the watch's reason did not wake once: %s"
+                         % (third.dispatch,))
+        governor.host.fake.finish(sid, "completed")
+        fourth = self.tick(governor)
+        self.assertFalse([one for one in self.woken(fourth)
+                          if one.startswith("watch:")],
+                         "the watch woke twice: %s" % (fourth.dispatch,))
 
 
 if __name__ == "__main__":
