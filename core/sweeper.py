@@ -60,6 +60,12 @@ CLASS_TTL_S = {
 
 _SKIP_NAMES = (".bvh-probe-",)
 
+#: The sweep's own staging folder (the store's `TRASH_NAME`): no entry of any
+#: class. It is never planned, kept or counted against a cap -- an entry moved
+#: into it has already left its class, and moving the trash into itself fails
+#: (S4-O32 Q-2).
+TRASH_NAME = ".trash"
+
 # Classes a sweep may touch: the ephemeral roots of plan 3.4, and no others.
 SWEEPABLE_CLASSES = ("wt", "cache", "sessions", "sandbox")
 _CLOUD_MARKERS = ("onedrive", "sharepoint", "dropbox", "icloud", "google drive")
@@ -192,7 +198,12 @@ def _entry_mtime(path):
 
 def plan(root, ttl_s=None, now=None, cap=None, leases=None, protect=(),
          skip_names=_SKIP_NAMES):
-    """What the sweep would remove from one class root, and why."""
+    """What the sweep would remove from one class root, and why.
+
+    The class root's own staging folder (`.trash`) is no entry: it is neither
+    planned nor kept nor measured against the cap, because what it holds has
+    already left the class (S4-O32 Q-2).
+    """
     root = Path(root)
     now = time.time() if now is None else now
     leases = leases or {}
@@ -203,15 +214,18 @@ def plan(root, ttl_s=None, now=None, cap=None, leases=None, protect=(),
                  "measure_failures": 0, "cap_skipped": None}
     if not root.is_dir():
         return plan_rows
-    usage, measure_failures = usage_bytes(root)
-    plan_rows["usage_before"] = usage
-    plan_rows["measure_failures"] = measure_failures
 
     entries = []
+    usage, measure_failures = 0, 0
     for name in sorted(os.listdir(extended_path(root))):
+        if name == TRASH_NAME:
+            continue
         if any(name.startswith(prefix) for prefix in skip_names):
             continue
         path = root / name
+        size, failed = usage_bytes(path)
+        usage += max(size, 0)
+        measure_failures += failed
         if _protected(path, protect):
             plan_rows["kept"].append(name)
             continue
@@ -220,6 +234,8 @@ def plan(root, ttl_s=None, now=None, cap=None, leases=None, protect=(),
             plan_rows["kept"].append(name)
             continue
         entries.append({"name": name, "path": str(path), "mtime": mtime})
+    plan_rows["usage_before"] = usage
+    plan_rows["measure_failures"] = measure_failures
 
     def lease_end_of(entry):
         """The lease end the caller passed for this entry, or None.
