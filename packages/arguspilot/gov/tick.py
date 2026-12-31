@@ -919,11 +919,22 @@ class Governor:
         try:
             removed = self.leases().sweep_trash(KEEP_TRASH_DAYS)
         except ifc.InterfaceRefused as exc:
-            return {"state": "refused", "code": exc.code}
+            return {"state": "held", "code": exc.code,
+                    "detail": "the lease store cannot be read"}
         except Exception as exc:               # noqa: BLE001 - one named fault
-            return {"state": "refused", "code": getattr(exc, "code", None)
+            return {"state": "held", "code": getattr(exc, "code", None)
                     or type(exc).__name__, "detail": str(exc)[:300]}
-        return {"state": "swept", "removed": list(removed or ())}
+        # STO-1 (S4-O10): the class sweep the plan asks for, over wt/, cache/,
+        # sessions/ and sandbox/ -- moved to .trash first, refusals named
+        import sweep_classes
+        try:
+            classes = sweep_classes.run(self)
+        except Exception as exc:               # noqa: BLE001 - named, not fatal
+            classes = {"state": "held", "code": getattr(exc, "code", None)
+                       or type(exc).__name__, "detail": str(exc)[:300],
+                       "moved": [], "kept": [], "named": [], "roots": []}
+        return {"state": "swept", "removed": list(removed or ()),
+                "classes": classes}
 
     # -- S7b-3: the hour's backup and the log's ceiling ---------------------
     def _backup(self, report):
