@@ -32,7 +32,6 @@ Stdlib only, Python 3.10.
 """
 import argparse
 import ctypes
-import hashlib
 import json
 import os
 import shutil
@@ -64,9 +63,13 @@ import remote_writes  # noqa: E402
 import standing_rules  # noqa: E402
 import state_commands  # noqa: E402
 import state_schema  # noqa: E402
+import state_service  # noqa: E402
 
 INTERFACE = "Governor"
-LOCK_PREFIX = "Global\\bvh-governor-"
+#: The mutex lives in core now (`state_service.GovernorLock`), so `init_lock`,
+#: a restore and the installer take the very same one (LED-1 R24 step 1). The
+#: name stays here for the governor's own callers.
+GovernorLock = state_service.GovernorLock
 TICK_SECONDS = 30
 #: STO-4: the lane an incident is opened on when the closing session has none.
 #: It answers to no lane, so it blocks none by lane -- and the incident page
@@ -89,9 +92,7 @@ CONFIG_OPTIONAL = ("sessions", "policy", "page_ticket", "targets", "cap",
                    "wal_ceiling_bytes", "wal_read_bound_seconds", "project",
                    "project_sha256", "anchor_issue", "anchor_author",
                    "planner", "repo_checkout")
-ERROR_ALREADY_EXISTS = 183
-MARKER_KEYS = ("sid", "log", "trace")
-#: A marker that cannot be read is paged after this many ticks (Z1).
+MARKER_KEYS = ("sid", "log", "trace")#: A marker that cannot be read is paged after this many ticks (Z1).
 MARKER_PAGE_AFTER = 5
 
 
@@ -104,56 +105,6 @@ class GovRefused(RuntimeError):
         self.detail = detail
         self.report = report
         super().__init__("%s refused (%s): %s" % (call, code, detail or ""))
-
-
-class GovernorLock:
-    """One named mutex for the life of the process, per resolved state root.
-
-    `Global\\` so a scheduled task in another logon session is excluded too; the
-    name carries a digest of the **resolved** root, so two projects on one machine
-    never refuse each other. A mutex that cannot be opened counts as held: an
-    unreadable exclusion is not an exclusion.
-    """
-
-    def __init__(self, state_root, kernel=None):
-        self.root = os.path.normcase(os.path.realpath(os.path.abspath(
-            str(state_root))))
-        digest = hashlib.sha256(self.root.encode("utf-8", "surrogatepass")
-                                ).hexdigest()[:24]
-        self.name = LOCK_PREFIX + digest
-        self._kernel = kernel
-        self._handle = None
-
-    @property
-    def held(self):
-        return self._handle is not None
-
-    def acquire(self):
-        if os.name != "nt":
-            raise GovRefused("lock", ifc.POLICY_REFUSED,
-                             "the single-instance lock is a Windows mutex")
-        if self._handle is not None:
-            return True
-        kernel = self._kernel or ctypes.WinDLL("kernel32", use_last_error=True)
-        self._kernel = kernel
-        try:
-            handle = kernel.CreateMutexW(None, False, self.name)
-        except OSError:
-            return False
-        if not handle:
-            return False
-        if ctypes.get_last_error() == ERROR_ALREADY_EXISTS:
-            kernel.CloseHandle(handle)
-            return False
-        self._handle = handle
-        return True
-
-    def release(self):
-        if self._handle is None:
-            return False
-        self._kernel.CloseHandle(self._handle)
-        self._handle = None
-        return True
 
 
 @dataclass
