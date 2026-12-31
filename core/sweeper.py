@@ -15,10 +15,13 @@ removes them ("cleanup only by the sweeper (TTL, lease, `\\\\?\\`), never
 Two things it refuses, because a sweep is the one operation that cannot be
 undone: a root that is not one of the declared ephemeral class roots
 (`paths`'s `wt`, `cache`, `sessions`, `sandbox`), a drive root, the user
-profile, a cloud-synced folder, or a folder that contains another declared
-root; and a *reparse point* — an NTFS junction or a symlink — which is removed
-as the link it is, never followed (`os.path.islink` is False for a junction, so
-the old walk deleted a sibling folder's files through it).
+profile, a cloud-synced folder, a folder that contains another declared root,
+or one that lies in a declared area (state, custody, gov, spool, sessions,
+backups, skills); and a *reparse point* — an NTFS junction or a symlink — which
+is removed as the link it is, never followed (`os.path.islink` is False for a
+junction, so the old walk deleted a sibling folder's files through it). A link
+is never a protected prefix either: protecting one protects its own place, not
+the folder it points at.
 
 Long paths are the reason this is not `shutil.rmtree`: a worktree can be
 nested past MAX_PATH, where the plain API fails with `FileNotFoundError` on a
@@ -71,6 +74,14 @@ SWEEPABLE_CLASSES = ("wt", "cache", "sessions", "sandbox")
 _CLOUD_MARKERS = ("onedrive", "sharepoint", "dropbox", "icloud", "google drive")
 _FILE_ATTRIBUTE_REPARSE_POINT = 0x400
 
+#: The declared areas a class root must neither contain, lie in, nor be (STO-1,
+#: AE-6). `paths` declares all but the backups folder, which is the governor's
+#: own configuration (`backups.folder_of`); the sweep reads its
+#: `BVH_PATH_BACKUPS` beside the table.
+_DECLARED_AREAS = ("state", "custody", "gov", "spool", "sessions", "backups",
+                   "skills")
+_CONFIG_AREAS = ("backups",)
+
 
 class SweepRefused(PermissionError):
     """A root the sweeper will not touch."""
@@ -112,6 +123,22 @@ def path_key(path):
 
 def _norm(path):
     return path_key(path)
+
+
+def _literal_key(path):
+    """A path's own spelling -- case folded, `\\\\?\\` folded, no link resolved.
+
+    `path_key` resolves the longest existing prefix, which is right for asking
+    whether two spellings are one declared root and wrong for a link: resolving
+    it answers for the folder the link points at. A link's own place is this
+    key, so a self-junction is never a prefix over its target's class (AE-4).
+    """
+    text = os.path.abspath(str(path))
+    if text.startswith("\\\\?\\"):
+        text = text[4:]
+        if text[:4].upper() == "UNC\\":
+            text = "\\\\" + text[4:]
+    return os.path.normcase(text)
 
 
 def is_reparse_point(path):
@@ -201,6 +228,20 @@ def _remove_tree(path):
 
 def _protected(entry, protect):
     for kept in protect:
+        if is_reparse_point(kept):
+            # a link is never a protected prefix: it protects only itself, by
+            # its own spelling, and never the folder it points at (AE-4)
+            if _literal_key(entry) == _literal_key(kept):
+                return True
+            continue
+        if is_reparse_point(entry):
+            # a link's own place under a protected folder is protected; its
+            # target is not -- the comparison never resolves the link
+            here, kept_at = _literal_key(entry), _literal_key(kept)
+            if here == kept_at or here.startswith(
+                    kept_at.rstrip(os.sep) + os.sep):
+                return True
+            continue
         if _within(entry, kept) or _within(kept, entry):
             return True
     return False
@@ -341,31 +382,61 @@ def _paths_module():
     return module
 
 
-def assert_sweepable(root, environ=None):
-    """Refuse a root a sweep must not touch. Returns the canonical root.
+def assert_sweepable(root, environ=None, inside=None):
+    """Refuse a root a sweep must not touch. Returns the given root.
 
     A sweep deletes; the classes it owns are the ephemeral ones plan 3.4 names.
     Everything else is a refusal, named: a root that is not one of
     `paths`'s `wt`, `cache`, `sessions`, `sandbox`; a drive root; the user
-    profile; a cloud-synced folder; and a folder that *contains* another
-    declared root (a class root at C:/Dev would hand the sweeper the
-    governor's folders). Every one of those comparisons uses `path_key`, so an
-    extended-path or short spelling of a root is the root it is (S4-O32 Q-3).
+    profile; a cloud-synced folder; a folder that *contains* another declared
+    root; and a folder that *lies in* one of the declared areas -- state,
+    custody, gov, spool, sessions, backups and skills are asked both ways,
+    because a class root at C:/Dev would hand the sweeper the governor's
+    folders and a class root inside custody would hand it the custody (AE-6).
+    Every one of those comparisons uses `path_key`, so an extended-path or
+    short spelling of a root is the root it is (S4-O32 Q-3).
+
+    With `inside` -- the class root a caller is sweeping -- `root` may also be
+    a folder under it, reached through real folders only: every move asks this
+    for the entry's own parent, so a parent swapped for a junction after the
+    plan is refused (AE-1). A link is never a container: it is not counted as
+    lying inside, and the guard never resolves one to say that it does.
     """
     root = Path(root)
     paths = _paths_module()
-    table = paths.roots(environ)
+    env = os.environ if environ is None else environ
+    table = paths.roots(env)
+    for key in _CONFIG_AREAS:
+        value = env.get("BVH_PATH_" + key.upper())
+        if value:
+            table[key] = Path(value)
     canon = path_key(root)
     declared = {key: path_key(table[key]) for key in SWEEPABLE_CLASSES}
-    if not any(canon == place for place in declared.values()):
+    exact = any(canon == place for place in declared.values())
+    if exact:
+        # A root that is another declared root as well is ambiguous: pointing
+        # `cache` at `custody` would make custody ephemeral (S4-O18 D-4).
+        # Exactly one declared root may name this folder, and it is the class
+        # root.
+        aliases = sorted(key for key, place in table.items()
+                         if path_key(place) == canon)
+        if len(aliases) != 1:
+            raise SweepRefused(root, "is_another_root:" + ",".join(aliases))
+    elif inside is None:
         raise SweepRefused(root, "not_a_class_root")
-    # A root that is another declared root as well is ambiguous: pointing
-    # `cache` at `custody` would make custody ephemeral (S4-O18 D-4). Exactly
-    # one declared root may name this folder, and it is the class root.
-    aliases = sorted(key for key, place in table.items()
-                     if path_key(place) == canon)
-    if len(aliases) != 1:
-        raise SweepRefused(root, "is_another_root:" + ",".join(aliases))
+    else:
+        base = assert_sweepable(inside, environ)
+        base_key = _literal_key(base)
+        root_key = _literal_key(root)
+        if root_key != base_key and not root_key.startswith(
+                base_key.rstrip(os.sep) + os.sep):
+            raise SweepRefused(root, "not_inside_the_class_root")
+        relative = root_key[len(base_key.rstrip(os.sep)) + 1:]
+        current = Path(base)
+        for part in [one for one in relative.split(os.sep) if one]:
+            current = current / part
+            if is_reparse_point(current):
+                raise SweepRefused(root, "a_link_in_the_parent_chain")
     if canon == path_key(os.path.splitdrive(canon)[0] + os.sep):
         raise SweepRefused(root, "drive_root")
     if canon == path_key(os.path.expanduser("~")):
@@ -381,6 +452,9 @@ def assert_sweepable(root, environ=None):
             continue
         if place_key.startswith(canon.rstrip(os.sep) + os.sep):
             raise SweepRefused(root, f"contains_declared_root:{key}")
+        if key in _DECLARED_AREAS and canon.startswith(
+                place_key.rstrip(os.sep) + os.sep):
+            raise SweepRefused(root, f"inside_declared_root:{key}")
     # The guard compares real paths (so a symlinked root cannot slip past it)
     # but the sweep works on the path it was given: rewriting it to the
     # realpath would also rewrite every report row and 8.3-vs-long names.

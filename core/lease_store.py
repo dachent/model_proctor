@@ -979,6 +979,39 @@ def lease_folders(kind, scope, tmp_dir, environ=None):
     return found
 
 
+#: The session states in which a session is over (STO-1 D3): nothing of it is
+#: left to stop. `upkeep.ENDED` is this one list.
+SESSION_ENDED = ("closed", "missing")
+
+
+def session_keeps(entry, root, rows, held_ids):
+    """Why the sessions row of this folder keeps it, or None (S4-O40 AE-5).
+
+    The folder is `<sid>` under the sessions class root. The sessions table says
+    whether that session is over: a state not in `SESSION_ENDED`, or the row's
+    own lease still held. Folder and row meet by the sweep's one path key, so
+    the case Windows ignores never decides, and the row's `lease_id` -- never a
+    scope's spelling -- says which lease is the session's. One function: the
+    plan asks it per entry, and the store's locked move asks it again inside the
+    lock that renames, so a session started between the two keeps its folder.
+    """
+    key = sweeper.path_key(entry)
+    for row in rows:
+        sid = str(row.get("sid") or "")
+        if not sid:
+            continue
+        if sweeper.path_key(Path(root) / sid) != key:
+            continue
+        state = str(row.get("state") or "")
+        if state not in SESSION_ENDED:
+            return "session %s is not ended (%s)" % (sid, state or "no state")
+        lease_id = row.get("lease_id")
+        if lease_id and str(lease_id) in held_ids:
+            return "a lease of session %s is held (%s)" % (sid, lease_id)
+        return None
+    return None
+
+
 # ---------------------------------------------------------------------------
 # Processes: liveness by pid plus creation time, and the tree below them.
 # ---------------------------------------------------------------------------
@@ -2364,8 +2397,10 @@ class LeaseStore:
         moved = False
         try:
             with self._writing("move_unleased") as conn:
+                held_ids = set()
                 for row in conn.execute(
                         "SELECT * FROM leases WHERE state='held'").fetchall():
+                    held_ids.add(str(row["id"]))
                     try:
                         folders = lease_folders(row["kind"], row["scope"],
                                                 row["tmp_dir"], self._environ)
@@ -2385,6 +2420,23 @@ class LeaseStore:
                             raise ifc.InterfaceRefused(
                                 INTERFACE, "move_unleased", ifc.LEASE_HELD,
                                 f"a held lease names {folder} ({row['id']})")
+                # What is alive is asked again inside the lock that moves, by
+                # the plan's own function: a session row (or its lease) taken
+                # between the plan and this move keeps its folder (AE-5).
+                try:
+                    sessions_root = paths.get("sessions", self._environ)
+                    session_rows = [dict(one) for one in conn.execute(
+                        "SELECT sid, state, lease_id FROM sessions").fetchall()]
+                except (sqlite3.Error, OSError) as exc:
+                    raise ifc.InterfaceRefused(
+                        INTERFACE, "move_unleased", ifc.LEASE_INVALID,
+                        f"the sessions table cannot be read; nothing was "
+                        f"moved ({type(exc).__name__}: {exc})") from None
+                why = session_keeps(source, sessions_root, session_rows,
+                                    held_ids)
+                if why is not None:
+                    raise ifc.InterfaceRefused(
+                        INTERFACE, "move_unleased", ifc.LEASE_HELD, why)
                 if sweeper.is_reparse_point(source) \
                         or _file_id(source) != ident:
                     raise ifc.InterfaceRefused(
