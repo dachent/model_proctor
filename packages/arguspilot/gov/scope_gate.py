@@ -260,9 +260,10 @@ def check(governor, target, *, report=None, at=None, cache=None):
 def _unread_hold(report, ticket):
     """This ticket's own unread hold from the tick's directive stage, or None.
 
-    Only the read/record holds (`kind` "unread") refuse here: a hold on the
-    write-back leaves the directive unwritten, and the register's own rule
-    (`directive_unwritten`) is what names that.
+    A hold that names no ticket (the stage could not start at all) is every
+    ticket's hold for this tick. Only the read/record holds (`kind` "unread")
+    refuse here: a hold on the write-back leaves the directive unwritten, and the
+    register's own rule (`directive_unwritten`) is what names that.
     """
     answer = getattr(report, "directive_writeback", None)
     if not isinstance(answer, dict):
@@ -270,7 +271,8 @@ def _unread_hold(report, ticket):
     for one in answer.get("held") or ():
         if not isinstance(one, dict) or one.get("kind") != "unread":
             continue
-        if str(one.get("ticket") or "") == str(ticket):
+        held_ticket = str(one.get("ticket") or "")
+        if not held_ticket or held_ticket == str(ticket):
             return one
     return None
 
