@@ -289,5 +289,42 @@ class Withdraw(Base):
                          "relay-a", answers[-1])
 
 
+class Spent(Base):
+    """J-1: one comment line is one act, and it is spent."""
+
+    def test_a_decide_line_that_already_acted_is_spent(self):
+        import grant_register
+        governor = self.build()
+        self.own_page()
+        self.tick(governor)
+        source = self.comment("DECIDE G-held-1 active", comment_id="7001")
+        register = governor.register()
+        register.record_grant(ifc.Grant(
+            "G-held-1", TICKET, "active", "jira:comment:701",
+            "owner_comment"))
+        store = governor.store()
+        conn = store.connection()
+        with store.unit(conn):
+            grant_register.hold_active_grants(
+                store, conn, "2026-12-26T00:00:00", "drill-1")
+        self.submit("decide-grant", grant="G-held-1", decision="active",
+                    source=source, reason="the owner's word")
+        self.tick(governor)
+        self.assertEqual(register.grant("G-held-1").state, "active",
+                         self.answers(governor, "decide-grant"))
+        with store.unit(conn):                 # a later restore holds it again
+            grant_register.hold_active_grants(
+                store, conn, "2026-12-26T01:00:00", "drill-2")
+        self.assertEqual(register.grant("G-held-1").state, "OUTCOME_UNKNOWN")
+        self.submit("decide-grant", grant="G-held-1", decision="active",
+                    source=source, reason="the owner's word")
+        self.tick(governor)
+        answers = self.answers(governor, "decide-grant")
+        self.assertEqual(answers[-1]["answer"].get("code"), "duplicate_event",
+                         answers[-1])
+        self.assertEqual(register.grant("G-held-1").state, "OUTCOME_UNKNOWN",
+                         "a spent line settled the re-held grant")
+
+
 if __name__ == "__main__":
     unittest.main()

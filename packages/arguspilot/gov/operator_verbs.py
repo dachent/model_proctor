@@ -124,9 +124,31 @@ def decide_grant(governor, report=None, at=None):
                     CALL, VERB, ifc.ADAPTER_UNKNOWN,
                     "comment %s states no author, so no one can be named as "
                     "the owner who settled %s" % (source, grant_id))
+            act = acts[0]
+            key = owner_channel.act_key(comment, act)
+            if key in owner_channel.spent_keys(governor):
+                # J-1: one comment line is one act; a retried request answers
+                # the act it already made **while that act still stands**, and
+                # another use is refused by name
+                seen = _decided(conn, grant_id)
+                still = str(held.state or "")
+                if still == decision and seen is not None \
+                        and seen[0] == decision \
+                        and str(seen[1].get("actor") or "") == actor \
+                        and str(seen[1].get("reason") or "") == reason:
+                    return {"verb": VERB, "request_id": request.request_id,
+                            "grant": grant_id, "state": decision,
+                            "actor": actor, "replay": True}
+                raise ifc.InterfaceRefused(
+                    CALL, VERB, ifc.DUPLICATE_EVENT,
+                    "comment %s line %d already acted; the grant is %s now, so "
+                    "the line is spent and a new line is needed"
+                    % (getattr(comment, "comment_id", ""),
+                       int(getattr(act, "line", 0) or 0), still or "unknown"))
         else:
             actor = _text(payload.get("actor"), VERB,
                           "the operator who asks for the revocation")
+            act = None
         try:
             decided = register.decide_grant(grant_id, decision, actor, reason)
         except ifc.InterfaceRefused as exc:
@@ -142,6 +164,9 @@ def decide_grant(governor, report=None, at=None):
             return {"verb": VERB, "request_id": request.request_id,
                     "grant": grant_id, "state": decision, "actor": actor,
                     "replay": True}
+        if act is not None:
+            owner_channel.record_act(governor, conn, VERB, comment, act,
+                                     at=str(at or governor.now()))
         return {"verb": VERB, "request_id": request.request_id,
                 "grant": decided.grant_id, "state": decided.state,
                 "actor": actor, "reason": reason}
@@ -197,6 +222,7 @@ def condition_met(governor, report=None, at=None):
                 "the request names evidence %r; the owner's line names %r"
                 % (evidence, line_evidence))
         evidence = line_evidence
+        act = acts[0]
         when = str(at or governor.now())
         if when.endswith("Z"):
             when = when[:-1]
@@ -217,6 +243,8 @@ def condition_met(governor, report=None, at=None):
                     "ruling": ruling_id,
                     "condition_met_at": str(fresh["condition_met_at"]),
                     "evidence": evidence, "replay": True}
+        owner_channel.record_act(governor, conn, CONDITION, comment, act,
+                                 at=when)
         return {"verb": CONDITION, "request_id": request.request_id,
                 "ruling": ruling_id,
                 "condition_met_at": body.condition_met_at,

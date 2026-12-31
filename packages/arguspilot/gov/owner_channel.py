@@ -1084,6 +1084,38 @@ def _act_key(comment_id, act, digest):
                          str(digest)[:8])
 
 
+def act_key(comment, act):
+    """The one spent key of an owner comment's act line (J-1)."""
+    digest = _hash(tracker_text.flatten(getattr(comment, "body", "") or ""))
+    return _act_key(str(getattr(comment, "comment_id", "")), act, digest)
+
+
+def spent_keys(governor):
+    """Every act line already spent, from the owner channel's own events."""
+    return _used(governor)
+
+
+def record_act(governor, conn, verb, comment, act, at=""):
+    """Record one operator act's line as spent, in the caller's transaction.
+
+    J-1: one comment line is one act. The key is the comment id, the line and
+    the text it stood in; the owner channel's own spent reader (`_used`) sees it,
+    so the same line can neither act twice nor act again in the owner stage.
+    """
+    key = act_key(comment, act)
+    store = governor.store()
+    with store.unit(conn):
+        store.append(conn, ifc.Event(
+            event_id="owner_channel:operator:%s:%s" % (verb, key), kind="note",
+            entity_type=EVENT, entity_id="operator:" + str(verb),
+            at=at or governor.now(),
+            payload={"acted": [key], "verb": str(verb),
+                     "comment_id": str(getattr(comment, "comment_id", "")),
+                     "line": int(getattr(act, "line", 0) or 0)}),
+            store.current_revision(conn, EVENT, "operator:" + str(verb)))
+    return key
+
+
 def _spent_state(comment_id, acts, digest, spent):
     """`spent`, `edited` or `new` for one comment, and its act keys.
 

@@ -187,6 +187,8 @@ def resolve(governor, report=None, at=None):
         body = register.resolve_conflict(
             conflict_id=conflict_id, holding_relay_id=holding,
             source_id=source, reason=reason)
+        owner_channel.record_act(governor, conn, RESOLVE, comment, acts[0],
+                                 at=str(at or governor.now()))
         return {"verb": RESOLVE, "request_id": request.request_id,
                 "conflict": body.get("id") if isinstance(body, dict) else None,
                 "state": body.get("state") if isinstance(body, dict) else None,
