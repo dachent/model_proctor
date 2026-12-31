@@ -66,6 +66,15 @@ SHORT_SHA = re.compile(r"^[0-9a-f]{12,39}$")
 #: a commit's own name and one path segment is all it needs (r47). Any other
 #: revision is a branch or tag and is resolved to its commit before the read.
 COMMIT_NAME = re.compile(r"^[0-9a-f]{7,40}$")
+#: One branch spelling, the one both platforms key their branches by: a ref
+#: written `refs/heads/main` is the branch `main` (M-8).
+HEADS = "refs/heads/"
+
+
+def _plain(ref):
+    """`refs/heads/<name>` -> `<name>`; anything else unchanged."""
+    text = str(ref)
+    return text[len(HEADS):] if text.startswith(HEADS) else text
 #: The bar's findings key: an approval's key and its grammar live in
 #: `approval.KEY_SHAPE` (one shape, minted there and parsed here).
 #: A findings list's key: the pull request, the head, and -- since r20 (7d) --
@@ -128,6 +137,19 @@ class NotImplementedRefusal(ifc.InterfaceRefused):
     def __init__(self, call):
         super().__init__(INTERFACE, call, ifc.NOT_IMPLEMENTED,
                          "this transport states no tree for that question")
+
+
+class FirstCommit(NamedTuple):
+    """The oldest commit holding a path, and the account the host states for it.
+
+    R24 (AUT-2): the first commit on `main` that holds the manifest is read from
+    the host, never from a local note. The platforms state no account that
+    *pushed* a given commit in this answer; `pusher` is what the answer itself
+    states when it states one, and None otherwise -- the pin records that it
+    does not rather than guessing an author from the commit.
+    """
+    sha: str
+    pusher: str = None
 
 
 class SameTree(NamedTuple):
@@ -307,9 +329,8 @@ def iso_at(value):
 
 
 def _branch(ref):
-
     """One path segment for a branch: `integration/s1` is one ref, not two."""
-    return quote(str(ref), safe="")
+    return quote(_plain(ref), safe="")
 
 
 def _link_next(answer):
@@ -339,6 +360,26 @@ def _short_matches(full, short):
     if not SHORT_SHA.match(short.lower()) or not full.lower().startswith(short.lower()):
         return False
     return len(short) >= 12
+
+
+def _stated_pusher(row):
+    """The pushing account an answer states, when it states one.
+
+    The commit listings state an author and a committer, never the account that
+    pushed the commit; a recording or a future platform that does state it puts
+    it under `pusher` (or `pushed_by`), as a name or an account object. Anything
+    else is the absence the pin records -- an author is not a pusher.
+    """
+    for name in ("pusher", "pushed_by"):
+        found = row.get(name)
+        if isinstance(found, str) and found.strip():
+            return found.strip()
+        if isinstance(found, dict):
+            for key in ("login", "account_id", "nickname", "uuid"):
+                value = found.get(key)
+                if isinstance(value, str) and value.strip():
+                    return value.strip()
+    return None
 
 
 def _same_head(stated, head):
@@ -617,6 +658,31 @@ class RestHost:
     def text_limit(self):
         return 0
 
+    def first_commit_with_path(self, ref, path):
+        """The oldest commit reachable from `ref` whose tree touched `path`.
+
+        R24: the pin reads the first commit that holds the manifest from the
+        host. The platforms answer a path's history newest first; its last row
+        is the commit that introduced the path. No such commit is a stated
+        absence (`NotThere`), never a guessed commit.
+        """
+        _text(ref, "first_commit_with_path", "ref")
+        _text(path, "first_commit_with_path", "path")
+        raise NotImplementedRefusal("first_commit_with_path")
+
+    def _first_of(self, rows, ref, path):
+        """The last row of a newest-first history, as `FirstCommit`."""
+        rows = [one for one in rows if isinstance(one, dict)]
+        if not rows:
+            raise NotThere("first_commit_with_path",
+                           "%r holds no commit with %s" % (ref, path))
+        row = rows[-1]
+        sha = str(row.get("sha") or row.get("hash") or "")
+        if re.fullmatch(r"[0-9a-f]{40}", sha) is None:
+            _refuse("first_commit_with_path", ifc.ADAPTER_UNKNOWN,
+                    "the host states no full commit for %r" % (ref,))
+        return FirstCommit(sha, _stated_pusher(row))
+
     def changed_paths(self, base, head):
         raise NotImplementedRefusal("changed_paths")
 
@@ -758,10 +824,19 @@ class GitHubHost(RestHost):
         rev = _text(rev, "read_blob", "rev")
         path = _text(path, "read_blob", "path")
         answer = self.call("GET", self._path("/contents/%s?ref=%s"
-                                             % (quote(path), quote(rev))),
+                                             % (quote(path), quote(_plain(rev)))),
                            accept="application/vnd.github.raw",
                            call="read_blob")
         return getattr(answer, "body", b"") or b""
+
+    def first_commit_with_path(self, ref, path):
+        """The path's history on `ref`, every page, oldest last (R24)."""
+        ref = _text(ref, "first_commit_with_path", "ref")
+        path = _text(path, "first_commit_with_path", "path")
+        rows = self.pages(self._path("/commits?sha=%s&path=%s&per_page=100"
+                                     % (quote(_plain(ref)), quote(path))),
+                          call="first_commit_with_path")
+        return self._first_of(rows, ref, path)
 
     def compare(self, base_ref, head_ref):
         base_ref = _text(base_ref, "compare", "base_ref")
@@ -1766,6 +1841,46 @@ class BitbucketHost(RestHost):
                                                     quote(path)),
                            accept="*/*", call="read_blob")
         return getattr(answer, "body", b"") or b""
+
+    def first_commit_with_path(self, ref, path):
+        """The path's history on `ref`, every page, oldest last (R24).
+
+        A ref carrying a slash is resolved to its commit first, as `read_blob`
+        does: the endpoint takes one segment for the revision (r47).
+        """
+        ref = _text(ref, "first_commit_with_path", "ref")
+        path = _text(path, "first_commit_with_path", "path")
+        commit = ref if COMMIT_NAME.match(ref) else self._ref_commit(ref)
+        rows = self.pages("%s/commits/%s?path=%s&pagelen=100"
+                          % (self.api, quote(commit), quote(path)),
+                          call="first_commit_with_path")
+        return self._first_holding(rows, ref, path)
+
+    def _first_holding(self, rows, ref, path):
+        """The oldest row whose own tree holds `path` (M-8).
+
+        Bitbucket's `/commits/{rev}?path=` follows a rename: its last row can be
+        the commit *before* the path got its name, whose tree does not carry it.
+        The commit the pin needs is the oldest row whose tree holds the path
+        now. A 404 moves to the next row; any other failure is doubt and
+        travels (never a guessed commit).
+        """
+        rows = [one for one in rows if isinstance(one, dict)]
+        for row in reversed(rows):
+            sha = str(row.get("hash") or row.get("sha") or "")
+            if re.fullmatch(r"[0-9a-f]{40}", sha) is None:
+                _refuse("first_commit_with_path", ifc.ADAPTER_UNKNOWN,
+                        "the host states no full commit for %r" % (ref,))
+            try:
+                self.read_blob(sha, path)
+            except Exception as exc:           # noqa: BLE001 - a 404 moves on
+                if getattr(exc, "not_found", False) or \
+                        getattr(exc, "status", None) == 404:
+                    continue
+                raise
+            return FirstCommit(sha, _stated_pusher(row))
+        raise NotThere("first_commit_with_path",
+                       "%r holds no commit with %s" % (ref, path))
 
     def compare(self, base_ref, head_ref):
         base_ref = _text(base_ref, "compare", "base_ref")

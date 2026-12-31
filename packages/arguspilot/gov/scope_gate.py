@@ -117,16 +117,70 @@ def _pinned(register):
                           % (getattr(exc, "detail", None) or exc)) from None
 
 
-def _documents(host, ref, scope_ids, cache):
-    """{scope id: (text, why)} at one ref, read once per base per tick."""
+def _require_rulings(register, pin):
+    """The pin's 9 rulings must be in the store before it approves a scope (M-9a).
+
+    AUT-2: the manifest and the rulings of 7.1 are imported as one unit, so a
+    pin the store can judge with always has them. A `g0_manifest` row whose
+    rulings were never imported (a direct importer's row, or a hand-inserted
+    one) is not a pin this gate uses: it refuses, naming what is missing,
+    rather than reading a scope approval the owner's rulings never backed.
+    """
+    expected = set(pin.get("ruling_hashes") or {})
+    try:
+        rows = register.connection().execute(
+            "SELECT id FROM rulings WHERE manifest_id=?",
+            (pin.get("id"),)).fetchall()
+    except Exception as exc:                   # noqa: BLE001 - unreadable
+        raise GateRefused("pin", ifc.SCHEMA_REFUSED,
+                          "the rulings of the pin cannot be read: %s"
+                          % type(exc).__name__) from None
+    missing = sorted(expected - {str(row[0]) for row in rows})
+    if missing:
+        raise GateRefused(
+            "pin", ifc.SCHEMA_REFUSED,
+            "the pin %s holds %d of the G0 rulings in its import and the store "
+            "has %d of them; missing %s: a pin is its rulings too, and the "
+            "scopes it names are not approved until they are imported"
+            % (pin.get("id"), len(expected), len(expected) - len(missing),
+               missing[:3]))
+
+
+def _unpinned(governor, target, cache):
+    """("held"|"free", detail): is there a G0 manifest on the target's base?
+
+    R24 asks the base's **history** (`g0_pin.unpinned`), and the tick asks one
+    base one question: the answer is remembered in the tick's own cache under
+    the base ref, so two targets on one head read it once.
+    """
+    import g0_pin
+    ref = str(getattr(target, "base_ref", "") or "")
+    key = ("g0_unpinned", ref)
+    if isinstance(cache, dict) and key in cache:
+        return cache[key]
+    answer = g0_pin.unpinned(getattr(governor, "code_host", None), ref)
+    if isinstance(cache, dict):
+        cache[key] = answer
+    return answer
+
+
+def _documents(host, ref, scope_ids, cache, files=None):
+    """{scope id: (text, why)} at one ref, read once per base per tick.
+
+    The path is the pinned manifest's own (`pin["files"]`); the twelve standard
+    paths are the fallback for an import from before the manifest's paths were
+    stored, so an owner's manifest that names another path is read where it
+    says (M-4).
+    """
     key = ("scope_docs", ref)
     if isinstance(cache, dict):
         held = cache.get(key)
         if isinstance(held, dict):
             return held
+    files = files if isinstance(files, dict) else {}
     out = {}
     for scope_id in scope_ids:
-        path = SCOPE_PATH % (scope_id,)
+        path = str(files.get(scope_id) or SCOPE_PATH % (scope_id,))
         try:
             text = host.read_blob(ref, path)
         except Exception as exc:               # noqa: BLE001 - unknown
@@ -146,42 +200,66 @@ def _documents(host, ref, scope_ids, cache):
 def scope_drift(governor, target, register, cache=None, report=None):
     """(code, subject, detail) for the first scope document that moved, or None.
 
-    Only the pin's own repository is judged: the pin states nothing about another
-    repository's documents. The text is the target's base ref **now**, and the
-    comparison is the pin's digest, through `scope_approved`.
+    The pin's own repository is judged (its slug compared without case, as the
+    hosts do), and a pin of ANOTHER repository is named, not silently free: a
+    store that pins one repository says nothing that could approve another's
+    documents. The text is the target's base ref **now**, and the comparison is
+    the pin's digest, through `scope_approved`.
     """
     pin = _pinned(register)
     if pin is None:
-        import g0_pin
-        verdict, why = g0_pin.unpinned(
-            getattr(governor, "code_host", None),
-            str(getattr(target, "base_ref", "") or ""))
+        verdict, why = _unpinned(governor, target, cache)
         if verdict == "held":
             return (SCOPE_UNPINNED, "manifest", why)
         if report is not None:
+            fact = {"code": "g0_unpinned", "subject": "manifest",
+                    "detail": why}
+            # M-5: the tick's own report is what survives a tick (the dispatch
+            # body is replaced after the gate runs); the dispatch copy stays
+            # for the gate's direct callers, whose report is the dispatch body
+            named = getattr(report, "named", None)
+            if isinstance(named, list):
+                named.append(dict(fact))
             facts = getattr(report, "dispatch", None)
             if not isinstance(facts, dict):
                 facts = {}
                 report.dispatch = facts
-            named = facts.setdefault("named", [])
-            if isinstance(named, list):
-                named.append({"code": "g0_unpinned", "subject": "manifest",
-                              "detail": why})
-        return None
-    if pin is None:
+            dispatch_named = facts.setdefault("named", [])
+            if isinstance(dispatch_named, list):
+                dispatch_named.append(dict(fact))
         return None
     scopes = pin.get("scopes") or {}
     if not isinstance(scopes, dict) or not scopes:
         return None
-    if str(getattr(target, "repo", "") or "") != str(pin.get("repo") or ""):
+    target_repo = str(getattr(target, "repo", "") or "").strip()
+    pin_repo = str(pin.get("repo") or "").strip()
+    if target_repo.casefold() != pin_repo.casefold():
+        # AUT-2 R20: a target repository that holds a G0 manifest of its own
+        # and has no pin FOR ITSELF is held, whatever other pin the store
+        # carries -- another repository's approval says nothing about its
+        # scopes, and the unpinned question is asked of the target's base.
+        verdict, why = _unpinned(governor, target, cache)
+        if verdict == "held":
+            return (SCOPE_UNPINNED, "manifest", why)
+        # a pin of ANOTHER repository is named, not silently free: the tick's
+        # own facts say which pin judged nothing here, and the start is not
+        # refused (the pinned node: another repository's pin is not judged)
+        facts = getattr(report, "named", None)
+        if isinstance(facts, list):
+            facts.append({"code": "g0_other_repository", "subject": pin_repo,
+                          "detail": "the G0 pin is %r at %s; the target is %r, "
+                                    "which that pin says nothing about"
+                                    % (pin_repo, pin.get("sha"), target_repo)})
         return None
+    _require_rulings(register, pin)
     ref = str(getattr(target, "base_ref", "") or "")
     host = governor.code_host
     if host is None or not ref:
         return (SCOPE_UNREAD, "base",
                 "the target states no base ref to read the scope documents at, "
                 "or the governor has no code host")
-    documents = _documents(host, ref, sorted(scopes), cache)
+    documents = _documents(host, ref, sorted(scopes), cache,
+                           pin.get("files") or {})
     for scope_id in sorted(scopes):
         text, why = documents.get(scope_id, (None, "no read"))
         if text is None:

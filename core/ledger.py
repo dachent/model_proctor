@@ -1387,6 +1387,7 @@ class Ledger:
                     f"{MANIFEST_RULING_COUNT}")
         digests = {}
         files = set()
+        paths = {}
         for entry in entries:
             if not isinstance(entry, dict) \
                     or type(entry.get("id")) is not str \
@@ -1409,6 +1410,7 @@ class Ledger:
                         f"{entry['id']!r} is not one of the plan's twelve "
                         f"scopes {list(MANIFEST_SCOPE_IDS)}")
             digests[entry["id"]] = got
+            paths[entry["id"]] = entry["file"]
         missing = sorted(set(MANIFEST_SCOPE_IDS) - set(digests))
         if missing:
             _refuse("import_manifest", ifc.SCHEMA_REFUSED,
@@ -1416,16 +1418,17 @@ class Ledger:
         with _Unit(conn):
             pin = conn.execute("SELECT * FROM g0_manifest ORDER BY rowid LIMIT 1"
                                ).fetchone()
-            # the same commit under another ref is a repeat of that commit
+            # the same commit under another ref -- or the repository's other
+            # case (M-9) -- is a repeat of that commit: a 40-hex sha names one
+            # commit, and the repository is the one compared below, without case
             existing = conn.execute(
-                "SELECT id FROM g0_manifest WHERE repo=? AND sha=?",
-                (repo, sha)).fetchone()
+                "SELECT id FROM g0_manifest WHERE sha=?", (sha,)).fetchone()
             if pin is not None:
                 # AUT-2 (R21, design/HARNESS_V3_PLAN.md:162): the manifest that
                 # counts is the one blob at the repo, ref and SHA the code host
                 # recorded; a later commit that replaces a scope text together
                 # with its hash is not that blob and approves nothing.
-                if repo != pin["repo"]:
+                if str(repo).casefold() != str(pin["repo"]).casefold():
                     _refuse("import_manifest", ifc.SCHEMA_REFUSED,
                             f"another repo {repo!r} is not the pin "
                             f"({pin['repo']!r} at {pin['sha']}); a repo of its "
@@ -1450,7 +1453,7 @@ class Ledger:
                             kind="import", entity_type="manifest",
                             entity_id=existing["id"], at=at,
                             payload={"repo": repo, "ref": ref, "sha": sha,
-                                     "scopes": digests,
+                                     "scopes": digests, "files": paths,
                                      "rulings": sorted(rulings),
                                      "ruling_hashes": ruling_hashes,
                                      "filled_in": True}),
@@ -1494,7 +1497,7 @@ class Ledger:
                 event_id=self._event_id("manifest", manifest_id, "import", 1),
                 kind="import", entity_type="manifest", entity_id=manifest_id,
                 at=at, payload={"repo": repo, "ref": ref, "sha": sha,
-                                "scopes": digests,
+                                "scopes": digests, "files": paths,
                                 "scope_count": len(digests),
                                 "ruling_count": len(rulings),
                                 "rulings": sorted(rulings),
@@ -1522,6 +1525,30 @@ class Ledger:
             return {}
         payload = json.loads(event[0] or "{}")
         return dict(payload.get("scopes") or {})
+
+    def manifest_files(self, conn, manifest_id=None):
+        """{scope id: its path} for the pin, from its import event.
+
+        M-4: the manifest names each scope's own `file`, and that path is what
+        the gate reads at the base; the twelve standard paths are only what an
+        import from before the paths were stored falls back to.
+        """
+        if manifest_id is None:
+            row = conn.execute("SELECT id FROM g0_manifest ORDER BY rowid "
+                               "LIMIT 1").fetchone()
+        else:
+            row = conn.execute("SELECT id FROM g0_manifest WHERE id=?",
+                               (manifest_id,)).fetchone()
+        if row is None:
+            return {}
+        event = conn.execute(
+            "SELECT payload FROM events WHERE entity_type='manifest' AND "
+            "entity_id=? AND kind='import' ORDER BY seq DESC LIMIT 1",
+            (row[0],)).fetchone()
+        if event is None:
+            return {}
+        payload = json.loads(event[0] or "{}")
+        return dict(payload.get("files") or {})
 
     def manifest_rulings(self, conn, manifest_id=None):
         """{ruling id: canonical text hash} for the pin, from its import event."""
