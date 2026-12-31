@@ -1142,10 +1142,84 @@ class AuthorityRegister:
                              "directives")
         return [_as_directive(row) for row in rows]
 
+    def directives_from_source(self, ticket_key: str,
+                               source_id: str) -> List[Dict[str, Any]]:
+        """The directive rows one owner comment (its register source) made on a ticket."""
+        rows = _readable(
+            self.connection(),
+            "SELECT d.* FROM directives d JOIN rulings r ON r.id=d.ruling_id "
+            "WHERE d.ticket_key=? AND r.source_id=? ORDER BY d.created_at, d.id",
+            (ticket_key, source_id), "directives_from_source")
+        return [_as_directive(row) for row in rows]
+
+    def superseded_directives(self) -> frozenset:
+        """The ids of directives a newer row of the same comment replaced."""
+        rows = _readable(
+            self.connection(),
+            "SELECT entity_id FROM events WHERE entity_type='directive' AND "
+            "id LIKE 'directive:%:superseded:%'", (),
+            "superseded_directives")
+        return frozenset(str(row["entity_id"]) for row in rows)
+
+    def current_directives(self,
+                           ticket_key: Optional[str] = None) -> List[Dict[str, Any]]:
+        """The directives that stand: every row no newer row of its comment replaced."""
+        gone = self.superseded_directives()
+        return [row for row in self.directives(ticket_key)
+                if row["id"] not in gone]
+
+    def supersede_directive(self, directive_id: str, by,
+                            at: str = "") -> Dict[str, Any]:
+        """One directive replaced by the newer rows of the same owner comment.
+
+        An edited comment keeps its comment id but changes a line's words, so the
+        new row (whose ruling id carries the line's own hash) replaces the old one
+        **by name**: this event names the replacing row(s), the old row stays as
+        history, and neither the gate nor the write-back treats it as live.
+        """
+        _text("supersede_directive", "directive_id", directive_id, required=True)
+        replacements = [str(one) for one in (by if isinstance(by, (list, tuple))
+                                             else (by,)) if str(one or "")]
+        if not replacements:
+            _refuse("supersede_directive", ifc.ARGUMENT_MISSING,
+                    "a replacement directive id is required")
+        when = _utc("supersede_directive", "at", at) or self.now()
+        conn = self.connection()
+        with _Unit(conn, "supersede_directive"):
+            row = conn.execute("SELECT * FROM directives WHERE id=?",
+                               (directive_id,)).fetchone()
+            if row is None:
+                _refuse("supersede_directive", ifc.ARGUMENT_MISSING,
+                        f"no directive {directive_id!r}")
+            for one in replacements:
+                if conn.execute("SELECT 1 FROM directives WHERE id=?",
+                                (one,)).fetchone() is None:
+                    _refuse("supersede_directive", ifc.ARGUMENT_MISSING,
+                            f"no replacement directive {one!r}")
+            event_id = "directive:%s:superseded:1" % directive_id
+            if conn.execute("SELECT 1 FROM events WHERE id=?",
+                            (event_id,)).fetchone() is not None:
+                return _as_directive(conn.execute(
+                    "SELECT * FROM directives WHERE id=?",
+                    (directive_id,)).fetchone())
+            revision = self.ledger.current_revision(conn, "directive",
+                                                    directive_id)
+            self.ledger.append(conn, ifc.Event(
+                event_id=event_id, kind="ruling", entity_type="directive",
+                entity_id=directive_id, at=when, ticket_key=row["ticket_key"],
+                payload={"by": sorted(set(replacements))}), revision)
+            return _as_directive(conn.execute(
+                "SELECT * FROM directives WHERE id=?",
+                (directive_id,)).fetchone())
+
     def unwritten_directives(self,
                              ticket_key: Optional[str] = None) -> List[Dict[str, Any]]:
-        """The directives a dispatch must write back to their ticket first."""
-        return [row for row in self.directives(ticket_key)
+        """The directives a dispatch must write back to their ticket first.
+
+        A directive a newer row replaced is history, not an unwritten duty: the
+        current rows are what the gate and the write-back read.
+        """
+        return [row for row in self.current_directives(ticket_key)
                 if row["written_back_at"] is None]
 
     def mark_directive_written_back(self, directive_id: str, comment_id: str,

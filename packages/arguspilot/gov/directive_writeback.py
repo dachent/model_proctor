@@ -64,7 +64,13 @@ def target_tickets(governor):
 
 
 def record_directives(governor, register, at, out, found=None):
-    """The owner's `DIRECTIVE` lines become rows; a second tick adds none."""
+    """The owner's `DIRECTIVE` lines become rows; a second tick adds none.
+
+    One row per line: the ruling id is the comment id and the line's own hash, so
+    two lines are two rows and an edited line is a new row that supersedes the old
+    one by name (only the current words are written back).
+    """
+    import ledger as ledger_module
     import owner_channel
     import owner_lines
     if found is None:
@@ -80,26 +86,58 @@ def record_directives(governor, register, at, out, found=None):
                                 "code": getattr(exc, "code", None)
                                 or "comment_unreadable"})
             continue
-        for line in lines:
-            if line.kind != "DIRECTIVE":
-                continue
+        acts = [line for line in lines if line.kind == "DIRECTIVE"]
+        if not acts:
+            continue
+        try:
+            source = owner_channel.source_of(governor, comment.comment_id)
+        except Exception as exc:               # noqa: BLE001 - unreadable, named
+            out["held"].append({"ticket": ticket, "kind": "unread",
+                                "comment": comment.comment_id,
+                                "code": getattr(exc, "code", None)
+                                or "comment_unreadable",
+                                "detail": str(exc)[:300]})
+            continue
+        # one row per line: the comment id and the line's own hash name it, so
+        # edited words are a new row and two lines are two rows
+        live = {}
+        for line in acts:
+            ticket_key = line.ticket or ticket
             text = str(line.value or "").strip()
             if not text:
-                out["held"].append({"ticket": ticket, "kind": "unread",
+                out["held"].append({"ticket": ticket_key, "kind": "unread",
                                     "comment": comment.comment_id,
                                     "code": "directive_empty"})
                 continue
-            ruling_id = "ruling-" + str(comment.comment_id)
-            if any(row.get("ruling_id") == ruling_id
-                   for row in register.directives(line.ticket or ticket)):
+            digest = ledger_module.text_hash(text)
+            ruling_id = "ruling-%s-%s" % (comment.comment_id, digest[:12])
+            slot = live.setdefault(ticket_key, {"rulings": set(), "rows": set()})
+            slot["rulings"].add(ruling_id)
+            rows = [row for row in register.directives(ticket_key)
+                    if row.get("ruling_id") == ruling_id]
+            if rows:
+                slot["rows"].update(row["id"] for row in rows)
                 continue
-            source = owner_channel.source_of(governor, comment.comment_id)
             register.record_ruling(ifc.Ruling(
                 ruling_id=ruling_id, kind="directive", text=text, text_hash="",
                 source_id=source, author_kind="owner"))
             row = register.record_directive(ruling_id, text,
-                                            ticket_key=line.ticket or ticket)
+                                            ticket_key=ticket_key)
             out["recorded"].append(row["id"])
+            slot["rows"].add(row["id"])
+        # the words the comment carries now replace the rows it carried before:
+        # an edited line's old row is superseded by name, never written back
+        for ticket_key, slot in live.items():
+            stale = [row for row in
+                     register.directives_from_source(ticket_key, source)
+                     if row["ruling_id"] not in slot["rulings"]]
+            if not stale:
+                continue
+            by = sorted(slot["rows"])
+            for row in stale:
+                register.supersede_directive(row["id"], by=by)
+                out["superseded"].append({"directive": row["id"],
+                                          "ticket": ticket_key, "by": by})
 
 
 def write_back(governor, register, at, out, fresh=()):
@@ -184,7 +222,7 @@ def stage(governor, report=None, at=None):
     import owner_channel
     at = at or governor.now()
     out = {"state": "ok", "recorded": [], "written": [], "held": [],
-           "why": None}
+           "superseded": [], "why": None}
     try:
         register = governor.register()
         tickets = target_tickets(governor)
