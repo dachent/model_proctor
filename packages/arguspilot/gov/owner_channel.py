@@ -57,6 +57,7 @@ for _path in (str(_REPO / "core"), str(_HERE),
 import grant_register  # noqa: E402
 import incidents_store  # noqa: E402
 import interfaces as ifc  # noqa: E402
+import jira_adapter  # noqa: E402
 import ledger as ledger_module  # noqa: E402
 import owner_lines  # noqa: E402
 import tracker_text  # noqa: E402
@@ -361,15 +362,19 @@ def owner_comments(governor, ticket):
 
 
 def _moment(text):
-    """A stored UTC moment as a datetime, or None; a string compare is no order."""
-    if not isinstance(text, str) or not text.strip():
+    """A comment's (or a row's) time as one aware UTC datetime, or None (W-1).
+
+    The adapters' one parser reads the forms the hosts write -- Jira Cloud's
+    `.000+0000`, GitHub's `Z`, Bitbucket's `+00:00`, with or without fractions --
+    and the store's own `YYYY-MM-DDTHH:MM:SS`; a time it cannot read is None and
+    the caller holds (never a string compare, never a naive/aware mix).
+    """
+    seconds = jira_adapter._moment(text)
+    if seconds is None:
         return None
-    value = text.strip()
-    if value.endswith("Z"):
-        value = value[:-1] + "+00:00"
     try:
-        return datetime.fromisoformat(value)
-    except ValueError:
+        return datetime.fromtimestamp(seconds, timezone.utc)
+    except (OverflowError, OSError, ValueError):
         return None
 
 
