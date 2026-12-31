@@ -689,12 +689,15 @@ class Governor:
     def _spool(self, report=None):
         """The spool's requests; `cancel` ends a lane, `child` opens a child session."""
         import child_sessions
+        import reasons as reasons_module
         import upkeep
         commands = state_commands.StateCommands(
             self.db, self.spool, self.state, ledger=self._store(),
             register=self.register(), leases=self.leases(),
             writer=self.writer(), adapter=self.tracker, tracker=self.tracker,
             handlers={"cancel": upkeep.cancel(self, report, at=self.now()),
+                      reasons_module.WATCH_VERB: reasons_module.watch_handler(
+                          self, report, at=self.now()),
                       child_sessions.VERB: child_sessions.handler(
                           self, report, at=self.now())})
         try:

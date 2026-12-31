@@ -51,6 +51,10 @@ GOV3_LIMIT = 2
 STANDING_ANSWER = (
     "Decide inside your order and write the decision down, then go on. An item "
     "that is the owner's alone goes to the queue; do not ask it in the turn.")
+#: GOV-2 R23's answer for a turn that ended with a child still open: the stall.
+CHILD_STALL = (
+    "Your turn ended while a child you started is still running. Check that "
+    "child, then go on; the governor resumes you once for this turn.")
 
 
 class TurnsRefused(RuntimeError):
@@ -188,7 +192,12 @@ def _one_turn(governor, lane, sid, at):
     if failure:
         body["failure"] = {"class": retry_module.classify(failure),
                            "status": failure.get("status")}
-    effect = turn_effect(body, text)
+    dependencies, dependency_why = _open_dependencies(governor, sid)
+    effect = turn_effect(body, text, dependencies=dependencies,
+                         dependencies_why=dependency_why,
+                         watch=_armed_watch(governor, lane),
+                         resumed=_resumed_turn(governor, lane, sid, turn_id),
+                         now=_epoch(governor, at))
     if effect is not None:
         body["effect"] = effect
     store = governor.store()
@@ -202,7 +211,73 @@ def _one_turn(governor, lane, sid, at):
     return body
 
 
-def turn_effect(body, text):
+def _epoch(governor, at):
+    """The tick's time as epoch seconds, for `liveness`'s float rule."""
+    import clock
+    return clock.epoch(clock.now(at))
+
+
+def _open_dependencies(governor, sid):
+    """(the lane's open children' sids, or None; the why when unreadable).
+
+    An **open dependency** is what the data has: a child session of this session
+    that is not ended (`child_sessions.open_children`). None is UNKNOWN — the
+    turn is held and named, never resumed on a guess.
+    """
+    try:
+        import child_sessions
+        rows = child_sessions.open_children(governor.store().connection(), sid)
+        return [str(one["sid"]) for one in rows], None
+    except Exception as exc:                   # noqa: BLE001 - unknown, named
+        return None, ("the lane's children cannot be read (%s: %s), so its "
+                      "completion cannot be told (GOV-2 R23)"
+                      % (getattr(exc, "code", None) or type(exc).__name__,
+                         str(exc)[:160]))
+
+
+def _armed_watch(governor, lane):
+    """The lane's newest armed, unseen watch as `liveness.Watch`, or None."""
+    import clock
+    import liveness
+    import reasons
+    try:
+        rows = reasons.watches(governor.store().connection(), lane)
+    except Exception:                          # noqa: BLE001 - no row, no watch
+        return None
+    if not rows:
+        return None
+    body = rows[-1]
+    try:
+        deadline = clock.epoch(body.get("deadline"))
+    except Exception:                          # noqa: BLE001 - unusable row
+        return None
+    return liveness.Watch(lane=lane, deadline=deadline,
+                          event=body.get("event"), watcher_alive=False)
+
+
+def _resumed_turn(governor, lane, sid, turn_id):
+    """1 when this turn's dependency resume is already recorded (one resume)."""
+    import json
+    import reasons
+    wanted = "dependency:%s:%s" % (sid, turn_id)
+    try:
+        rows = governor.store().connection().execute(
+            "SELECT payload FROM events WHERE entity_type=? AND entity_id=?",
+            (reasons.ENTITY, lane)).fetchall()
+    except Exception:                          # noqa: BLE001 - the wake dedupes too
+        return 0
+    for row in rows:
+        try:
+            body = json.loads(row["payload"] or "{}")
+        except ValueError:
+            continue
+        if isinstance(body, dict) and body.get("reason_id") == wanted:
+            return 1
+    return 0
+
+
+def turn_effect(body, text, *, dependencies=None, dependencies_why=None,
+                watch=None, resumed=0, now=None):
     """What the plan orders for a turn the scan did not find clean.
 
     * **AUT-6** (line 166): unbacked completion vocabulary is **counted** — the
@@ -212,7 +287,15 @@ def turn_effect(body, text):
       so the governor **resumes** the lane in the same session through the queue,
       with the lane's standing answer, once per turn; only after GOV-3's limit is
       the lane held and paged once.
+    * **GOV-2 R23** (lines 136, 657): a turn that ended with an **open
+      dependency** — the lane's children still open, `child_sessions`' own rows —
+      is a stall: without an armed watch it is resumed **once**; with a watch it
+      **sleeps** until the event, and the watch's deadline wakes it. The wrapper's
+      exit is not completion (`liveness.complete`), and a child list that cannot
+      be read is `held` and named, never a resume on a guess.
     """
+    sid = body.get("sid")
+    turn_id = body.get("turn_id")
     claims = body.get("claims") or {}
     if body.get("claims_state") == "scanned" and int(claims.get("flagged") or 0):
         return {"kind": "counted",
@@ -221,10 +304,37 @@ def turn_effect(body, text):
     lines = [one.strip() for one in str(text or "").splitlines() if one.strip()]
     if lines and lines[-1].endswith("?"):
         return {"kind": "resume",
-                "reason_id": "question:%s:%s" % (body.get("sid"),
-                                                 body.get("turn_id")),
+                "reason_id": "question:%s:%s" % (sid, turn_id),
                 "text": STANDING_ANSWER}
-    return None
+    if dependencies is None:
+        return {"kind": "held", "code": ifc.ADAPTER_UNKNOWN,
+                "reason_id": None,
+                "why": (dependencies_why
+                        or "the lane's children cannot be read, so its "
+                           "completion cannot be told (GOV-2 R23); nothing is "
+                           "resumed")}
+    import liveness
+    turn = liveness.Turn(lane=str(body.get("lane") or ""),
+                         turn_id=str(turn_id or ""),
+                         started_at=float(now or 0.0),
+                         last_progress_at=float(now or 0.0),
+                         state="ended", ended_at=float(now or 0.0),
+                         open_dependencies=tuple(dependencies or ()),
+                         watch=watch, resumed=int(resumed or 0))
+    if liveness.complete(turn, list(dependencies)) is not False:
+        return None
+    if watch is not None and not watch.seen:
+        late = liveness.watched_end(turn, float(now or 0.0)) if now else None
+        return {"kind": "watches", "reason_id": None,
+                "watch_due": late[0] if late else None,
+                "watch_id": None}
+    answer = liveness.resume(turn, float(now or 0.0))
+    if answer is None:
+        return None
+    return {"kind": "resume",
+            "reason_id": "dependency:%s:%s" % (sid, turn_id),
+            "text": CHILD_STALL,
+            "dependencies": list(turn.open_dependencies)}
 
 
 def _turn_text(turn):
@@ -305,6 +415,9 @@ SELECT s.seq, s.id AS event_id, s.lane, s.streak,
        json_extract(e.payload, '$.sid') AS sid,
        json_extract(e.payload, '$.turn_id') AS turn_id,
        json_extract(e.payload, '$.effect.kind') AS effect,
+       json_extract(e.payload, '$.effect.reason_id') AS effect_reason,
+       json_extract(e.payload, '$.effect.text') AS effect_text,
+       json_extract(e.payload, '$.effect.why') AS effect_why,
        json_extract(e.payload, '$.failure.class') AS failure_class
   FROM streaks s
   JOIN events e ON e.id = s.id
@@ -324,10 +437,12 @@ def records(conn):
     out = []
     for row in rows:
         effect = row["effect"] if row["effect"] in ("resume", "counted",
-                                                      "unreadable") else "go_on"
+                                                      "unreadable", "watches",
+                                                      "held") else "go_on"
         sid, turn_id = row["sid"], row["turn_id"]
+        recorded = row["effect_reason"]
         if effect == "resume" and sid and turn_id:
-            reason_id = "question:%s:%s" % (sid, turn_id)
+            reason_id = recorded or "question:%s:%s" % (sid, turn_id)
         elif sid and turn_id:
             reason_id = "turn:%s:%s" % (sid, turn_id)
         else:
@@ -335,6 +450,7 @@ def records(conn):
         out.append({"event_id": row["event_id"], "lane": row["lane"],
                     "reason_id": reason_id, "sid": sid,
                     "turn_id": turn_id, "effect": effect,
+                    "effect_text": row["effect_text"], "why": row["effect_why"],
                     "failure": row["failure_class"],
                     "streak": int(row["streak"] or 0)})
     return out
@@ -380,11 +496,21 @@ def wake(governor, report=None, at=None):
             continue
         if isinstance(body, dict) and body.get("reason_id"):
             known.add(body["reason_id"])
-    sent, held, paged, unreadable = [], [], [], []
+    sent, held, paged, unreadable, named = [], [], [], [], []
     for one in records(conn):
         lane = one["lane"]
         reason_id = one["reason_id"] or one["event_id"]
         if reason_id in known:
+            continue
+        if one.get("effect") == "watches":
+            # GOV-2 R23: the turn sleeps until its watch's event; the watch's own
+            # deadline (`reasons.collect` -> `liveness.watch_due`) is its wake
+            continue
+        if one.get("effect") == "held":
+            named.append({"lane": lane, "turn": one.get("turn_id"),
+                          "code": ifc.ADAPTER_UNKNOWN,
+                          "why": one.get("why") or "the turn's completion is "
+                                                   "unknown"})
             continue
         if reasons.held(conn, lane) and (
                 one.get("failure") or one.get("effect") == "resume"):
@@ -397,7 +523,8 @@ def wake(governor, report=None, at=None):
             # hold): this sweep does not add a second wake for that turn
             continue
         effect = one.get("effect") or "go_on"
-        if effect == "resume" and one["streak"] > GOV3_LIMIT:
+        if effect == "resume" and str(reason_id).startswith("question:") \
+                and one["streak"] > GOV3_LIMIT:
             reasons.hold(store, conn, lane, reason_id,
                          "the lane ended %d turns in a row on a question "
                          "(GOV-3's limit is %d)" % (one["streak"], GOV3_LIMIT),
@@ -406,17 +533,22 @@ def wake(governor, report=None, at=None):
                          "streak": one["streak"]})
             paged.append(_page_limit(governor, report, lane, one["streak"], at))
             continue
-        text = STANDING_ANSWER if effect == "resume" else GO_ON
+        if effect == "resume":
+            text = one.get("effect_text") or STANDING_ANSWER
+            detail = ("the turn ended on a question (GOV-2's resume)"
+                      if str(reason_id).startswith("question:") else
+                      "the turn ended with a child still open (GOV-2 R23)")
+        else:
+            text = GO_ON
+            detail = "the turn ended; the governor tells it to go on"
         if effect == "unreadable":
             unreadable.append({"lane": lane, "turn": one.get("turn_id")})
         reasons.record(store, conn, lane, "turn_ended", reason_id, text, at=at,
-                       detail=("the turn ended on a question (GOV-2's resume)"
-                               if effect == "resume" else
-                               "the turn ended; the governor tells it to go on"))
+                       detail=detail)
         sent.append({"lane": lane, "reason_id": reason_id,
                      "streak": one["streak"], "effect": effect})
     return {"state": "swept", "sent": sent, "held": held,
-            "unreadable": unreadable,
+            "unreadable": unreadable, "named": named,
             "paged": [one for one in paged if one]}
 
 

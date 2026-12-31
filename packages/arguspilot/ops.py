@@ -76,8 +76,8 @@ INTERFACE = "Ops"
 CONTROLS = ("ctl-s9-init-config",)
 SCHEMA = "bvh.ops/1"
 VERBS = ("init", "status", "reconcile", "next", "doctor", "pause", "resume",
-         "cancel", "export-evidence", "backup", "restore", "accept-restore",
-         "settle", "probes", "revision", "close-finding")
+         "cancel", "watch", "export-evidence", "backup", "restore",
+         "accept-restore", "settle", "probes", "revision", "close-finding")
 READER_ROLE = "reader"
 DEFAULT_SID = "ops"
 LOOKUP_SCHEMA = "bvh.lookup/1"
@@ -807,15 +807,24 @@ def revision(state_root, *, ticket=None, db_path=None):
             "register_revision": value, "door": "reader"}
 
 
+SPOOL_VERBS = ("pause", "resume", "cancel", "watch")
+
+
 def submit(state_root, verb, *, sid=DEFAULT_SID, scope=None, ticket=None,
-           revision=0, spool_root=None):
-    """pause, resume and cancel are spool requests; the governor applies them."""
-    if verb not in ("pause", "resume", "cancel"):
+           revision=0, spool_root=None, payload=None):
+    """The spool verbs are requests; the governor is the only applier.
+
+    `watch` carries its own fields (GOV-2 R24): the watch's id and the deadline
+    it names, written on the row and read by the tick.
+    """
+    if verb not in SPOOL_VERBS:
         raise OpsRefused("submit", "request_invalid",
                          "%r is not a spool verb" % (verb,))
     root = _state(state_root)
     spool = Path(spool_root) if spool_root else root / "spool"
-    payload = {"scope": scope} if scope else {}
+    payload = dict(payload or ())
+    if scope:
+        payload["scope"] = scope
     request = _request(verb, sid=sid, ticket=ticket, payload=payload,
                        revision=revision)
     path = state_service.write_request(spool, request)
@@ -916,6 +925,9 @@ def main(argv=None):
     parser.add_argument("--roots-json")
     parser.add_argument("--no-stop", action="store_true")
     parser.add_argument("--reason")
+    parser.add_argument("--watch-id", dest="watch_id")
+    parser.add_argument("--deadline")
+    parser.add_argument("--event")
     args = parser.parse_args(argv)
     try:
         if args.verb == "init":
@@ -976,9 +988,16 @@ def main(argv=None):
                                    by=args.actor, reason=args.reason,
                                    db_path=args.db)
         else:
+            payload = None
+            if args.verb == "watch":
+                payload = {name: value for name, value in
+                           (("watch_id", args.watch_id),
+                            ("deadline", args.deadline),
+                            ("event", args.event)) if value}
             answer = submit(args.state, args.verb, sid=args.sid,
                             scope=args.scope, ticket=args.ticket,
-                            revision=args.revision, spool_root=args.spool)
+                            revision=args.revision, spool_root=args.spool,
+                            payload=payload)
     except OpsRefused as exc:
         print(json.dumps({"ok": False, "code": exc.code, "verb": args.verb,
                           "detail": exc.detail}, sort_keys=True))

@@ -229,6 +229,52 @@ def watches(conn, lane):
             if body.get("state") == "armed" and not body.get("event")]
 
 
+WATCH_VERB = "watch"
+
+
+def watch_handler(governor, report=None, at=None):
+    """The spool verb `watch`: a lane arms one watch, its deadline on a row.
+
+    The request's own session names the lane (`sessions.lane`); the payload names
+    the watch and its deadline in the store's spelling. A relay-like pattern: the
+    operator writes the request (`ops.submit`), the governor is the only applier.
+    """
+    def apply(conn, ledger, request):
+        payload = request.payload if isinstance(request.payload, dict) else {}
+        try:
+            row = conn.execute("SELECT lane FROM sessions WHERE sid=?",
+                               (request.sid,)).fetchone()
+        except Exception as exc:               # noqa: BLE001 - one refusal
+            raise ifc.InterfaceRefused(
+                INTERFACE, WATCH_VERB, ifc.ADAPTER_UNKNOWN,
+                "the session's lane cannot be read: %s"
+                % (getattr(exc, "detail", None) or type(exc).__name__)) from None
+        lane = str((row["lane"] if row is not None else "") or "")
+        if not lane:
+            raise ifc.InterfaceRefused(
+                INTERFACE, WATCH_VERB, ifc.ARGUMENT_MISSING,
+                "the request's session names no lane, so no watch is armed")
+        watch_id = payload.get("watch_id") or "%s:%s" % (
+            request.sid, request.request_id)
+        deadline = payload.get("deadline")
+        try:
+            clock.epoch(clock.now(deadline))
+        except Exception:                      # noqa: BLE001 - not a time
+            raise ifc.InterfaceRefused(
+                INTERFACE, WATCH_VERB, ifc.ARGUMENT_MISSING,
+                "a watch names its deadline, in the store's spelling") from None
+        armed = arm_watch(governor.store(), conn, lane, str(watch_id),
+                          deadline, at=at, event=payload.get("event"))
+        if armed is None:
+            raise ifc.InterfaceRefused(
+                INTERFACE, WATCH_VERB, ifc.DUPLICATE_EVENT,
+                "this watch is already armed")
+        return {"verb": WATCH_VERB, "request_id": request.request_id,
+                "lane": lane, "watch_id": str(watch_id),
+                "deadline": armed.get("deadline")}
+    return apply
+
+
 def last_wake(conn, lane):
     """The lane's newest wake record, or None."""
     found = _payloads(conn, WAKE, lane)
@@ -354,22 +400,31 @@ def _provider_error(governor, lane, view, turn, failure, at=None, wait_base=None
             "why": answer.get("reason")}
 
 
-def _watch_due(conn, lane, at):
-    """(b) an armed watch whose deadline has passed (`liveness.watch_due`).
+def _watch_reasons(conn, lane, at):
+    """(b) an armed watch whose deadline has passed — `liveness.watch_due` only.
 
-    The deadline was written in the store's one time spelling, so the comparison
-    is that spelling's own: the same shape, the same zone, sorted as text.
+    The row carries the deadline in the store's one spelling; the rule is the one
+    function's (`liveness.watch_due`), read once per row: a watcher that died
+    silently is exactly the case the row exists for.
     """
-    stamp = clock.now(at)
+    import liveness
+    now = clock.epoch(clock.now(at))
     out = []
     for body in watches(conn, lane):
-        deadline = str(body.get("deadline") or "")
-        if deadline and deadline <= stamp:
-            out.append({"kind": "watch_due",
-                        "reason_id": "watch:%s" % body.get("watch_id"),
-                        "text": "The watch the lane armed has passed its "
-                                "deadline; the governor wakes it.",
-                        "detail": "deadline %s" % deadline})
+        try:
+            watch = liveness.Watch(lane=lane,
+                                   deadline=clock.epoch(body.get("deadline")),
+                                   event=body.get("event"),
+                                   watcher_alive=False)
+        except Exception:                      # noqa: BLE001 - an unreadable row
+            continue
+        if not liveness.watch_due([watch], now):
+            continue
+        out.append({"kind": "watch_due",
+                    "reason_id": "watch:%s" % body.get("watch_id"),
+                    "text": "The watch the lane armed has passed its "
+                            "deadline; the governor wakes it.",
+                    "detail": "deadline %s" % (body.get("deadline"),)})
     return out
 
 
@@ -446,7 +501,7 @@ def collect(governor, lane, view, ticket=None, at=None, wait_base=None):
     # prompts for one turn, and a question turn past GOV-3's limit was prompted
     # in the same tick it was held. Nothing is added to the found list for a
     # turn; the hold's release below still reads the turn itself (K2).
-    found.extend(_watch_due(conn, lane, at))
+    found.extend(_watch_reasons(conn, lane, at))
     found.extend(_new_input(conn, lane, ticket, at))
     # K2: a hold ends when a later turn of this session ended well, or when the
     # owner's or the tracker's new input arrived. Both are reasons the tick can
