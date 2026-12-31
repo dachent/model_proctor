@@ -1843,6 +1843,19 @@ def _wake_with_reason(governor, target, view, stamp, model=None, plan=None):
     if not view.session_id:
         return {"target": target.key, "state": "no_start", "lane": target.lane,
                 "detail": "the lane is idle with no session to wake"}
+    conn = governor.store().connection()
+    in_flight = _in_flight(conn, target.lane)
+    if in_flight:
+        # the lane's wake is written down and cannot be settled (yet): nothing
+        # is dispatched to this lane — no other reason either — and no watch is
+        # spent, because a second send or a spend here would decide by guess
+        # what only the settlement may answer (r3). The gate is the lane's, not
+        # one reason's: a wake the host cannot vouch for is one lane on hold.
+        return {"target": target.key, "state": "no_start",
+                "lane": target.lane, "session_id": view.session_id,
+                "reason_id": None, "code": ifc.ADAPTER_UNKNOWN,
+                "detail": "the lane's wake is not settled, so nothing is "
+                          "dispatched to it: %s" % ", ".join(sorted(in_flight))}
     retry_config = governor.config.get("retry") if isinstance(
         governor.config.get("retry"), dict) else {}
     ok, collected = _guarded("reasons %s" % target.lane, reasons.collect,
@@ -1852,7 +1865,6 @@ def _wake_with_reason(governor, target, view, stamp, model=None, plan=None):
     if not ok:
         return {"target": target.key, "state": "refused", "code": collected.code,
                 "detail": "the reasons cannot be read: %s" % collected.detail}
-    conn = governor.store().connection()
     held_rows = collected.get("held") or []
     if held_rows:
         # a held lane asks nothing more, and the tick names why (GOV-2, GOV-3)
@@ -1867,26 +1879,13 @@ def _wake_with_reason(governor, target, view, stamp, model=None, plan=None):
                 "dropped": collected.get("dropped") or [],
                 "detail": "held: %s" % (held_rows[-1].get("why") or
                                         "a reason the plan does not wake")}
-    waiting = [one for one in (collected.get("due") or [])
-               if str(one.get("reason_id")) not in _in_flight(conn, target.lane)]
+    waiting = collected.get("due") or []
     if not waiting:
         # a lane that has never had its first prompt is due, whatever else is
         # quiet here (X1): the reason carries the start's own prompt id
         first_reason(governor, target.lane, view.session_id, at=stamp)
-        waiting = [one for one in reasons.due(conn, target.lane, stamp)
-                   if str(one.get("reason_id"))
-                   not in _in_flight(conn, target.lane)]
+        waiting = reasons.due(conn, target.lane, stamp)
     if not waiting:
-        in_flight = _in_flight(conn, target.lane)
-        if in_flight:
-            # its wake was written down and not settled: the tick's own settle
-            # could not read the host, and a second send under the same id is
-            # exactly what that intent is for (BD-3)
-            return {"target": target.key, "state": "no_start",
-                    "lane": target.lane, "session_id": view.session_id,
-                    "reason_id": None, "code": ifc.ADAPTER_UNKNOWN,
-                    "detail": "the lane's wake is not settled, so nothing is "
-                              "sent twice: %s" % ", ".join(sorted(in_flight))}
         return {"target": target.key, "state": "no_start", "lane": target.lane,
                 "reason_id": None,
                 "detail": "no reason to wake this lane, so its slot goes back"}
@@ -2206,32 +2205,66 @@ def _landed(governor, sid, prompt_id):
     return None
 
 
+def _ledger_landed(conn, lane, intent):
+    """Did the ledger already record this reason's wake for the original session?
+
+    A `sent` note for the intent's prompt id, or the reason's own `wake` row,
+    naming the intent's **original** session: the host's later loss of that
+    session does not un-send what the ledger saw sent (r3), so a replacement is
+    never handed the same directive twice. Both are read by their own event id,
+    and a row that names another session is not this intent's.
+    """
+    sid = str(intent.get("session_id") or "")
+    if not sid:
+        return False
+    checks = (("wake:%s:%s" % (lane, intent["reason_id"]), "session_id"),
+              ("prompt:%s:%s:sent" % (lane, intent["prompt_id"]), "sid"))
+    for event_id, key in checks:
+        row = conn.execute("SELECT payload FROM events WHERE id=?",
+                           (event_id,)).fetchone()
+        if row is None:
+            continue
+        try:
+            body = json.loads(row["payload"] or "{}")
+        except ValueError:
+            continue
+        if isinstance(body, dict) and str(body.get(key) or "") == sid:
+            return True
+    return False
+
+
 def settle_wake_intents(governor, report=None, at=None):
     """Settle every open wake intent, before the scan judges any turn (BD-3).
 
     An intent is written before its prompt and settled after. A tick that finds
-    one open asks the host by the prompt id whether it landed:
+    one open settles it in this order:
 
-    * **landed** — the wake counts from the **intent's** seq (`_land_wake`): the
-      watches armed before it are spent and a watch armed after it counts in
-      full, whatever the acknowledgement said and however long the restart took;
-    * **not landed** — settled as such: the reason stays pending and this tick's
-      ordinary wake sends it under the same id;
-    * **unreadable** — the intent stays open, the tick names it, and no turn of
-      that lane is judged until it is settled (the scan is told by `open`).
-
-    A session that is closed or missing cannot run the prompt and cannot be
-    asked: its intent settles as not landed, so a lane is not held by a session
-    that no longer exists.
+    * the **ledger** first (r3): a `sent` or `wake` row of its own for this
+      reason and the intent's original session means landed, whatever became of
+      that session since — the host's loss of a session is not evidence that
+      the text it acknowledged was never sent;
+    * then a session that is closed or missing, which cannot run the prompt and
+      cannot be asked: not landed, and the reason goes to the replacement;
+    * then the host, by the prompt id: **landed** counts the wake from the
+      **intent's** seq (`_land_wake`), so the watches armed before it are spent
+      and a watch armed after it counts in full; **not landed** is settled as
+      such and this tick's ordinary wake sends it under the same id;
+      **unreadable** keeps the intent open, names it, and the lane dispatches
+      nothing until it is settled.
     """
     conn = governor.store().connection()
     landed_rows, not_landed, opened, named = [], [], [], []
     for intent in wake_intents(conn):
         lane, sid = intent["lane"], intent.get("session_id")
-        row = conn.execute("SELECT state FROM sessions WHERE sid=?",
-                           (sid,)).fetchone() if sid else None
-        gone = row is None or str(row["state"] or "") in ("closed", "missing")
-        answer = None if gone else _landed(governor, sid, intent["prompt_id"])
+        if _ledger_landed(conn, lane, intent):
+            answer = "landed"
+        else:
+            row = conn.execute("SELECT state FROM sessions WHERE sid=?",
+                               (sid,)).fetchone() if sid else None
+            gone = row is None or str(row["state"] or "") in ("closed",
+                                                             "missing")
+            answer = "not_landed" if gone else _landed(governor, sid,
+                                                       intent["prompt_id"])
         if answer == "landed":
             _land_wake(governor, intent, at)
             _settle_intent(governor, intent, "landed", at)

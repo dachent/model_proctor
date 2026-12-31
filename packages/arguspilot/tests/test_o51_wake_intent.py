@@ -699,5 +699,139 @@ class Carried(Base):
                       "was swallowed by the start's own record: %s" % (seen,))
 
 
+class Unsettled(Base):
+    """r3 row 2: an intent that cannot be settled gates the whole lane.
+
+    Not the reason id: while one of the lane's wakes is written down and cannot
+    be settled, nothing is dispatched to that lane — no other reason either —
+    and no watch is spent.
+    """
+
+    def test_an_unreadable_intent_dispatches_nothing_and_spends_no_watch(self):
+        governor, sid, reason_id = self.sleeping_lane()
+        with self.dies_at(self._target("dispatch"), "_note_sent"):
+            killed, _exc = self.tick_or_crash(governor)
+        self.assertIsNotNone(killed, "the killed tick left no report")
+        fake = governor.host.fake
+        if fake.sessions[sid].get("turn"):
+            fake.finish(sid, "completed")
+        second = self.record_directive(governor, "the second one")
+        restarted, fake = self.restarted(governor, sid)
+        # the host cannot say whether the wake landed
+        restarted.host.landed = lambda *args, **kwargs: None
+        self.addCleanup(lambda: setattr(restarted.host, "landed", None))
+        report = self.tick(restarted)
+        settled = (report.turns or {}).get("wake_intents") or {}
+        self.assertEqual(settled.get("open"), [LANE], report.turns)
+        self.assertEqual(self.woken(report), [],
+                         "a second reason woke the lane while its wake is "
+                         "unsettled: %s" % (report.dispatch,))
+        self.assertEqual(self.watch_state("old"), "armed",
+                         "the unsettled lane spent its watch: %s"
+                         % (self._rows("watch"),))
+        self.assertFalse([one for one in self.reasons()
+                          if one.get("reason_id") in (reason_id, second)
+                          and one.get("state") == "used"],
+                         "a reason was consumed while its lane's wake is "
+                         "unsettled: %s" % (self.reasons(),))
+
+
+class LostSession(Base):
+    """r3 row 3: the ledger outranks the host's loss of the session."""
+
+    def finish_all(self, fake):
+        for one in list(fake.sessions):
+            if fake.sessions[one].get("turn"):
+                fake.finish(one, "completed")
+
+    def test_an_acknowledged_wake_is_landed_after_the_session_is_lost(self):
+        governor, sid, reason_id = self.sleeping_lane()
+        with self.dies_at(self._target("reasons"), "consume"):
+            killed, _exc = self.tick_or_crash(governor)
+        self.assertIsNotNone(killed, "the killed tick left no report")
+        prompt_id = self.prompt_id_of(reason_id)
+        self.assertTrue(prompt_id, "the wake row was not written before the "
+                                   "consume: %s" % (self.wake_rows(),))
+        fake = governor.host.fake
+        self.assertEqual(len(fake.turns_for(prompt_id)), 1,
+                         "the acknowledged wake opened no turn: %s"
+                         % (fake.sessions[sid],))
+        if fake.sessions[sid].get("turn"):
+            fake.finish(sid, "completed")
+        restarted, fake = self.restarted(governor, sid)
+        # the host loses the original session: a replacement is started after
+        fake.delete(sid)
+        for _ in range(5):
+            self.tick(restarted)
+            self.finish_all(fake)
+        self.assertEqual(fake.turns_for(prompt_id), [],
+                         "an acknowledged wake was delivered again to the "
+                         "replacement session: %s"
+                         % ([(one.get("session_id"), one.get("reason_id"))
+                             for one in self.wake_rows()],))
+        used = [one for one in self.reasons()
+                if one.get("reason_id") == reason_id
+                and one.get("state") == "used"]
+        self.assertEqual(len(used), 1,
+                         "the settled reason is not used once: %s"
+                         % (self.reasons(),))
+        self.assertEqual(len(fake.sessions), 1,
+                         "no replacement session was started: %s"
+                         % (list(fake.sessions),))
+
+
+class OwedInput(Base):
+    """r3 row 4: an input releases only the holds older than it."""
+
+    def test_an_older_directive_does_not_release_a_hold_that_came_after_it(self):
+        governor, sid, first_id = self.sleeping_lane()
+        late = {}
+        import dispatch as dispatch_module
+        real = dispatch_module._open_intent
+
+        def between(*args, **kwargs):
+            if not late:
+                late["id"] = self.record_directive(governor, "older one")
+            return real(*args, **kwargs)
+
+        dispatch_module._open_intent = between
+        try:
+            first = self.tick(governor)       # wakes `first`; the late one lands
+        finally:
+            dispatch_module._open_intent = real
+        self.assertIn(first_id, self.woken(first), first.dispatch)
+        self.assertTrue(late.get("id"), "the older directive was not written")
+        fake = governor.host.fake
+        if fake.sessions[sid].get("turn"):
+            fake.finish(sid, "failed",
+                        error={"status_code": 401, "code": "unauthorized",
+                               "message": "401"})
+        held = self.tick(governor)
+        self.assertTrue(self.held_ids(),
+                        "the hold the permanent failure made does not stand: %s"
+                        % (self.held_ids(),))
+        self.assertNotIn(late["id"], self.woken(held),
+                         "the older directive lifted the hold its own failure "
+                         "made: %s" % (held.dispatch,))
+        self.assertTrue(self.held_ids(),
+                        "the older directive lifted the hold: %s"
+                        % (self.held_ids(),))
+        # a newer input releases the hold, and the owed directive is still owed:
+        # it goes out then, once, and never lost
+        newer = self.record_directive(governor, "newer one")
+        seen = []
+        for _ in range(5):
+            self.finish_running(governor, sid)
+            seen.extend(self.woken(self.tick(governor)))
+            if late["id"] in seen and newer in seen:
+                break
+        self.assertIn(late["id"], seen,
+                      "the older directive was lost instead of owed: %s"
+                      % (seen,))
+        self.assertIn(newer, seen, "the newer directive never went out: %s" % (seen,))
+        self.assertEqual(seen.count(late["id"]), 1, seen)
+        self.assertEqual(seen.count(newer), 1, seen)
+
+
 if __name__ == "__main__":
     unittest.main()

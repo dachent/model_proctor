@@ -873,11 +873,20 @@ def collect(governor, lane, view, ticket=None, at=None, wait_base=None):
     # (gov/turns.py, one answer per turn): recording it here as well sent two
     # prompts for one turn.
     found.extend(_new_input(governor, conn, lane, ticket))
-    # K2: the owner's or the tracker's new input releases every hold, and the
-    # input itself is the reason the lane goes on with
+    # K2: the owner's or the tracker's new input releases the holds it is
+    # **newer** than, and the input itself is the reason the lane goes on with.
+    # An input older than a hold — a directive whose own failure made the hold
+    # a tick later — neither lifts it nor is lost: it stays owed and goes out
+    # when something newer (or the owner) releases the hold (r3).
     if any(one.get("kind") == "new_input" for one in found):
-        release(governor.store(), conn, lane,
-                "new input from the owner or the tracker arrived", at=at)
+        order = _newest_input_seq(conn, found)
+        ready = None if order is None else [
+            one.get("reason_id") for one in held(conn, lane)
+            if one.get("reason_id") and int(one.get("seq") or 0) < order]
+        if order is None or ready:
+            release(governor.store(), conn, lane,
+                    "new input from the owner or the tracker arrived", at=at,
+                    only=ready)
     # a stall hold whose dependency ended falls by itself, before the held read
     fell = _fall_holds(governor, conn, lane, sid, at)
     # K2 for the other holds: a hold ends when a later turn of this session
@@ -925,6 +934,29 @@ def _ledger_seq(conn):
     """The ledger's newest seq now: the order a reader at this moment has seen."""
     row = conn.execute("SELECT COALESCE(MAX(seq), 0) AS seq FROM events").fetchone()
     return int(row["seq"]) if row is not None and row["seq"] is not None else 0
+
+
+def _newest_input_seq(conn, found):
+    """The seq of the newest input in `found`, or None when none has one.
+
+    An input's order is its own ledger event (`directive:<id>:create:1`, or the
+    plan's row); a store built row by row has none, and such an input has no
+    order to be older than a hold by.
+    """
+    best = None
+    for one in found or ():
+        if one.get("kind") != "new_input":
+            continue
+        reason = str(one.get("reason_id") or "")
+        if reason.startswith("directive:"):
+            seq = _input_seq(conn, "directive", reason[len("directive:"):])
+        elif reason.startswith("plan:"):
+            seq = _input_seq(conn, "plan", reason[len("plan:"):])
+        else:
+            seq = None
+        if seq is not None and (best is None or seq > best):
+            best = seq
+    return best
 
 
 def _fall_holds(governor, conn, lane, sid, at=None):
