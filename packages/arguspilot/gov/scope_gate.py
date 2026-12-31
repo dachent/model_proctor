@@ -292,6 +292,16 @@ def check(governor, target, *, report=None, at=None, cache=None):
     import closure_scope
     ticket = target.tracker_ticket
     register = governor.register()
+    # AUT-3#1 (I-2/I-3): a ticket whose owner words could not be read this tick
+    # is held by name -- "not read" is never "no directives", and a crash in
+    # the stage is that ticket's hold, not a silent start
+    unread = _unread_hold(report, ticket)
+    if unread is not None:
+        return _page(governor, target, unread.get("code") or ifc.ADAPTER_UNKNOWN,
+                     ticket,
+                     unread.get("detail")
+                     or "the owner's comments could not be read (AUT-3#1)",
+                     report, at)
     text = _text_of(governor, ticket)
     # AUT-3: the write-back, the owner's hold and the Go are the ticket's own
     # rules and run for every ticket -- the ticket the owner ruled no scope
@@ -342,6 +352,26 @@ def check(governor, target, *, report=None, at=None, cache=None):
         code, subject, detail = drift
         return _page(governor, target, code, subject, detail, report, at,
                      ticket=ticket)
+    return None
+
+
+def _unread_hold(report, ticket):
+    """This ticket's own unread hold from the tick's directive stage, or None.
+
+    A hold that names no ticket (the stage could not start at all) is every
+    ticket's hold for this tick. Only the read/record holds (`kind` "unread")
+    refuse here: a hold on the write-back leaves the directive unwritten, and the
+    register's own rule (`directive_unwritten`) is what names that.
+    """
+    answer = getattr(report, "directive_writeback", None)
+    if not isinstance(answer, dict):
+        return None
+    for one in answer.get("held") or ():
+        if not isinstance(one, dict) or one.get("kind") != "unread":
+            continue
+        held_ticket = str(one.get("ticket") or "")
+        if not held_ticket or held_ticket == str(ticket):
+            return one
     return None
 
 

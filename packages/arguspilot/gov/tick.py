@@ -535,6 +535,12 @@ class Governor:
         # what the lane is told once, and a turn the scan has not seen gets no
         # wake this tick (one answer per ended turn, decided in one place)
         report.turns = self._turns(report)
+        # AUT-3#1: the owner's directive is recorded before the start decision,
+        # so this tick's dispatch names it unwritten; the next tick writes it
+        # back, marks it, and starts the ticket
+        import directive_writeback
+        report.directive_writeback = directive_writeback.stage(
+            self, report, at=report.at)
         report.dispatch = self._dispatch(comparison, report)
         report.planner = self._planner(report)
         report.alarm = self._alarm(report)

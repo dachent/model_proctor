@@ -43,10 +43,30 @@ class Base(GovCase):
         super().setUp()
         self._gov = None
 
+    OWNER = "000000000000000000000001"
+    MINE = "svc-agent"
+
+    def project(self):
+        body = dict(__import__("gov_kit").PROJECT)
+        body["tracker"] = dict(body["tracker"], kind="jira", project="PROJ",
+                               owner=self.OWNER)
+        body["code"] = dict(body["code"], owner="acct-code-owner")
+        return body
+
     def build(self, **over):
         if self._gov is None:
+            over.setdefault("project", self.project())
             self._gov = GovCase.governor(self, **over)
+            self._gov._raw_tracker.author = self.MINE
         return self._gov
+
+    def owner_comment(self, body, author=None, comment_id="9001"):
+        self.governor._raw_tracker.comments.setdefault(
+            __import__("adapter_doubles").TICKET, []).append(
+            ifc.Comment(str(comment_id), author or self.OWNER,
+                        "2026-12-26T00:00:00", body=body,
+                        key=__import__("adapter_doubles").TICKET))
+        return "jira:comment:%s" % (comment_id,)
 
     @property
     def governor(self):
@@ -156,6 +176,12 @@ class WayOut(Base):
         self.scope_ruling()
         governor = self.build()
         register = self.register
+        # a page on another ticket: the platform then states the governor's own
+        # account (the owner channel reads it from the page it wrote), without
+        # gating t-1's own decision
+        register.place_hold("ticket:PROJ-2", "wait for the owner",
+                            "jira:comment:500",
+                            [ifc.HoldPredicate("at_green", at_id="AT-1")])
         self.relay(register, "relay-a", "s-1", 1, ONE)
         self.relay(register, "relay-b", "s-2", 1, OTHER)
         report = self.tick(governor)
@@ -166,8 +192,10 @@ class WayOut(Base):
 
     def test_the_owners_own_source_resolves_it_and_the_ticket_starts(self):
         governor, register, conflict = self.hold_and_conflict()
+        source = self.owner_comment(
+            "Resolve %s in favour of relay-a." % conflict)
         self.submit("resolve", conflict=conflict, holds="relay-a",
-                    source="jira:comment:2002",
+                    source=source,
                     reason="the owner's own words say which side holds")
         report = self.tick(governor)
         self.assertEqual(register.conflicts(open_only=True), [])
@@ -175,8 +203,12 @@ class WayOut(Base):
 
     def test_an_agents_word_resolves_nothing(self):
         governor, register, conflict = self.hold_and_conflict()
+        # the agent's own comment names the conflict, and its author is not the owner
+        source = self.owner_comment(
+            "Resolve %s in favour of relay-a." % conflict, author=self.MINE,
+            comment_id="9002")
         self.submit("resolve", conflict=conflict, holds="relay-a",
-                    source="session:s-1",
+                    source=source,
                     reason="an agent says which side holds")
         self.tick(governor)
         self.assertEqual(len(register.conflicts(open_only=True)), 1,

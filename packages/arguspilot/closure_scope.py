@@ -288,7 +288,7 @@ def disputed_ruling(register, ticket):
         newest = None
     if newest is not None and newest["id"] not in rulings:
         rulings.append(newest["id"])
-    for one in register.directives(ticket) or ():
+    for one in register.current_directives(ticket) or ():
         ruling = (one.get("ruling_id") if isinstance(one, dict)
                   else getattr(one, "ruling_id", None))
         if isinstance(ruling, str) and ruling and ruling not in rulings:
@@ -483,7 +483,7 @@ def _go_rows(register, ticket, ticket_text):
     """(the Go refs, the mentions, the owner-written directive rows of the ticket)."""
     go = owner_lines.go_keys_in_text(ticket_text)
     mentions = owner_lines.go_mentions_in_text(ticket_text)
-    rows = [row for row in register.directives(ticket)
+    rows = [row for row in register.current_directives(ticket)
             if _written_by_owner(register, row)]
     return go, mentions, rows
 

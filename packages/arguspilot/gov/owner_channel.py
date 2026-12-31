@@ -65,7 +65,10 @@ STATED = "stated, not proven, under one login"
 ACTS = {
     "GO": ("hold", "ask", "pr"),
     "LAND": ("hold", "ask", "pr"),
-    "SCOPE": ("ask", "pr"),
+    # AUT-4/AUT-2: the owner's scope word (and its withdrawal) is about the
+    # TICKET, so it can answer any item that stands on it -- a hold included
+    "SCOPE": ("hold", "ask", "pr"),
+    "WITHDRAW": ("hold", "ask", "pr"),
     "WAIVE": ("ask", "pr"),
     "DONE": ("ask", "pr"),
     "CLOSE": ("incident",),
@@ -122,16 +125,42 @@ def accounts(governor):
             str(code.get("host") or "") if isinstance(code, Mapping) else "")
 
 
-def own_account(governor, channel="tracker"):
+def _principal(governor, channel):
+    """The platform's own "who am I": the credential's account, or "".
+
+    The tracker answers it with its "myself" call (AUT-2: the platform's word,
+    never a declared name). A code host has no such call in this port, and a
+    refused or empty answer is `unknown`, never a guess.
+    """
+    if channel != "tracker":
+        return ""
+    ask = getattr(getattr(governor, "tracker", None), "principal_account", None)
+    if not callable(ask):
+        return ""
+    try:
+        return str(ask() or "").strip()
+    except Exception:                          # noqa: BLE001 - unknown, not a guess
+        return ""
+
+
+def own_account(governor, channel="tracker", ticket=None, thread=None):
     """The account the governor itself writes as, on this channel, or "".
 
-    Stated by the platform, not by us: the governor wrote a page, the store holds
-    its remote id, and the thread states that comment's `author_id` — that is the
-    governor's account. The code host's PR comments state theirs the same way.
-    Nothing readable yet is `unknown`, and an unknown account takes no owner act
-    (under one login the governor and a lane cannot be told apart). A declared
-    name never stands alone: it may only confirm what the platform answers.
+    Stated by the platform, not by us. The platform's "myself" answer is the
+    credential's own account and is asked first — that is the honest source on a
+    fresh ticket, where the governor has written no page to state it. A page of
+    ours on an item (or on the ticket, when `ticket` is given) states the same
+    fact and is the fallback for an adapter that cannot answer "myself": the
+    store holds our comment's remote id and the thread states that comment's
+    `author_id`. `thread` is a caller's already-read copy of the ticket's
+    comments (one read per tick, not two). Nothing readable yet is `unknown`,
+    and an unknown account takes no owner act (under one login the governor and
+    a lane cannot be told apart). A declared name never stands alone: it may
+    only confirm what the platform answers.
     """
+    answered = _principal(governor, channel)
+    if answered:
+        return answered
     ids = _own_comments(governor)
     if not ids:
         return ""
@@ -144,6 +173,20 @@ def own_account(governor, channel="tracker"):
             thread = _thread(governor, item)
         except Exception:                      # noqa: BLE001 - unknown, not a guess
             continue
+        for comment in thread or ():
+            if str(getattr(comment, "comment_id", "")) in ids:
+                author = str(getattr(comment, "author_id", "") or "")
+                if author:
+                    return author
+    if ticket:
+        # AUT-3#1: the ticket's own thread states the same author a page on an
+        # item does; a ticket with no item waiting still lets the platform say
+        # whose words are ours
+        if thread is None:
+            try:
+                thread = list(governor.tracker.read_comments(ticket) or ())
+            except Exception:                  # noqa: BLE001 - unknown, not a guess
+                return ""
         for comment in thread or ():
             if str(getattr(comment, "comment_id", "")) in ids:
                 author = str(getattr(comment, "author_id", "") or "")
@@ -282,10 +325,17 @@ def _masked(text):
 MARKER = "bvh:"
 
 
-def _is_ours(comment, own_ids):
-    """A comment the governor wrote: by its id, or by the gate's own marker."""
+def _is_ours(comment, own_ids, owner=""):
+    """A comment the governor wrote: by its id, or by the gate's own marker.
+
+    Ours is what our own account wrote (AUT-2). The marker is the key line the
+    governor's own posts carry, so it decides only for a comment that is not the
+    owner's; a marker in an owner's text says nothing.
+    """
     if str(getattr(comment, "comment_id", "")) in own_ids:
         return True
+    if owner and str(getattr(comment, "author_id", "") or "") == str(owner):
+        return False
     return MARKER in (getattr(comment, "body", "") or "")
 
 
@@ -303,7 +353,7 @@ def channel_state(governor, channel="tracker"):
     return "ok"
 
 
-def owner_comments(governor, ticket):
+def owner_comments(governor, ticket, *, strict=False):
     """The comments on a ticket the owner wrote, oldest first; [] is not read.
 
     One guard for every reader of the owner's own words, in one place: the
@@ -313,27 +363,119 @@ def owner_comments(governor, ticket):
     or shared account takes nothing), and never a comment the governor wrote
     itself (its own remote ids and its own marker). An unreadable thread is `[]`:
     no words, and the caller names nothing it did not read.
+
+    `strict` is the dispatch rule's reading (AUT-3#1): an account that cannot be
+    known, a shared login, or a thread that cannot be read is **raised** with its
+    own code instead of `[]`, so the caller holds that ticket by name and never
+    mistakes "not read" for "no directives". A project that names no owner is no
+    channel at all and answers `[]` in both readings.
     """
     tracker_owner = accounts(governor)[0]
     if not tracker_owner:
         return []
-    if channel_state(governor, "tracker") != "ok":
-        return []
-    own = _own_comments(governor)
     try:
         comments = list(governor.tracker.read_comments(ticket) or ())
     except Exception:                          # noqa: BLE001 - unreadable, no words
+        if strict:
+            raise
         return []
+    # the thread is read once this tick and handed to the account read too: the
+    # page fallback must not read the same ticket a second time
+    mine = own_account(governor, "tracker", ticket=ticket, thread=comments)
+    if not mine:
+        if strict:
+            raise ifc.InterfaceRefused(
+                INTERFACE, "owner_comments", ifc.ADAPTER_UNKNOWN,
+                "owner_account_unknown: the platform states no account for the "
+                "governor on the tracker, so whose words are whose cannot be "
+                "read")
+        return []
+    if mine.lower() == tracker_owner.lower():
+        if strict:
+            raise ifc.InterfaceRefused(
+                INTERFACE, "owner_comments", ifc.ADAPTER_REFUSED,
+                "owner_account_shared: the owner's account %r is this "
+                "governor's own, so an owner act cannot be told from ours "
+                "(LED-4#0)" % (tracker_owner,))
+        return []
+    own = _own_comments(governor)
     out = []
     for comment in comments:
         if not getattr(comment, "comment_id", None):
             continue
-        if _is_ours(comment, own):
+        if _is_ours(comment, own, tracker_owner):
             continue
         if str(getattr(comment, "author_id", "") or "") != tracker_owner:
             continue
         out.append(comment)
     return out
+
+
+def owner_source(governor, source_id, *, ticket, names=()):
+    """The owner's own comment `source_id` names, read from the tracker **now**.
+
+    ONE guard for every act that rests on an owner source (AUT-2, J-b's operator
+    acts call it next): the comment exists on `ticket`, its author is the
+    account the project config names as the tracker's owner (and the channel is
+    not shared with the governor), it is never the governor's own words, and its
+    text names one of `names` — the conflict, the ruling. A deterministic fault
+    is refused by name; a thread that cannot be read returns `None` and the act
+    is held (unreadable is never "not there", and never a pass).
+
+    Signature: `owner_source(governor, source_id, *, ticket, names=())`.
+    """
+    _text = str(source_id or "")
+    wanted = _text.rsplit(":", 1)[-1] if ":" in _text else ""
+    if not COMMENT_ID.fullmatch(wanted or ""):
+        raise ifc.InterfaceRefused(
+            INTERFACE, "owner_source", ifc.ARGUMENT_MISSING,
+            "%r is not a platform comment id (`<host>:comment:<positive id>`)"
+            % (source_id,))
+    ticket = str(ticket or "").strip()
+    if not ticket:
+        raise ifc.InterfaceRefused(
+            INTERFACE, "owner_source", ifc.ARGUMENT_MISSING,
+            "an owner source is read on the ticket the act names")
+    tracker_owner = accounts(governor)[0]
+    if not tracker_owner:
+        raise ifc.InterfaceRefused(
+            INTERFACE, "owner_source", ifc.ADAPTER_REFUSED,
+            "the project names no tracker owner account, so no comment can be "
+            "the owner's")
+    if channel_state(governor, "tracker") != "ok":
+        raise ifc.InterfaceRefused(
+            INTERFACE, "owner_source", ifc.ADAPTER_REFUSED,
+            "the tracker channel is not a separate owner login, so a comment "
+            "cannot be shown to be the owner's")
+    own = _own_comments(governor)
+    try:
+        comments = list(governor.tracker.read_comments(ticket) or ())
+    except Exception:                          # noqa: BLE001 - unreadable: held
+        return None
+    found = [one for one in comments
+             if str(getattr(one, "comment_id", "")) == wanted]
+    if not found:
+        raise ifc.InterfaceRefused(
+            INTERFACE, "owner_source", ifc.KEY_LOOKUP_MISSING,
+            "there is no comment %s on %s" % (wanted, ticket))
+    comment = found[0]
+    if _is_ours(comment, own, tracker_owner):
+        raise ifc.InterfaceRefused(
+            INTERFACE, "owner_source", ifc.TRANSCRIPT_NOT_APPROVAL,
+            "comment %s is the governor's own words, not the owner's" % wanted)
+    if str(getattr(comment, "author_id", "") or "") != tracker_owner:
+        raise ifc.InterfaceRefused(
+            INTERFACE, "owner_source", ifc.TRANSCRIPT_NOT_APPROVAL,
+            "comment %s was written by %r, not by the project's owner account"
+            % (wanted, getattr(comment, "author_id", "")))
+    body = str(getattr(comment, "body", "") or "")
+    wanted_names = [str(one) for one in names if one]
+    if wanted_names and not any(name in body for name in wanted_names):
+        raise ifc.InterfaceRefused(
+            INTERFACE, "owner_source", ifc.REQUEST_INVALID,
+            "comment %s names none of %s"
+            % (wanted, ", ".join(sorted(wanted_names))))
+    return comment
 
 
 def source_of(governor, comment_id, channel="tracker"):
@@ -905,6 +1047,14 @@ def _answers(act, item):
     return True
 
 
+def _scope_line(act):
+    """The owner's SCOPE/WITHDRAW act as the line `closure_scope` reads."""
+    key = str(getattr(act, "ticket", "") or "")
+    if str(getattr(act, "kind", "")) == "WITHDRAW":
+        return "WITHDRAW SCOPE %s" % key
+    return "SCOPE %s: %s" % (key, str(getattr(act, "value", "") or ""))
+
+
 def _expiry(at):
     stamp = at if isinstance(at, datetime) else None
     if stamp is None:
@@ -920,15 +1070,32 @@ def _expiry(at):
 def _apply(governor, act, item, comment, owner, at):
     """One act, one record, with the comment id as the source."""
     channel = item.get("channel") or "tracker"
+    # AUT-4/AUT-2: the owner's SCOPE (or WITHDRAW SCOPE) act is the ticket's
+    # scope ruling whatever item carried it -- a hold it answered is released
+    # AND the ruling is written, in the wording `closure_scope` reads
+    scope_done = None
+    if act.kind in ("SCOPE", "WITHDRAW"):
+        source = source_of(governor, comment.comment_id, channel)
+        register = grant_register.AuthorityRegister(governor.store())
+        text = _scope_line(act)
+        ruling = register.record_ruling(ifc.Ruling(
+            ruling_id="ruling-" + str(comment.comment_id), kind="scope",
+            text=text, text_hash=_hash(text), source_id=source,
+            author_kind="owner"))
+        scope_done = {"scope_ruling": ruling.ruling_id,
+                      "scope_text": text}
     if item["kind"] == "hold":
         source = source_of(governor, comment.comment_id, channel)
         register = grant_register.AuthorityRegister(governor.store())
         released = register.release_hold(
             item["hold"].hold_id,
             "the owner's %s line, %s" % (act.kind, STATED), source)
-        return {"done": "hold_released", "hold": item["hold"].hold_id,
+        done = {"done": "hold_released", "hold": item["hold"].hold_id,
                 "state": getattr(released, "state", "released"),
                 "source": source}
+        if scope_done:
+            done.update(scope_done)
+        return done
     if item["kind"] == "incident":
         import incident_close
         closed = incident_close.close_one(
@@ -949,7 +1116,9 @@ def _apply(governor, act, item, comment, owner, at):
         action = "done:%s:%s" % (act.ticket, record[:12])
     done = {"scope": scope, "source": source, "via": item["kind"],
             "item": item["id"], "action": action}
-    if item["kind"] in ("ask", "pr") or act.kind in GRANTS:
+    if scope_done:
+        done.update(done="ruling", state="scope", **scope_done)
+    elif item["kind"] in ("ask", "pr") or act.kind in GRANTS:
         grant = register.record_grant(ifc.Grant(
             grant_id="grant-" + str(comment.comment_id), scope=scope,
             state="pending", source_id=source, source_kind="owner_comment",
@@ -1161,7 +1330,7 @@ def stage(governor, at=None, report=None):
             comment_id = getattr(comment, "comment_id", None)
             if not comment_id:
                 continue
-            if _is_ours(comment, own_ids):
+            if _is_ours(comment, own_ids, owner):
                 continue                       # the governor's own words
             body = getattr(comment, "body", "") or ""
             digest = _hash(body)
@@ -1199,6 +1368,11 @@ def stage(governor, at=None, report=None):
                 changed = True
                 continue
             for act in acts:
+                if act.kind == "DIRECTIVE":
+                    # AUT-3#1: a directive is the ticket's own act, recorded
+                    # and written back by `directive_writeback`; it answers no
+                    # item, and it is never refused as one
+                    continue
                 if not _answers(act, item):
                     note = {"item": item["id"], "comment_id": str(comment_id),
                             "code": "act_not_for_this_item",
