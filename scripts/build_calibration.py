@@ -31,7 +31,6 @@ CLI:
 Exit status: 0 the record is written, 1 refused (nothing is written).
 """
 import argparse
-import hashlib
 import json
 import os
 import sys
