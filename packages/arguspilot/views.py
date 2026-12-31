@@ -45,6 +45,7 @@ for _path in (str(_REPO / "core"), str(Path(__file__).resolve().parent)):
         sys.path.insert(0, _path)
 
 import state_service  # noqa: E402
+import interfaces as ifc  # noqa: E402
 
 INTERFACE = "Views"
 CONTROLS = ("ctl-s9-tracker-unreadable",)
@@ -900,6 +901,12 @@ def main(argv=None):
         print(json.dumps({"ok": False, "code": "view_unreadable",
                           "detail": "%s: %s" % (type(exc).__name__, exc)},
                          sort_keys=True))
+        return 1
+    except ifc.InterfaceRefused as exc:
+        # the note in the S4 review: a broken release record is a named refusal,
+        # never an unhandled traceback out of `store_path`
+        print(json.dumps({"ok": False, "code": exc.code,
+                          "detail": exc.detail}, sort_keys=True))
         return 1
     except ViewRefused as exc:
         print(json.dumps({"ok": False, "code": exc.code,

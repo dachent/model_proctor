@@ -79,6 +79,9 @@ OK_CODE = TABLE["api"]["ok_code"]
 ENVELOPE = tuple(TABLE["api"]["envelope"])
 NAME_PREFIX = session_import.NAME_PREFIX
 OUTCOMES = ("done", "not_done", "unknown")
+#: AJ-1: the calls that act on a session. A rehearsal sends none of them; the
+#: reads (`list`, `meta`, `prompts`, `session`, `turns`) still answer.
+WRITE_CALLS = ("abort", "cancel", "create", "prompt", "rename")
 #: SES-1: an unknown create or prompt is settled by the look-up; after this many
 #: readable minutes it counts as not done, and a prompt may be sent again.
 SETTLE_S = 600.0
@@ -466,12 +469,15 @@ class SessionHost:
 
     def __init__(self, instances, transport=None, *, conn=None, slots=None,
                  pages=None, wait=None, now=None, ttl_seconds=DEFAULT_TTL_S,
-                 settle_s=SETTLE_S):
+                 settle_s=SETTLE_S, rehearsal=False):
         self.instances = instances
         self.transport = transport or HTTPTransport()
         self.conn = conn
         self.slots = slots
         self.pages = pages
+        #: AJ-1: the first tick on a copy is a rehearsal. No session is started,
+        #: woken or closed at the host; this adapter's one call is the door.
+        self.rehearsal = bool(rehearsal)
         self.wait = wait or time.sleep
         self.now = now or grant_register.utc_now
         self.ttl_seconds = ttl_seconds
@@ -619,6 +625,8 @@ class SessionHost:
                           "sent") from None
 
     def _page(self, kind, payload):
+        if self.rehearsal:
+            return
         if self.pages is not None:
             self.pages(kind, payload)
 
@@ -628,6 +636,10 @@ class SessionHost:
         row = CALLS.get(name)
         if row is None:
             raise _refuse(name, ifc.REQUEST_INVALID, "not a call of the table")
+        if self.rehearsal and name in WRITE_CALLS:
+            raise _refuse(name, ifc.POLICY_REFUSED,
+                          "the first tick on a copy is a rehearsal: no session "
+                          "is started, woken or closed")
         if body is not None:
             schema = row.get("body") or {}
             for key in schema.get("required") or ():
