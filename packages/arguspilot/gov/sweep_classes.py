@@ -34,16 +34,17 @@ module's, because a sweep is the one operation that cannot be undone:
     container the lane layout makes (`wt/<repo>/<lane>`) is swept per lane when
     a held lease names one of them; an unreadable tree, one past the time
     limit, or one whose git cannot be read is held and named;
-  * what is kept is not counted as removed: a class still over its cap after
-    the plan evicts the next unleased entry, and only when nothing evictable is
-    left is it named over its cap;
+  * what is kept is not counted as removed: the plan's evictions are re-read
+    with every kept entry protected, the next unleased entry is evicted, and
+    only a class with nothing evictable left is named over its cap;
   * the lease read and the move share the lease store's write lock
     (`LeaseStore.move_unleased`, the same shape as `close_worktree`), so a lease
     taken while the sweep runs keeps its entry;
   * the sidecar carries the store's own time format, so `sweep_trash` can read
     the moment the entry left its root;
-  * a lease store or sessions table that cannot be read stops the sweep: held
-    and named, never "fine".
+  * a lease store, the sessions table or the restore marker that cannot be read
+    stops the sweep: held and named, never "fine"; an unaccepted restore stops
+    it before any class root.
 
 Python 3.10, stdlib only.
 """
@@ -299,8 +300,9 @@ def _linked_commons(entry):
         except OSError:
             continue
         for item in items:
-            if item.name.lower() == ".git" \
-                    and item.is_file(follow_symlinks=False):
+            if item.name.lower() == ".git":
+                if not item.is_file(follow_symlinks=False):
+                    continue
                 try:
                     text = Path(sweeper.extended_path(item.path)).read_text(
                         encoding="utf-8", errors="replace").strip()
@@ -466,7 +468,15 @@ def _process_plan(governor, name, plan, rows, sessions, held_ids, body, now,
         if item.get("reparse_point"):
             why = "a link or junction is never followed"
         else:
-            why = _keep_reason(entry, name, rows, sessions, held_ids)
+            try:
+                why = _keep_reason(entry, name, rows, sessions, held_ids)
+            except Exception as exc:          # noqa: BLE001 - held, named
+                detail = "%s: %s" % (type(exc).__name__, str(exc)[:200])
+                body["named"].append(
+                    {"class": name, "path": str(entry), "state": "held",
+                     "code": getattr(exc, "code", None) or type(exc).__name__,
+                     "detail": detail})
+                why = "its work cannot be judged: %s" % (detail,)
         if why is not None:
             body["kept"].append({"path": str(entry), "class": name,
                                  "action": "kept", "detail": why})
