@@ -97,15 +97,20 @@ def pin(ledger, register, host, repo, ref, sha):
 
 
 def _not_found(exc):
+    """The host states that the path is not there -- and nothing else does."""
     return bool(getattr(exc, "not_found", False)) or \
-        getattr(exc, "status", None) == 404
+        getattr(exc, "status", None) == 404 or \
+        getattr(exc, "code", None) == ifc.KEY_LOOKUP_MISSING
 
 
 def unpinned(host, ref):
     """("held"|"free", detail): the base's manifest, when the store holds no pin."""
     if host is None or not str(ref or "").strip():
-        return ("free", "the store holds no G0 pin and the target names no base "
-                        "ref to look for a manifest at")
+        # C-4 (n120): a store that cannot look is held, not free -- the tick
+        # refuses and names what it could not read
+        return ("held", "the store holds no G0 pin and the target states no code "
+                        "host or no base ref, so whether the base holds the "
+                        "owner's manifest cannot be read")
     try:
         host.read_blob(str(ref), MANIFEST)
     except Exception as exc:                   # noqa: BLE001 - absence or doubt

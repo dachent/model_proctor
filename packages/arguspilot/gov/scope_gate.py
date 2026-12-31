@@ -146,9 +146,11 @@ def _documents(host, ref, scope_ids, cache):
 def scope_drift(governor, target, register, cache=None, report=None):
     """(code, subject, detail) for the first scope document that moved, or None.
 
-    Only the pin's own repository is judged: the pin states nothing about another
-    repository's documents. The text is the target's base ref **now**, and the
-    comparison is the pin's digest, through `scope_approved`.
+    The pin's own repository is judged (its slug compared without case, as the
+    hosts do), and a pin of ANOTHER repository is named, not silently free: a
+    store that pins one repository says nothing that could approve another's
+    documents. The text is the target's base ref **now**, and the comparison is
+    the pin's digest, through `scope_approved`.
     """
     pin = _pinned(register)
     if pin is None:
@@ -168,12 +170,12 @@ def scope_drift(governor, target, register, cache=None, report=None):
                 named.append({"code": "g0_unpinned", "subject": "manifest",
                               "detail": why})
         return None
-    if pin is None:
-        return None
     scopes = pin.get("scopes") or {}
     if not isinstance(scopes, dict) or not scopes:
         return None
-    if str(getattr(target, "repo", "") or "") != str(pin.get("repo") or ""):
+    target_repo = str(getattr(target, "repo", "") or "").strip()
+    pin_repo = str(pin.get("repo") or "").strip()
+    if target_repo.casefold() != pin_repo.casefold():
         return None
     ref = str(getattr(target, "base_ref", "") or "")
     host = governor.code_host
