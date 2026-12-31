@@ -8,6 +8,10 @@
  "schema": "bvh.controls.uncalled/1",
  "source": "the reader's scan of 2026-12-31 (reviews/audit-callers.md), its hits reconciled with an AST scan of this tree's caller scope",
  "symbols": {
+  "core/ab_files.py::dirs_under": {
+   "group": "B",
+   "why": "a folder listing beside files_under (S4-O23 r2); no product path calls it yet"
+  },
   "core/ab_git.py::oid": {
    "group": "B",
    "why": "this scan's own hit; the reader's pass does not name it"
@@ -43,10 +47,6 @@
   "core/assignment.py::newest_nonce": {
    "group": "B",
    "why": "query helper for assignment nonce inspection"
-  },
-  "core/backup.py::change_schema": {
-   "group": "A",
-   "why": ""
   },
   "core/backup.py::rebuild_table": {
    "group": "A",
@@ -603,10 +603,6 @@
   "packages/arguspilot/perf_claim.py::script_digest": {
    "group": "B",
    "why": "digest helper matching definitional script hashing"
-  },
-  "packages/arguspilot/session_host.py::bootstrap": {
-   "group": "A",
-   "why": ""
   },
   "packages/arguspilot/session_host.py::idle": {
    "group": "B",

@@ -174,6 +174,8 @@ class TickReport:
     stops: dict = field(default_factory=dict)
     dispatch: dict = field(default_factory=dict)
     sweep: dict = field(default_factory=dict)
+    #: SES-1: the handover list's import this tick (absent, imported, or named).
+    bootstrap: dict = field(default_factory=dict)
     sessions: list = field(default_factory=list)
     asks: dict = field(default_factory=dict)
     closing: dict = field(default_factory=dict)
@@ -211,7 +213,8 @@ class TickReport:
                 ("at", "tick", "adapters", "release", "schema", "env", "spool",
                  "hold", "cap", "backup", "wal", "anchor", "dispatch",
                  "sweep", "figures", "stops",
-                 "sessions", "pages", "incidents", "turns", "standing",
+                 "bootstrap", "sessions", "pages", "incidents", "turns",
+                 "standing",
                  "closure_drift", "planner", "alarm", "conditions", "drain",
                  "moved_aside", "named", "heartbeat", "asks", "closing",
                  "staging", "elapsed_ns", "refused")}
@@ -573,6 +576,10 @@ class Governor:
         report.standing = standing_rules.read(self, report, at=report.at)
         import plan_pause
         report.plan_pause = plan_pause.stage(self, report, at=report.at)
+        # SES-1: the handover list is taken over **before** anything reads the
+        # sessions table (the turn end and the dispatch): the row a handover
+        # created exists before a wake or a stop looks for it
+        report.bootstrap = self._bootstrap(report)
         # the turn end runs **before** the dispatch: a turn's own record decides
         # what the lane is told once, and a turn the scan has not seen gets no
         # wake this tick (one answer per ended turn, decided in one place)
@@ -1146,6 +1153,12 @@ class Governor:
                             "cut", "code")},
                    "dispatch": report.dispatch.get("state"),
                    "sweep": report.sweep.get("state"),
+                   # SES-1: the handover list's one act (or its closed state),
+                   # with its findings: the answer is in the tick's own record
+                   "bootstrap": {key: report.bootstrap.get(key) for key in
+                                 ("state", "code", "digest", "instance",
+                                  "imported", "skipped", "rejected",
+                                  "unreadable", "named")},
                    "sessions": len(report.sessions),
                    "pages": len(report.pages),
                    "bytecode": report.env,
@@ -1345,6 +1358,23 @@ class Governor:
                 and owner_count.exact_child(folder, literal.name) is not None:
             return literal
         return named
+
+    def _bootstrap(self, report):
+        """SES-1: the handover list, taken over once, **before** the dispatch.
+
+        The file is the caller's (`state/bootstrap.json`); this method only gives
+        it the tick's one boundary, so a fault is named in the record and the
+        rest of the tick goes on.
+        """
+        import dispatch
+        import session_bootstrap
+        ok, answer = dispatch._guarded("bootstrap", session_bootstrap.stage,
+                                       self, report, at=report.at)
+        if not ok:
+            report.named.append(answer.as_dict())
+            return {"state": "named", "code": answer.code,
+                    "detail": answer.detail}
+        return answer
 
     def _sessions(self, report):
         """The session-end pair, one marker at a time (W9).
