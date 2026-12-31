@@ -1576,14 +1576,6 @@ class Governor:
             "AND id LIKE 'closed_copy:%'", (sid,)).fetchone()
         if already is not None:
             return {"sid": sid, "state": "already_closed", "at": stamp}
-        trace = state_schema.open_trace(trace_path)
-        try:
-            owner_input.capture(trace, sid, log_path, at=stamp, final=True)
-        finally:
-            trace.close()
-        # STO-4: the scanner runs on the bytes BEFORE custody. `close_session`
-        # stages them outside custody and hands this call the staging path; a
-        # hit or a scan that could not be made leaves custody untouched.
         lane = self._session_lane(conn, sid)
         scan = {}
 
@@ -1592,11 +1584,23 @@ class Governor:
             scan.update(self._screen_copy(path, sid, lane, log_path, at=stamp))
             return scan
 
+        # R9: the copy is made first; the count's rows are built from its bytes
+        copy = owner_count.copy_to_custody(conn, sid, log_path, self.custody,
+                                           at=stamp, screen=screen)
+        trace = state_schema.open_trace(trace_path)
+        try:
+            import dispatch
+            prompts = dispatch.note_prompts_into(trace, conn, sid)
+            rebuilt = owner_input.capture(trace, sid, copy["path"], at=stamp,
+                                          final=True, fresh=True,
+                                          proven=prompts["prompts"])
+        finally:
+            trace.close()
         trace = state_schema.open_trace(trace_path)
         try:
             closed = owner_count.close_session(conn, trace, sid, log_path,
                                                self.custody, at=stamp,
-                                               screen=screen)
+                                               screen=screen, copy=copy)
         finally:
             trace.close()
         # the close names the run this session carried, so a lane made again
@@ -1606,13 +1610,18 @@ class Governor:
         body = {"sid": sid, "at": stamp, "log": log_path, "trace": trace_path,
                 "run_id": None if run is None else run["id"],
                 "comparison": closed.get("comparison", {}),
-                "copy": closed.get("copy", {})}
+                "copy": closed.get("copy", {}),
+                "discarded": rebuilt.get("discarded") or [],
+                "prompts": {key: prompts.get(key) or []
+                            for key in ("written", "overwritten", "foreign",
+                                        "skipped", "unhashed")}}
         revision = self._store().current_revision(conn, "session", sid)
         self._store().append(conn, ifc.Event(
             event_id="session_end:%s:%s" % (sid, stamp), kind="state",
             entity_type="session", entity_id=sid, at=stamp,
             payload={key: body[key] for key in
-                     ("at", "log", "trace", "comparison", "copy", "run_id")}),
+                     ("at", "log", "trace", "comparison", "copy", "run_id",
+                      "prompts", "discarded")}),
             revision)
         # the row is the pair's own mirror: the frozen schema gives a session no
         # state transition (R-S2-2), so the close is written where the row is,

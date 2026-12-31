@@ -80,10 +80,6 @@
    "group": "B",
    "why": "informational capability helper (CARRY S1b)"
   },
-  "core/grant_register.py::mark_directive_written_back": {
-   "group": "A",
-   "why": ""
-  },
   "core/grant_register.py::pinned_rulings": {
    "group": "B",
    "why": "this scan's own hit; the reader's pass does not name it"
@@ -168,6 +164,10 @@
    "group": "FALSE_POSITIVE",
    "why": "called via getattr(ledger, 'bind_run', None) at packages/arguspilot/gov/dispatch.py:2296"
   },
+  "core/ledger.py::manifest_files": {
+   "group": "B",
+   "why": "ledger query added with the G0 pin's file list (S4-O28); no product path calls it yet"
+  },
   "core/ledger.py::record_ab_item": {
    "group": "B",
    "why": "incremental item API (ab_store records items via record_verdict)"
@@ -224,6 +224,10 @@
    "group": "A",
    "why": ""
   },
+  "core/owner_input.py::record_prompt": {
+   "group": "B",
+   "why": "the governor's record write; after S4-O21's trace-as-output change only tests call it"
+  },
   "core/paths.py::probe_channels": {
    "group": "A",
    "why": ""
@@ -272,10 +276,6 @@
    "group": "KNOWN",
    "why": "Known already (`RUN-2#5` / LED-3 helper)"
   },
-  "core/receipt_store.py::file_hash": {
-   "group": "KNOWN",
-   "why": "Known already (`RUN-2#5`: kept generated file byte hash)"
-  },
   "core/receipt_store.py::tracked_file_hash": {
    "group": "KNOWN",
    "why": "Known already (`RUN-2#5`: committed blob hash)"
@@ -283,10 +283,6 @@
   "core/receipt_store.py::tree_id": {
    "group": "KNOWN",
    "why": "Known already (`RUN-2#5` / LED-3 helper)"
-  },
-  "core/remote_writes.py::adopt": {
-   "group": "A",
-   "why": ""
   },
   "core/sandbox.py::assert_no_remote_writes": {
    "group": "B",
@@ -400,6 +396,10 @@
    "group": "FALSE_POSITIVE",
    "why": "called via getattr(host, 'commit_of') at gov/closing.py:523 and gov/item_receipts.py:483"
   },
+  "packages/arguspilot/bar/hosts.py::first_commit_with_path": {
+   "group": "B",
+   "why": "the scan cannot see a getattr call; g0_pin.py asks the host through getattr (M-2)"
+  },
   "packages/arguspilot/bar/hosts.py::list_merged_prs": {
    "group": "FALSE_POSITIVE",
    "why": "called via getattr/interface at packages/arguspilot/gov/item_receipts.py:510"
@@ -477,10 +477,6 @@
    "why": "this scan's own hit; the reader's pass does not name it"
   },
   "packages/arguspilot/gov/dispatch.py::ask_after_close": {
-   "group": "B",
-   "why": "this scan's own hit; the reader's pass does not name it"
-  },
-  "packages/arguspilot/gov/dispatch.py::note_prompts_into": {
    "group": "B",
    "why": "this scan's own hit; the reader's pass does not name it"
   },

@@ -578,7 +578,9 @@ def _send_order(governor, child_sid, order, policy):
     """The child's own prompt: its order, scanned, under its own id, read back."""
     _scanned("child order to %s" % (child_sid,), order, policy)
     prompt_id = "child-order-%s" % (child_sid,)
-    ok, sent = _guarded(governor.host.prompt, child_sid, order, prompt_id)
+    import dispatch
+    ok, sent = dispatch.touched(governor, child_sid, prompt_id, "child_order",
+                                order, governor.host.prompt)
     if not ok:
         raise ChildRefused("child_order_unsent",
                            "the child cannot be told its order: %s"
@@ -831,7 +833,10 @@ def _tell_parent(governor, parent, body, at=None, policy=None, done=False):
                            % (exc.reason,)) from None
     prompt_id = ("child-done-%s" if done else "child-%s") \
         % (body.get("child_sid"),)
-    ok, sent = _guarded(governor.host.prompt, parent["sid"], text, prompt_id)
+    import dispatch
+    ok, sent = dispatch.touched(
+        governor, parent["sid"], prompt_id,
+        "child_done" if done else "child_notice", text, governor.host.prompt)
     if not ok:
         raise ChildRefused("child_parent_uninformed",
                            "the parent cannot be told: %s" % (sent.code,))

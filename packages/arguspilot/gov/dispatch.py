@@ -67,6 +67,8 @@ ORDER_NO_FOLDER = "order_no_folder"
 DONE_ASK = "done_ask:%s:%d"
 PASSED = ("success", "passed", "green")
 PENDING = ("queued", "pending", "in_progress", "waiting", "requested")
+#: A prompt's text hash has the form of one: a lowercase SHA-256 hexdigest (R24).
+SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 
 
 class DispatchRefused(RuntimeError):
@@ -1585,13 +1587,16 @@ def _first_prompt(governor, lane, sid, at=None):
     # LED-6: the governor's own prompt stands in its record **before** the send,
     # so a steer that arrives mid-turn finds the prompt it answers and a lost
     # reply leaves the row the retry will use (the id is the prompt's identity).
-    _note_prompt(governor, lane, sid, prompt_id, "start", at,
-                 order_digest=order["digest"], order_file=order["file"])
+    note = _note_prompt(governor, lane, sid, prompt_id, "start", at,
+                        order_digest=order["digest"],
+                        order_file=order["file"], text=order["text"])
     ok, sent = _guarded("prompt %s" % sid, governor.host.prompt, sid,
                         order["text"], prompt_id)
     if not ok:
         return {"state": "refused", "code": sent.code, "detail": sent.detail}
     state = getattr(sent, "state", "unknown")
+    if state == "done":
+        _note_sent(governor, lane, note, at)
     return {"state": state, "prompt_id": prompt_id,
             "order_digest": order["digest"], "order_file": order["file"],
             "detail": getattr(sent, "detail", "")}
@@ -1609,62 +1614,127 @@ def _target_for_lane(governor, lane):
     return None
 
 
-def note_prompts_into(trace, conn, sid, log_path, at=None):
-    """LED-6: the governor's own prompts, copied into the session's trace store.
+def prompt_events(conn, sid):
+    """LED-6: the prompts the governor recorded for one session, by prompt id.
 
-    `_note_prompt` writes each prompt into `control.db` **before** its send; the
-    trace store belongs to the host and its path arrives with the session's end
-    marker, so the copy is made at the close, before `owner_input.capture`
-    counts. The row's hash is the host log's own identity for the message with
-    that id (for a text-only prompt the identity *is* the text's hash), so the
-    trace row says what the host's log says, never a second reading of the text.
-    Returns the prompt ids written.
+    `_note_prompt` writes each prompt into `control.db` **before** its send, and
+    that record — never the session's own `trace.db` — is what the count asks.
+    One entry per prompt id, from its **first** event: the attempt is the send,
+    and a later settlement never moves its time, so a message with that id and
+    text after the first attempt is the governor's (R20). A prompt event that
+    names no text hash of the SHA-256 form attributes nothing and is named
+    (R24); the log's reading of a message never stands in for it — the log is
+    the agent's too.
     """
-    import host_log
-    import owner_input
-    import json
-    try:
-        log = host_log.read(log_path, final=True, half_ok=True)
-    except Exception:                          # noqa: BLE001 - no log, no rows
-        return []
-    by_id = {}
-    for message in log.messages:
-        for one in message.ids or ():
-            by_id[one] = message.hash
-    written = []
-    rows = conn.execute("SELECT payload FROM events WHERE "
-                        "entity_type='prompt' ORDER BY seq").fetchall()
-    for row in rows:
+    out, unhashed = {}, []
+    for row in conn.execute("SELECT payload FROM events WHERE "
+                            "entity_type='prompt' ORDER BY seq"):
         try:
             body = json.loads(row["payload"] or "{}")
         except ValueError:
             continue
         if not isinstance(body, dict) or str(body.get("sid")) != str(sid):
             continue
-        prompt_id = body.get("prompt_id")
-        digest = by_id.get(str(prompt_id))
-        if not prompt_id or not digest:
+        prompt_id = str(body.get("prompt_id") or "")
+        if not prompt_id:
             continue
-        owner_input.record_prompt(trace, str(prompt_id), str(sid), None,
-                                  "prompt", at=body.get("at"), digest=digest)
-        written.append(str(prompt_id))
-    return written
+        digest = body.get("text_sha256")
+        if not isinstance(digest, str) or not SHA256.match(digest):
+            if prompt_id not in unhashed:
+                unhashed.append(prompt_id)
+            continue
+        if prompt_id in out:
+            continue                       # the first attempt's time stands
+        out[prompt_id] = {"prompt_id": prompt_id, "text_sha256": str(digest),
+                          "at": body.get("at"), "kind": body.get("kind")}
+    return out, sorted(one for one in unhashed if one not in out)
+
+
+def note_prompts_into(trace, conn, sid):
+    """LED-6: the governor's own prompts, copied into the session's trace store.
+
+    `trace.db` is the agent's; it can never be the source for what the governor
+    sent. The source is `control.db`: `_note_prompt` writes each prompt there
+    **before** its send, and the trace store's rows are made its output at the
+    close, before `owner_input.capture` counts. A row the record does not name is
+    foreign and removed, and a row that contradicts it is overwritten — both are
+    named in the answer, and neither refuses the close (R20/R24). A prompt event
+    that names no text hash is not copied: it attributes nothing, and it is
+    named. A prompt whose recorded time cannot be read is named too, never
+    written with a time of its own.
+    Returns the names, and the record's own rows for the count to ask.
+    """
+    import host_log
+    import owner_input
+    found, unhashed = prompt_events(conn, sid)
+    rows, skipped = [], []
+    for prompt_id, one in sorted(found.items()):
+        if host_log.parse_time(one.get("at")) is None:
+            skipped.append(prompt_id)
+            continue
+        rows.append({"prompt_id": prompt_id,
+                     "text_hash": one["text_sha256"], "at": one.get("at"),
+                     "kind": "steer" if str(one.get("kind")) == "steer"
+                             else "prompt"})
+    copied = owner_input.sync_prompts(trace, sid, rows)
+    copied["skipped"] = skipped
+    copied["unhashed"] = unhashed
+    copied["prompts"] = {one["prompt_id"]: {"text_sha256": one["text_hash"],
+                                            "at": one["at"]}
+                         for one in rows}
+    return copied
+
+
+def lane_of(governor, sid):
+    """The lane a session's own row names — a child's key, a parent's lane.
+
+    A prompt's record names the lane it was sent to; a session's row is where that
+    lane stands (`child_sessions` gives every child its own key).
+    """
+    row = governor.store().connection().execute(
+        "SELECT lane FROM sessions WHERE sid=?", (str(sid),)).fetchone()
+    lane = row["lane"] if row is not None else None
+    return lane if isinstance(lane, str) else ""
+
+
+def touched(governor, sid, prompt_id, kind, text, send, at=None):
+    """One prompt to a session: recorded before the send, marked sent after it.
+
+    `send` is the host call (`host.prompt`); the record is `_note_prompt`'s and
+    `_note_sent`'s, the same functions a lane's start and wake use (G-6). The
+    time is the governor's own clock — the tick's — never the wall clock behind
+    its back, and a caller that holds the tick's stamp passes it.
+    """
+    lane = lane_of(governor, sid)
+    note = _note_prompt(governor, lane, sid, prompt_id, kind,
+                        at if at is not None else governor.now(), text=text)
+    ok, sent = _guarded("prompt %s" % sid, send, sid, text, prompt_id)
+    if not ok:
+        return False, sent
+    if getattr(sent, "state", "unknown") == "done":
+        _note_sent(governor, lane, note, at)
+    return True, sent
 
 
 def _note_prompt(governor, lane, sid, prompt_id, kind, at=None, *,
-                 order_digest=None, order_file=None):
-    """One prompt, recorded: the fact a lane's first prompt is asked of (X1).
+                 order_digest=None, order_file=None, text=None):
+    """One prompt, recorded before the send: it says **about to send**.
 
     A start's note carries the order's own digest and file, so the text a lane
-    was sent is named by what it hashed to, not by when it was sent.
+    was sent is named by what it hashed to, not by when it was sent. The note is
+    not a send: `_note_sent` is its other half, and only that one makes the lane
+    prompted (G-4).
     """
     conn = governor.store().connection()
     body = {"sid": sid, "prompt_id": prompt_id, "kind": kind,
-            "at": clock.now(at)}
+            "at": clock.now(at), "state": "about_to_send"}
     if order_digest:
         body["order_digest"] = order_digest
     if order_file:
         body["order_file"] = str(order_file)
+    if text is not None:
+        import owner_input
+        body["text_sha256"] = owner_input.text_hash(str(text))
     revision = governor.store().current_revision(conn, "prompt", lane)
     try:
         governor.store().append(conn, ifc.Event(
@@ -1677,15 +1747,58 @@ def _note_prompt(governor, lane, sid, prompt_id, kind, at=None, *,
     return body
 
 
+def _first_note(governor, lane, prompt_id):
+    """The prompt's own first record: the attempt, and the time it was made."""
+    conn = governor.store().connection()
+    for row in conn.execute("SELECT payload FROM events WHERE "
+                            "entity_type='prompt' AND entity_id=? "
+                            "ORDER BY seq", (lane,)):
+        try:
+            body = json.loads(row["payload"] or "{}")
+        except ValueError:
+            continue
+        if isinstance(body, dict) \
+                and str(body.get("prompt_id")) == str(prompt_id):
+            return body
+    return None
+
+
+def _note_sent(governor, lane, note, at=None):
+    """The note's other half: the host answered that the prompt was taken.
+
+    The **first** record's row — its hash, its kind, and the time of the first
+    attempt — with `state` **sent**; a settlement on a later tick never moves
+    the time forward (T-4). What `prompted` reads and what the close copies.
+    """
+    first = _first_note(governor, lane, note["prompt_id"]) or note
+    body = dict(first, state="sent")
+    conn = governor.store().connection()
+    revision = governor.store().current_revision(conn, "prompt", lane)
+    try:
+        governor.store().append(conn, ifc.Event(
+            event_id="prompt:%s:%s:sent" % (lane, body["prompt_id"]),
+            kind="note", entity_type="prompt", entity_id=lane,
+            at=clock.now(at), payload=body), revision)
+    except ifc.InterfaceRefused as exc:
+        if exc.code != ifc.DUPLICATE_EVENT:
+            raise
+    return body
+
+
 def prompted(conn, lane, sid):
-    """Has any prompt been recorded for this session of this lane? (X1)"""
+    """Has this session of this lane been **sent** a prompt? (X1, G-4)
+
+    The note written before a send is not one: a prompt whose send failed or
+    never answered is owed again, by the same id.
+    """
     for row in conn.execute("SELECT payload FROM events WHERE "
                             "entity_type='prompt' AND entity_id=?", (lane,)):
         try:
             body = json.loads(row["payload"] or "{}")
         except ValueError:
             continue
-        if isinstance(body, dict) and body.get("sid") == sid:
+        if isinstance(body, dict) and body.get("sid") == sid \
+                and body.get("state") == "sent":
             return True
     return False
 
@@ -1805,9 +1918,10 @@ def _wake(governor, target, view, reason, stamp, model=None):
         record.update(state="refused", code=exc.code, detail=exc.detail)
         return record
     # LED-6: the wake's prompt is in its record before the send (as the start's).
-    _note_prompt(governor, target.lane, view.session_id, prompt_id, "wake",
-                 stamp, order_digest=record.get("order_digest"),
-                 order_file=record.get("order_file"))
+    note = _note_prompt(governor, target.lane, view.session_id, prompt_id,
+                        "wake", stamp,
+                        order_digest=record.get("order_digest"),
+                        order_file=record.get("order_file"), text=text)
     ok, sent = _guarded("wake %s" % target.lane, governor.host.wake,
                         view.session_id, text,
                         prompt_id, lane=target.lane, slot_key=slot_key,
@@ -1816,6 +1930,8 @@ def _wake(governor, target, view, reason, stamp, model=None):
         record.update(state="refused", code=sent.code, detail=sent.detail)
         return record
     state = getattr(sent, "state", "unknown")
+    if state == "done":
+        _note_sent(governor, target.lane, note, stamp)
     if state == "done" and not held and getattr(sent, "slot_id", None):
         ok, renamed = _guarded("rename %s" % target.lane, caps.rename_slot,
                                governor.leases(), sent.slot_id, slot_key,

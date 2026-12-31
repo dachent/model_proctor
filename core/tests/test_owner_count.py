@@ -1216,9 +1216,24 @@ class Pass(_Registered):
         self.assertIn("p-1", result["sessions"][0]["owner_ids"])
 
     def test_a_session_of_matched_governor_prompts_is_complete(self):
-        """B10: total 0 is complete when every user message is a governor prompt."""
+        """B10: total 0 is complete when every user message is a governor prompt.
+
+        The governor's record is `control.db`'s prompt event — the one a real run
+        writes before the send — and the trace row is that record's output; both
+        are here, as a real close leaves them (the fix for review-5 T-2).
+        """
+        import ledger
         owner_input.record_prompt(self.tconn, "p-1", SESSION, "go", "prompt",
                                   at="1970-01-01T00:00:00+00:00")
+        store = ledger.Ledger(conn=self.control)
+        store.append(self.control, ifc.Event(
+            event_id="prompt:%s:p-1" % LANE, kind="note",
+            entity_type="prompt", entity_id=LANE,
+            at="1970-01-01T00:00:00Z",
+            payload={"sid": SESSION, "prompt_id": "p-1", "kind": "start",
+                     "at": "1970-01-01T00:00:00Z", "state": "sent",
+                     "text_sha256": sha("go")}),
+            store.current_revision(self.control, "prompt", LANE))
         self.capture([prompt("p-1", "go", at=1000)])
         self.close()
         result = self.pass_over(["p-1"])
