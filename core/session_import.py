@@ -49,6 +49,24 @@ def split_name(name):
     return (sprint or None), (lane or None)
 
 
+def check_name(name):
+    """The naming rule, one place: `>> ` and then `sprint/lane` (children add `>> `).
+
+    Answers the reason a name is refused, or None. A name that does not carry
+    the prefix (a lane's title is `">> "` plus its name, `session_host.title_for`)
+    or that has no `sprint/lane` inside is not a lane's name: the caller names it
+    and imports nothing for it.
+    """
+    if not isinstance(name, str) or not name.strip():
+        return "no name"
+    if not name.startswith(NAME_PREFIX):
+        return "the name does not start with %r" % (NAME_PREFIX,)
+    sprint, lane = split_name(name)
+    if not sprint or not lane:
+        return "the name is not %r plus `sprint/lane`" % (NAME_PREFIX,)
+    return None
+
+
 def import_bootstrap(conn, entries, reader, *, at=None):
     """Check the whole list first, then write it in one transaction (R11).
 

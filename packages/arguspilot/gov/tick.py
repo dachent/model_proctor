@@ -174,6 +174,8 @@ class TickReport:
     stops: dict = field(default_factory=dict)
     dispatch: dict = field(default_factory=dict)
     sweep: dict = field(default_factory=dict)
+    #: SES-1: the handover list's import this tick (absent, imported, or named).
+    bootstrap: dict = field(default_factory=dict)
     sessions: list = field(default_factory=list)
     asks: dict = field(default_factory=dict)
     closing: dict = field(default_factory=dict)
@@ -211,7 +213,8 @@ class TickReport:
                 ("at", "tick", "adapters", "release", "schema", "env", "spool",
                  "hold", "cap", "backup", "wal", "anchor", "dispatch",
                  "sweep", "figures", "stops",
-                 "sessions", "pages", "incidents", "turns", "standing",
+                 "bootstrap", "sessions", "pages", "incidents", "turns",
+                 "standing",
                  "closure_drift", "planner", "alarm", "conditions", "drain",
                  "moved_aside", "named", "heartbeat", "asks", "closing",
                  "staging", "elapsed_ns", "refused")}
@@ -589,6 +592,7 @@ class Governor:
                                                           at=report.at)
         report.bar = self._bar(report)
         report.sweep = self._sweep()
+        report.bootstrap = self._bootstrap(report)
         report.sessions = self._sessions(report)
         report.asks = self._asks(report)
         report.closing = closing.stage(self, report, at=report.at)
@@ -1340,6 +1344,23 @@ class Governor:
                 and owner_count.exact_child(folder, literal.name) is not None:
             return literal
         return named
+
+    def _bootstrap(self, report):
+        """SES-1: the handover list, imported once, before the sessions stage.
+
+        The file is the caller's (`state/bootstrap.json`); this method only gives
+        it the tick's one boundary, so a fault is named in the record and the
+        rest of the tick goes on.
+        """
+        import dispatch
+        import session_bootstrap
+        ok, answer = dispatch._guarded("bootstrap", session_bootstrap.stage,
+                                       self, report, at=report.at)
+        if not ok:
+            report.named.append(answer.as_dict())
+            return {"state": "named", "code": answer.code,
+                    "detail": answer.detail}
+        return answer
 
     def _sessions(self, report):
         """The session-end pair, one marker at a time (W9).

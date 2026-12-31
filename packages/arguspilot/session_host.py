@@ -1559,7 +1559,15 @@ class SessionHost:
 
     # -- the bootstrap file -----------------------------------------------
     def bootstrap(self, entries, instance=None):
-        """Import the whole list, then reconcile it against the host and the table."""
+        """Import the whole list, then reconcile it against the host and the table.
+
+        Each entry is read back from the host first, inside
+        `session_import.import_bootstrap`. An entry whose name breaks the naming
+        rule (`session_import.check_name`) is refused here, before any host call,
+        and the others are imported: a bad line is named, never a reason to drop
+        the list. A row already imported with the same data is skipped, so the
+        same file imported twice writes nothing the second time.
+        """
         if self.conn is None:
             raise _refuse("bootstrap", ifc.ARGUMENT_MISSING,
                           "no control store to import the file into")
@@ -1569,9 +1577,25 @@ class SessionHost:
             one = self.session(host_id, instance=inst)
             return {"session_id": one.session_id, "name": one.title}
 
-        file_ids = [one.get("host_session_id") for one in (entries or ())
-                    if isinstance(one, dict)]
-        imported = session_import.import_bootstrap(self.conn, entries, reader)
+        rejected, wanted = [], []
+        for entry in entries or ():
+            if not isinstance(entry, dict):
+                rejected.append({"name": None, "host_session_id": None,
+                                 "why": "an entry is an object, not %r"
+                                        % (type(entry).__name__,)})
+                continue
+            why = session_import.check_name(entry.get("name"))
+            if why is None and not (isinstance(entry.get("host_session_id"), str)
+                                    and entry.get("host_session_id").strip()):
+                why = "no host_session_id"
+            if why is not None:
+                rejected.append({"name": entry.get("name"),
+                                 "host_session_id": entry.get("host_session_id"),
+                                 "why": why})
+                continue
+            wanted.append(entry)
+        file_ids = [one.get("host_session_id") for one in wanted]
+        imported = session_import.import_bootstrap(self.conn, wanted, reader)
         listing = {}
         for has_prompt in (False, True):
             for one in self.list_sessions(instance=inst, has_prompt=has_prompt):
@@ -1598,6 +1622,7 @@ class SessionHost:
         return {"imported": imported["imported"],
                 "skipped": imported["skipped"],
                 "unreadable": imported["unreadable"],
+                "rejected": rejected,
                 "named": named,
                 "counts": {"file": len([one for one in file_ids if one]),
                            "table": len(table), "host": len(listing)}}
