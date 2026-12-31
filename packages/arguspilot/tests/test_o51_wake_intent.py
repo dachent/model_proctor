@@ -161,23 +161,37 @@ class Base(GovCase):
             return getattr(exc, "report", None), exc
 
     def record_directive(self, governor, text="go on", ticket=TICKET, at=None):
-        """The owner's directive on its own rows (the spool is not in play)."""
+        """The owner's directive on its own rows, with the event it writes.
+
+        The shipped `record_directive` writes the ruling, the directive row and
+        the directive's **own ledger event** (`directive:<id>:create:1`); the
+        event is what gives the input its order, so a fixture that leaves it out
+        is not the shape the governor reads.
+        """
         stamp = at if at is not None else governor.now()
         number = time.monotonic_ns()
         ruling = "r-%d" % number
+        digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        directive = "d-%d" % number
         self.conn.execute(
             "INSERT INTO rulings(id, kind, text, text_hash, source_id, "
             "author_kind, verbatim, created_at) VALUES(?, 'directive', ?, ?, "
             "?, 'owner', 1, ?)",
-            (ruling, text, hashlib.sha256(text.encode("utf-8")).hexdigest(),
-             "src-%d" % number, stamp))
+            (ruling, text, digest, "src-%d" % number, stamp))
         self.conn.execute(
             "INSERT INTO directives(id, ruling_id, ticket_key, text, "
             "created_at, written_back_at, written_back_comment_id) "
             "VALUES(?, ?, ?, ?, ?, ?, 'ticket:comment:1')",
-            ("d-%d" % number, ruling, ticket, text, stamp, stamp))
+            (directive, ruling, ticket, text, stamp, stamp))
         self.conn.commit()
-        return "directive:d-%d" % number
+        import ledger as ledger_module
+        store = ledger_module.Ledger(conn=self.conn)
+        store.append(self.conn, ifc.Event(
+            event_id="directive:%s:create:1" % directive, kind="ruling",
+            entity_type="directive", entity_id=directive, at=stamp,
+            ticket_key=ticket, payload={"ruling_id": ruling,
+                                        "text_hash": digest}), 0)
+        return "directive:%s" % directive
 
     def lease_id(self, sid):
         row = self.conn.execute("SELECT lease_id FROM sessions WHERE sid=?",
@@ -185,6 +199,53 @@ class Base(GovCase):
         self.assertTrue(row is not None and row["lease_id"],
                         "the lane's session names no lease")
         return row["lease_id"]
+
+    def held_ids(self, lane=LANE):
+        import reasons as reasons_module
+        return [str(one.get("reason_id"))
+                for one in reasons_module.held(self.conn, lane)]
+
+    def sleeping_lane(self):
+        """A lane asleep on a watch, an ended turn judged, and a directive due."""
+        self._fresh()
+        governor, sid = self.start_lane()
+        self.arm(governor, "old", self.stamp(seconds=600), sid=sid)
+        self.new_turn(governor, sid)
+        sleeping = self.tick(governor)
+        self.assertEqual((self.last_effect(sleeping) or {}).get("kind"),
+                         "watches", sleeping.turns)
+        reason_id = self.record_directive(governor)
+        return governor, sid, reason_id
+
+    def finish_running(self, governor, sid):
+        fake = governor.host.fake
+        if fake.sessions[sid].get("turn"):
+            fake.finish(sid, "completed")
+
+    def woken_within(self, governor, sid, reason_id, limit=5):
+        """Tick (ending each running turn) until `reason_id` is the one woken."""
+        seen = []
+        for _ in range(limit):
+            self.finish_running(governor, sid)
+            report = self.tick(governor)
+            seen.extend(self.woken(report))
+            if reason_id in seen:
+                return seen
+        return seen
+
+    def old_wake_row(self, sid, reason_id, at=None):
+        """A wake record from before the intent: no `collect_seq`, no `intent_seq`."""
+        stamp = at if at is not None else self.stamp()
+        self.conn.execute(
+            "INSERT INTO events(id, seq, at, kind, entity_type, entity_id, "
+            "actor, actor_role, payload) VALUES(?, "
+            "(SELECT COALESCE(MAX(seq), 0) + 1 FROM events), ?, 'decision', "
+            "'wake', ?, 'governor', 'governor', ?)",
+            ("wake:%s:%s" % (LANE, reason_id), stamp, LANE,
+             json.dumps({"reason_id": reason_id, "kind": "turn_ended",
+                         "prompt_id": "gov-old-release", "session_id": sid,
+                         "at": stamp})))
+        self.conn.commit()
 
     def lease_process(self, governor, lease, *, role="child"):
         """A real live process recorded on a lease, with its creation time."""
@@ -347,15 +408,7 @@ class Intent(Base):
 
     def _sleeping_lane(self):
         """A lane asleep on a watch, an ended turn judged, and a directive due."""
-        self._fresh()
-        governor, sid = self.start_lane()
-        self.arm(governor, "old", self.stamp(seconds=600), sid=sid)
-        self.new_turn(governor, sid)
-        sleeping = self.tick(governor)
-        self.assertEqual((self.last_effect(sleeping) or {}).get("kind"),
-                         "watches", sleeping.turns)
-        reason_id = self.record_directive(governor)
-        return governor, sid, reason_id
+        return self.sleeping_lane()
 
     def _one_boundary(self, label, which, name, rearm):
         governor, sid, reason_id = self._sleeping_lane()
@@ -528,6 +581,122 @@ class Intent(Base):
                  if one.get("reason_id") == reason_id]
         self.assertEqual(len(wakes), 1, wakes)
         self.assertEqual(self.watch_state("old"), "fired", self._rows("watch"))
+
+
+class Carried(Base):
+    """r2: a wake covers what collect() **read**, never what landed after it.
+
+    The command line is a second writer: the owner's directive or the published
+    plan can land between the dispatch's collect and the wake's own row. The
+    wake's row carries the ledger's seq as it stood when collect read the input
+    (`collect_seq`, and `order_seq` for a start's order), so input written after
+    that read is news for the next tick, never swallowed as "already carried".
+    """
+
+    def test_a_directive_written_between_collect_and_the_intent_is_news(self):
+        governor, sid, first_id = self.sleeping_lane()
+        late = {}
+        import dispatch as dispatch_module
+        real = dispatch_module._open_intent
+
+        def between(*args, **kwargs):
+            if not late:
+                late["id"] = self.record_directive(governor, "late one")
+            return real(*args, **kwargs)
+
+        dispatch_module._open_intent = between
+        try:
+            first = self.tick(governor)      # wakes `first`; `late` lands in between
+        finally:
+            dispatch_module._open_intent = real
+        woken = self.woken(first)
+        self.assertIn(first_id, woken, first.dispatch)
+        self.assertTrue(late.get("id"), "the late directive was not written")
+        self.assertNotIn(late["id"], woken,
+                         "the wake carried a directive written after collect: "
+                         "%s" % (first.dispatch,))
+        seen = self.woken_within(governor, sid, late["id"], limit=5)
+        self.assertIn(late["id"], seen,
+                      "the directive written between collect and the wake was "
+                      "never passed on: %s" % (seen,))
+
+    def test_two_directives_in_one_tick_are_each_passed_on_once(self):
+        governor, sid, first_id = self.sleeping_lane()
+        second_id = self.record_directive(governor, "the other one")
+        seen = []
+        for _ in range(5):
+            self.finish_running(governor, sid)
+            report = self.tick(governor)
+            seen.extend(self.woken(report))
+            if first_id in seen and second_id in seen:
+                break
+        self.assertEqual(seen.count(first_id), 1,
+                         "the first directive was passed on %d times: %s"
+                         % (seen.count(first_id), seen))
+        self.assertEqual(seen.count(second_id), 1,
+                         "the second directive was passed on %d times: %s"
+                         % (seen.count(second_id), seen))
+        # a hold that comes later than both: neither directive may lift it. The
+        # hold names the newest turn, so K2's own release (a later turn that
+        # ended well) is not what is being measured here.
+        import reasons as reasons_module
+        self.finish_running(governor, sid)
+        latest = ((governor.host.fake.sessions[sid].get("turns") or [{}])[-1]
+                  .get("turn_id"))
+        reasons_module.hold(governor.store(), self.conn, LANE, "provider:later",
+                            "the provider failed for good",
+                            extra={"turn_id": latest})
+        self.assertIn("provider:later", self.held_ids())
+        after = self.tick(governor)
+        self.assertIn("provider:later", self.held_ids(),
+                      "an advisory older than the hold lifted it: %s"
+                      % (reasons_module.held(self.conn, LANE),))
+        self.assertFalse([one for one in self.woken(after)
+                          if one.startswith("directive:")], after.dispatch)
+
+    def test_an_old_wake_record_still_covers_what_predates_it(self):
+        """A wake row from before the field: it covers up to its own seq."""
+        governor, sid = self.start_lane()
+        ids = [self.record_directive(governor, "old %d" % index)
+               for index in range(10)]
+        self.old_wake_row(sid, "watch:old-release")
+        import reasons as reasons_module
+        reasons_module.hold(governor.store(), self.conn, LANE, "provider:old",
+                            "the provider failed for good")
+        report = self.tick(governor)
+        self.assertFalse([one for one in self.woken(report)
+                          if one.startswith("directive:")], report.dispatch)
+        self.assertFalse([one for one in self.reasons()
+                          if str(one.get("reason_id") or "").startswith(
+                              "directive:")],
+                         "an old wake record no longer covers the input before "
+                         "it: %s" % (ids,))
+        self.assertIn("provider:old", self.held_ids(),
+                      "an old wake record no longer covers the input before it, "
+                      "and the hold it predates was lifted")
+
+    def test_a_directive_between_the_order_and_the_start_record_is_news(self):
+        late = {}
+        import dispatch as dispatch_module
+        real = dispatch_module._note_prompt
+
+        def between(governor, lane, sid, prompt_id, kind, at=None, **kwargs):
+            if kind == "start" and not late:
+                late["id"] = self.record_directive(governor, "between")
+            return real(governor, lane, sid, prompt_id, kind, at, **kwargs)
+
+        dispatch_module._note_prompt = between
+        try:
+            governor, sid = self.start_lane()
+        finally:
+            dispatch_module._note_prompt = real
+        self.assertTrue(late.get("id"),
+                        "the start's prompt was not recorded where the node "
+                        "could land the directive")
+        seen = self.woken_within(governor, sid, late["id"], limit=6)
+        self.assertIn(late["id"], seen,
+                      "the directive written after the order was put together "
+                      "was swallowed by the start's own record: %s" % (seen,))
 
 
 if __name__ == "__main__":

@@ -750,22 +750,27 @@ def _input_seq(conn, entity, entity_id):
 
 
 def _covered_seq(conn, lane):
-    """The seq of the newest record that carried this lane's input, or 0.
+    """The seq up to which this lane's input has already been carried, or 0.
 
     Two records pass input on: a **start** (its own prompt note is the order,
     with the directives and the plan by name) and a **wake** (the reason it
     answers). Whatever an input's own ledger row predates is covered by them —
-    read by the ledger's sequence, never by a clock of whole seconds. A wake
-    carries input from its **intent's** seq, not from the later tick that wrote
-    its row down (`intent_seq`, BD-3): an input written between the two was not
-    carried by that wake.
+    read by the ledger's sequence, never by a clock of whole seconds.
+
+    Both name **what their writer had read**, not when the record was written:
+    a wake carries `collect_seq` (the ledger as `collect` found it) and a start
+    carries `order_seq` (the ledger as the order was put together). The command
+    line is a second writer, so input can land between that read and the record
+    — and it is news, never swallowed (r2). A record from before those fields
+    has no such order and covers up to its own seq.
     """
     best = 0
     for sql, args in (
-            ("SELECT MAX(COALESCE(json_extract(payload, '$.intent_seq'), seq)) "
+            ("SELECT MAX(COALESCE(json_extract(payload, '$.collect_seq'), seq)) "
              "AS seq FROM events WHERE entity_type=? AND entity_id=?",
              (WAKE, str(lane))),
-            ("SELECT MAX(seq) AS seq FROM events WHERE entity_type='prompt' "
+            ("SELECT MAX(COALESCE(json_extract(payload, '$.order_seq'), seq)) "
+             "AS seq FROM events WHERE entity_type='prompt' "
              "AND entity_id=? AND json_extract(payload, '$.kind')='start'",
              (str(lane),))):
         row = conn.execute(sql, args).fetchone()
@@ -848,6 +853,10 @@ def collect(governor, lane, view, ticket=None, at=None, wait_base=None):
     """
     import turns
     conn = governor.store().connection()
+    # the ledger as this collect found it: what a wake from here may be said to
+    # have carried (r2). A directive or a plan that lands after this read is
+    # news for the next tick, even though its row predates the wake's own.
+    seen = _ledger_seq(conn)
     sid = getattr(view, "session_id", None)
     found = []
     turn = _newest_ended(governor, lane, view)
@@ -895,7 +904,7 @@ def collect(governor, lane, view, ticket=None, at=None, wait_base=None):
                  "the lane is held; the watch's wake is dropped", at=at)
             dropped.append(body["reason_id"])
         return {"due": [], "held": held(conn, lane), "spent": spent,
-                "dropped": dropped, "fell": fell}
+                "dropped": dropped, "fell": fell, "seen_seq": seen}
     found.extend(_watch_reasons(conn, lane, at, sid=sid))
     for body in found:
         if body.get("recorded"):
@@ -909,7 +918,13 @@ def collect(governor, lane, view, ticket=None, at=None, wait_base=None):
             _spend_watch(governor.store(), conn, lane, body.get("watch_id"),
                          at=at, why=body.get("detail"))
     return {"due": due(conn, lane, at), "held": [], "spent": [],
-            "dropped": [], "fell": fell}
+            "dropped": [], "fell": fell, "seen_seq": seen}
+
+
+def _ledger_seq(conn):
+    """The ledger's newest seq now: the order a reader at this moment has seen."""
+    row = conn.execute("SELECT COALESCE(MAX(seq), 0) AS seq FROM events").fetchone()
+    return int(row["seq"]) if row is not None and row["seq"] is not None else 0
 
 
 def _fall_holds(governor, conn, lane, sid, at=None):

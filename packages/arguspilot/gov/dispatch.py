@@ -1586,6 +1586,10 @@ def _first_prompt(governor, lane, sid, at=None):
     if target is None:
         return {"state": "refused", "code": "order_no_target",
                 "detail": "no target names the lane %r" % (lane,)}
+    # the ledger as the order is put together (r2): a directive or a plan that
+    # lands after this read is news for the next tick, not part of an order that
+    # did not name it
+    order_seq = reasons._ledger_seq(governor.store().connection())
     try:
         order = lane_order.stored(governor.config, target.tracker_ticket,
                                   sid=sid) \
@@ -1597,7 +1601,8 @@ def _first_prompt(governor, lane, sid, at=None):
     # reply leaves the row the retry will use (the id is the prompt's identity).
     note = _note_prompt(governor, lane, sid, prompt_id, "start", at,
                         order_digest=order["digest"],
-                        order_file=order["file"], text=order["text"])
+                        order_file=order["file"], text=order["text"],
+                        order_seq=order_seq)
     ok, sent = _guarded("prompt %s" % sid, governor.host.prompt, sid,
                         order["text"], prompt_id)
     if not ok:
@@ -1725,13 +1730,14 @@ def touched(governor, sid, prompt_id, kind, text, send, at=None):
 
 
 def _note_prompt(governor, lane, sid, prompt_id, kind, at=None, *,
-                 order_digest=None, order_file=None, text=None):
+                 order_digest=None, order_file=None, text=None, order_seq=None):
     """One prompt, recorded before the send: it says **about to send**.
 
     A start's note carries the order's own digest and file, so the text a lane
     was sent is named by what it hashed to, not by when it was sent. The note is
     not a send: `_note_sent` is its other half, and only that one makes the lane
-    prompted (G-4).
+    prompted (G-4). `order_seq` is the ledger as the order was put together:
+    input written after it is news for a later tick (r2).
     """
     conn = governor.store().connection()
     body = {"sid": sid, "prompt_id": prompt_id, "kind": kind,
@@ -1740,6 +1746,8 @@ def _note_prompt(governor, lane, sid, prompt_id, kind, at=None, *,
         body["order_digest"] = order_digest
     if order_file:
         body["order_file"] = str(order_file)
+    if order_seq is not None:
+        body["order_seq"] = int(order_seq)
     if text is not None:
         import owner_input
         body["text_sha256"] = owner_input.text_hash(str(text))
@@ -1883,10 +1891,11 @@ def _wake_with_reason(governor, target, view, stamp, model=None, plan=None):
                 "reason_id": None,
                 "detail": "no reason to wake this lane, so its slot goes back"}
     reason = waiting[0]
-    return _wake(governor, target, view, reason, stamp, model=model)
+    return _wake(governor, target, view, reason, stamp, model=model,
+                 collect_seq=collected.get("seen_seq"))
 
 
-def _wake(governor, target, view, reason, stamp, model=None):
+def _wake(governor, target, view, reason, stamp, model=None, collect_seq=None):
     """One wake for one recorded reason; its id is the prompt's own id."""
     conn = governor.store().connection()
     row = conn.execute("SELECT * FROM sessions WHERE sid=?",
@@ -1937,9 +1946,13 @@ def _wake(governor, target, view, reason, stamp, model=None):
     # start would have sent, under the same id; any other wake says what
     # happened and names the order file in one line
     first = str(reason.get("reason_id") or "").startswith("first:")
+    order_seq = None
     try:
         import lane_order
         if first:
+            # the ledger as the order is put together: input written after this
+            # read is news, never swallowed by the order that did not carry it
+            order_seq = reasons._ledger_seq(conn)
             order = lane_order.stored(governor.config,
                                       target.tracker_ticket,
                                       sid=view.session_id) \
@@ -1957,11 +1970,12 @@ def _wake(governor, target, view, reason, stamp, model=None):
     # on the ledger before the host is asked, so a death in between is settled
     # by the next tick's read of the host, never guessed (BD-3)
     intent = _open_intent(governor, target.lane, view.session_id, reason,
-                          prompt_id, stamp)
+                          prompt_id, stamp, collect_seq=collect_seq)
     note = _note_prompt(governor, target.lane, view.session_id, prompt_id,
                         "wake", stamp,
                         order_digest=record.get("order_digest"),
-                        order_file=record.get("order_file"), text=text)
+                        order_file=record.get("order_file"), text=text,
+                        order_seq=order_seq)
     ok, sent = _guarded("wake %s" % target.lane, governor.host.wake,
                         view.session_id, text,
                         prompt_id, lane=target.lane, slot_key=slot_key,
@@ -2043,13 +2057,14 @@ def prompt_id_for(identity):
 
 
 def _note_wake(governor, lane, reason, prompt_id, sid, at=None,
-               intent_seq=None):
+               intent_seq=None, collect_seq=None):
     """The wake's own record: one per reason, so the next tick reads it.
 
     `intent_seq` is the seq of the row that wrote the wake down **before** its
     prompt (`_open_intent`): the wake counts from there, never from when the
     settlement happened to write this record, so a watch armed between the two
-    counts in full (BD-3).
+    counts in full (BD-3). `collect_seq` is the ledger as `collect` found it,
+    which is how far this wake's news reached (r2).
     """
     conn = governor.store().connection()
     body = {"reason_id": reason["reason_id"], "kind": reason.get("kind"),
@@ -2057,6 +2072,8 @@ def _note_wake(governor, lane, reason, prompt_id, sid, at=None,
             "at": clock.now(at)}
     if intent_seq is not None:
         body["intent_seq"] = int(intent_seq)
+    if collect_seq is not None:
+        body["collect_seq"] = int(collect_seq)
     revision = governor.store().current_revision(conn, reasons.WAKE, lane)
     try:
         governor.store().append(conn, ifc.Event(
@@ -2098,14 +2115,23 @@ def _in_flight(conn, lane):
     return {str(one.get("reason_id")) for one in wake_intents(conn, lane)}
 
 
-def _open_intent(governor, lane, sid, reason, prompt_id, at=None):
-    """Write the wake down before its prompt; the row and the seq it holds."""
+def _open_intent(governor, lane, sid, reason, prompt_id, at=None,
+                 collect_seq=None):
+    """Write the wake down before its prompt; the row and the seq it holds.
+
+    `collect_seq` is the ledger as `collect` found it: the order up to which
+    this wake may be said to have carried the lane's input (r2). The command
+    line is a second writer, so an input row can land between that read and this
+    row — with a smaller seq than the intent's — and it is news next tick.
+    """
     store = governor.store()
     conn = store.connection()
     revision = store.current_revision(conn, WAKE_INTENT, lane)
     body = {"reason_id": reason["reason_id"], "kind": reason.get("kind"),
             "prompt_id": prompt_id, "session_id": sid, "lane": lane,
             "state": "open", "at": clock.now(at)}
+    if collect_seq is not None:
+        body["collect_seq"] = int(collect_seq)
     event_id = "%s:%s:%s:%d" % (WAKE_INTENT, lane, reason["reason_id"],
                                 revision + 1)
     store.append(conn, ifc.Event(event_id=event_id, kind="state",
@@ -2148,8 +2174,12 @@ def _land_wake(governor, intent, at=None):
     (BD-3). A fresh acknowledgement and a duplicate one take the same path.
     """
     lane, sid = intent["lane"], intent.get("session_id")
+    # the prompt landed: its note's other half is written here too, so a wake
+    # settled by a later tick leaves the session "prompted" as a live send does
+    _note_sent(governor, lane, {"prompt_id": intent["prompt_id"]}, at)
     _note_wake(governor, lane, intent, intent["prompt_id"], sid, at,
-               intent_seq=intent.get("seq"))
+               intent_seq=intent.get("seq"),
+               collect_seq=intent.get("collect_seq"))
     reasons.consume(governor.store(), governor.store().connection(), lane,
                     intent["reason_id"], intent["prompt_id"], at=at)
     ok, spent = _guarded("watches %s" % lane, reasons.spend_watches, governor,
