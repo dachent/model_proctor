@@ -368,17 +368,18 @@ def owner_comments(governor, ticket, *, strict=False):
     if not mine:
         if strict:
             raise ifc.InterfaceRefused(
-                INTERFACE, "owner_comments", "owner_account_unknown",
-                "the platform states no account for the governor on the "
-                "tracker, so whose words are whose cannot be read")
+                INTERFACE, "owner_comments", ifc.ADAPTER_UNKNOWN,
+                "owner_account_unknown: the platform states no account for the "
+                "governor on the tracker, so whose words are whose cannot be "
+                "read")
         return []
     if mine.lower() == tracker_owner.lower():
         if strict:
             raise ifc.InterfaceRefused(
-                INTERFACE, "owner_comments", "owner_account_shared",
-                "the owner's account %r is this governor's own: one login, so "
-                "an owner act cannot be told from ours (LED-4#0)"
-                % (tracker_owner,))
+                INTERFACE, "owner_comments", ifc.ADAPTER_REFUSED,
+                "owner_account_shared: the owner's account %r is this "
+                "governor's own, so an owner act cannot be told from ours "
+                "(LED-4#0)" % (tracker_owner,))
         return []
     own = _own_comments(governor)
     try:
