@@ -7,6 +7,7 @@ wrong is named. A name is never a key: children of one parent share a name, so
 the row's key is the host's session id. No real session id, host token or user
 path belongs in this repository; the tests use invented ids.
 """
+import os
 import sqlite3
 import time
 
@@ -95,6 +96,53 @@ def check_name(name):
     except ValueError as exc:
         return str(exc)
     return None
+
+
+def canonical(path):
+    """The one spelling of a folder, or None: links, short names, the prefix.
+
+    `os.path.realpath` resolves an NTFS junction or symlink and an 8.3 short
+    name on Windows. The extended `\\\\?\\` prefix is stripped first: Python
+    reads `\\\\?\\C:\\x` as the relative `C:x`. A path that is not absolute has
+    no spelling here — read against the governor's own cwd it would name a
+    folder it does not know. The answer is case-folded for comparison.
+    """
+    if path is None:
+        return None
+    try:
+        text = os.fspath(path)
+    except TypeError:
+        return None
+    if isinstance(text, bytes):
+        try:
+            text = os.fsdecode(text)
+        except (UnicodeError, ValueError):
+            return None
+    if text.startswith("\\\\?\\UNC\\"):
+        text = "\\\\" + text[len("\\\\?\\UNC\\"):]
+    elif text.startswith("\\\\?\\"):
+        text = text[len("\\\\?\\"):]
+    if not os.path.isabs(text):
+        return None
+    try:
+        real = os.path.realpath(text)
+    except (OSError, ValueError):
+        return None
+    return os.path.normcase(real)
+
+
+def within(cwd, roots):
+    """Is the folder `cwd` one of `roots`, or below one? Both sides are real."""
+    name = canonical(cwd)
+    if name is None:
+        return False
+    for root in roots or ():
+        base = canonical(root)
+        if base is None:
+            continue
+        if name == base or name.startswith(base.rstrip("\\/") + os.sep):
+            return True
+    return False
 
 
 def import_bootstrap(conn, entries, reader, *, at=None, writer=None):

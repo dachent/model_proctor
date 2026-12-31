@@ -515,6 +515,10 @@ class Governor:
         # RECEIPT's stages, one order -- see docs/steps/WIRE-C.md)
         import at_receipts as at_receipts_module
         report.at_receipts = at_receipts_module.stage(self, report, at=report.at)
+        # SES-1: the handover list is taken over **before** anything reads the
+        # sessions table -- the holds, the turn end and the dispatch: the row a
+        # handover created exists before a stop, a wake or a start looks for it
+        report.bootstrap = self._bootstrap(report)
         report.stops = self._stops(report)
         report.hold = self._holds(report)
         seen.extend(report.hold.pop("_conditions", []))
@@ -527,10 +531,6 @@ class Governor:
         report.standing = standing_rules.read(self, report, at=report.at)
         import plan_pause
         report.plan_pause = plan_pause.stage(self, report, at=report.at)
-        # SES-1: the handover list is taken over **before** anything reads the
-        # sessions table (the turn end and the dispatch): the row a handover
-        # created exists before a wake or a stop looks for it
-        report.bootstrap = self._bootstrap(report)
         # the turn end runs **before** the dispatch: a turn's own record decides
         # what the lane is told once, and a turn the scan has not seen gets no
         # wake this tick (one answer per ended turn, decided in one place)
