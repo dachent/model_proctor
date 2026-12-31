@@ -42,7 +42,7 @@ OWNER = "000000000000000000000001"
 MINE = "svc-agent"
 CODE_OWNER = "acct-code-owner"
 BASE = adapter_doubles.BASE_REF
-HEAD_REF = "step/lane-a"
+HEAD_REF = "step/s7a/lane-a"
 REPO = "org/name"
 
 
