@@ -8,10 +8,8 @@ Labels are the registry's own (1-based).
 
 - `AB-1#9` (`audit-ja22.md`) — missing cut/assertion for `"shared state changed by A is restored before B"` (only `"a failed restore stops B"` at `core/sprint_ab.py:612` was cut).
 - `MRG-3#4` (`audit-ja23.md`) — cut `bar/manifest.py:102` only failed `assertFalse(answer.ok)`; missing dedicated cuts for `"reports an environment failure"` and `"no code finding"`.
-- `SES-1#1` (`audit-ja23.md`) — missing cut for `"and session id"` (only `instance.server_id` was cut; `host_session_id` left untouched).
-- `STO-1#12` (`audit-ja23.md`) — `Child.test_the_governors_train_child_never_reads_a_planted_pyc` went red by `ERROR`, not by assertion.
-- `STO-4#2` (`audit-ja23.md`) — missing cut for `"custody blocked"` (only `gov/tick.py:1686` `incident -> clean` was cut).
-- `STO-1#2` (`audit-ja25.md`) — missing cut for `"or possible"` half; also the red node (`test_a_refused_write_is_recorded_as_refused`) is not the cited node (`test_every_root_recorded`).
+- `SES-1#1` (`audit-ja23.md`) — missing cut for `"and session id"` (only `instance.server_id` was cut; `host_session_id` left untouched). - `STO-1#12` (`audit-ja23.md`) — `Child.test_the_governors_train_child_never_reads_a_planted_pyc` went red by `ERROR`, not by assertion.
+- `STO-4#2` (`audit-ja23.md`) — missing cut for `"custody blocked"` (only `gov/tick.py:1686` `incident -> clean` was cut). - `STO-1#2` (`audit-ja25.md`) — missing cut for `"or possible"` half; also the red node (`test_a_refused_write_is_recorded_as_refused`) is not the cited node (`test_every_root_recorded`).
 - `per-id table#2` (`audit-ja25.md`) — cut `core/traceability_report.py:1292` only reddened an added disposition-resolution node; no cut turned any of the three originally cited `CommittedData` / deferral-source nodes red.
 - `AUT-1#2` (`audit-jb22.md`) — first cut (`core/grant_register.py:1373` `if live: -> if False:`) went red by `ERROR`, not by assertion; also `"scoped"`, `"unexpired"`, and `"lets exactly the named merge through the hard hook"` lack separate assertion cuts.
 - `AUT-4#1` (`audit-jb22.md`) — cut `closure_scope.py:743` (`"at_ms": None`) went red by `ERROR` (`None` comparison), not by assertion.
@@ -31,8 +29,7 @@ Labels are the registry's own (1-based).
 - `CTL-1#4` (`audit-jb25.md`) — cut `core/seed_runner.py` (`if exit_code != 0:`) produced 5 `ERROR`s rather than assertion failures, and missing dedicated cut for `"seed enters through the shipped entry point"`.
 - `CTL-1#5` (`audit-jb25.md`) — cut only `core/reviewed_violation.py` (`refused is not True`); missing cut for `"on the merge, Done, publish and custody controls"` (`Check` and `Cli` stayed OK).
 - `MRG-3#5` (`audit-jb25.md`) — cut `core/merge_train.py` (`_bisect_and_eject` -> `None`) only tested ejection in `EjectTest`; missing separate cut verifying `"and the rest merged"` / `LandThroughTheTick`.
-- `MRG-3#6` (`audit-jc22.md`) — cut `gov/bar_hook.py:570` (`landed -> []`) only reddened the negative twin (`test_a_landed_merge_is_never_paged_outside_across_batches_and_restarts`); missing cut for the positive statement `"it is missing from the batch record and paged"`.
-- `STO-1#7` (`audit-jc22.md`) — cut only `scripts/lock_release.py:514` (`allowed == 0` in `decide_lock`); missing cuts for the three individual tries (`"control file (works)"`, `"a locked file (refused)"`, `"a locked file that also carries OWNER RIGHTS full control (refused)"`).
+- `MRG-3#6` (`audit-jc22.md`) — cut `gov/bar_hook.py:570` (`landed -> []`) only reddened the negative twin (`test_a_landed_merge_is_never_paged_outside_across_batches_and_restarts`); missing cut for the positive statement `"it is missing from the batch record and paged"`. - `STO-1#7` (`audit-jc22.md`) — cut only `scripts/lock_release.py:514` (`allowed == 0` in `decide_lock`); missing cuts for the three individual tries (`"control file (works)"`, `"a locked file (refused)"`, `"a locked file that also carries OWNER RIGHTS full control (refused)"`).
 
 ### Group 2 — Older accepted rows (pre-2026-12-30 reviews: 44 accepted rows total; 11 flagged, 33 hold by reading)
 
@@ -79,8 +76,7 @@ Holding by reading (33 — all statements covered by assertion-failing cuts on c
 38. `AUT-7#5` (`reread-J-a.md`) — holds (both `closure_record.py:766-800` binding and naming cuts fail `Verbatim.test_a_proxy_receipt_for_the_owner_rule_item_is_refused` by assertion).
 39. `CLO-4#1` (`reread-J-a.md`) — holds (both `closure_drift.py:323-343` flag and `gov/tick.py` tick cuts fail cited `DoneDrift` nodes by assertion).
 40. `GOV-7#1` (`reread-J-a.md`) — holds (both `gov/dispatch.py:468-469` and `:476-490` cuts fail `RedMain` by assertion).
-41. `LED-6#1` (`reread-J-a.md`) — holds (both `owner_coverage.py:246-252` dedupe and capture cuts fail `Count` nodes by assertion).
-42. `STO-1#8` (`reread-J-a.md`) — holds (both `paths.py:489-502` per-root and `:429-434` outcome cuts fail `DirectWriteProbeTest.test_every_root_recorded` by assertion).
+41. `LED-6#1` (`reread-J-a.md`) — holds (both `owner_coverage.py:246-252` dedupe and capture cuts fail `Count` nodes by assertion). 42. `STO-1#8` (`reread-J-a.md`) — holds (both `paths.py:489-502` per-root and `:429-434` outcome cuts fail `DirectWriteProbeTest.test_every_root_recorded` by assertion).
 43. `GOV-5#4` (`reread-J-a2.md`) — holds (both `gov/seats.py:479-500` detection and model-scoped refusal cuts fail `Shared` and `ModelScoped` by assertion).
 44. `CTL-5#2` (`reread-J-b2.md`) — holds (`sprint_ab.py:660-663` cuts fail `Attempts.test_green_beside_red_on_one_head_is_a_flip` by assertion).
 

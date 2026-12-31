@@ -37,9 +37,8 @@ LED-3#1: with the one-tracker-key regex cut, the receipt is still refused, by th
 
 STO-4#1: three halves red (the lane filter, the block, the custody refusal). The fourth cited node, `FalsePatternTest.test_a_ticket_key_opens_no_incident`, stays green under every cut here — it asserts that the scan finds nothing for a ticket key, which is the engine's rule set's own behaviour; there is no guard on the incident path to cut, so the clause is PARTLY.
 
-STO-6#2: the policy's own `allow` list is not what permits the twin — cutting `scan_engine._allow_patterns`' project entries left both nodes green. The clean twin is the `fail_closed: False` branch (`scan_engine.py:1056`), and that cut reds both nodes.
+STO-6#2: the policy's own `allow` list is not what permits the twin — cutting `scan_engine._allow_patterns`' project entries left both nodes green. The clean twin is the `fail_closed: False` branch (`scan_engine.py:1056`), and that cut reds both nodes. STO-1#3: the extra asked whether the shipped `gov/probes.py::probe_all` reds the Channel node; it does — dropping `gov` from its channel list gives `Lists differ: ['state', 'custody', 'governor_stop'] != ['state', 'custody', 'gov', 'governor_stop']`, so the node is added to this part.
 
-STO-1#3: the extra asked whether the shipped `gov/probes.py::probe_all` reds the Channel node; it does — dropping `gov` from its channel list gives `Lists differ: ['state', 'custody', 'governor_stop'] != ['state', 'custody', 'gov', 'governor_stop']`, so the node is added to this part.
 
 CTL-1#7: no shipped root. The walker that decides "reached but its result unused" and the A/B delta check are defined in the test file (`core/tests/test_shipped_callers.py`); no product module reads them, so no cut at a shipped path exists and nothing in the product refuses such a module. NOT PROVEN for lack of a carrier, not for want of a cut.
 
