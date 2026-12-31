@@ -21,10 +21,19 @@ than it is:
 * `remaining` names the step of plan 4.3 that still owes it -- nothing is shown;
 * `named` gives a test that `unittest`'s own loader collects, and no more: the
   author saying a test shows the part is not evidence;
-* `checked` is a named part plus `checked_by` = {`review`, `test_hash`}, where
-  `review` names the independent review and `test_hash` is the sha256 of the
-  named test's own source text. If the test's source changes, the hash differs
-  and the part falls back to `named` by itself.
+* `checked` is a named part plus `checked_by` = {`review`, `row`, `words`,
+  `test_hash`}, where `review` names the independent review, `words` are ONE
+  WHOLE ROW of it (or one whole record, in the second readers' files), `row`
+  points at the line where those words stand, and `test_hash` is the sha256 of
+  the named test's own source text. The row must name the part -- its own label,
+  or the label a mapping line at the review's top translates to it -- be no
+  heading, table header or separator, and carry an accepting verdict and a cut:
+  PARTLY, PARTIAL, HOLLOW, CITATION, NOT PROVEN, DISAGREE and REFUSE never
+  accept. If the test's source changes, the hash differs and the part falls back
+  to `named` by itself.
+* `read` is a row that passes every test above but names no cut: the reviewer
+  read the clause and cut nothing. It is printed `read, not cut`, counted in the
+  summary by its own number, and never counted as checked.
 
 A part's `text` is a literal quote of the plan (whitespace and markdown emphasis
 folded): a paraphrase is refused by name. A row reads **covered now** only when
@@ -84,6 +93,22 @@ COVERED, PARTLY, NAMED, PENDING, GAP = ("covered", "partly", "named",
 CHECKED, SHOWN_NAMED, REMAINING = "checked", "named", "remaining"
 #: S11f's second class: a part no test can hold, shown by a live run.
 RECEIPT, VOID = "receipt", "void"
+#: F-01: a quoted row that names no cut is a reading -- printed, never counted.
+READ = "read"
+#: The words of an accepting verdict, and the words that never accept one.
+ACCEPTING = re.compile(r"\b(PROVEN|HOLDS|AGREE|ACCEPTED)\b")
+REFUSING = re.compile(r"\b(PARTLY|PARTIAL|HOLLOW|CITATION|DISAGREE|REFUSE)\b"
+                      r"|\bNOT PROVEN\b")
+#: A row that records a change -- a cut, a plant, a mutation, an arrow.
+CUT = re.compile(r"\b(cut|cuts|plant|plants|mutation|mutations)\b|->|\u2192")
+#: The cells of a table header; a row made only of these names no part.
+HEADER_CELL = re.compile(r"^(part|parts|text|node|nodes|cut|plant|red|line|"
+                         r"verdict|result|why|carrier|record|id|label)(\(s\))?$",
+                         re.I)
+#: A mapping line: "`X#n` is the registry's `Y#m`".
+MAPPING = re.compile(r"`([^`]+#\d+)`\s+is the registry's\s+`([^`]+#\d+)`")
+#: The file and line a `checked_by.row` points at.
+ROW_LINE = re.compile(r"([A-Za-z0-9_.-]+\.md):(\d+)")
 
 
 try:
@@ -126,6 +151,7 @@ class Report:
     receipts: int = 0
     void_receipts: List[str] = field(default_factory=list)
     pending_steps: Dict[str, int] = field(default_factory=dict)
+    readings: List[str] = field(default_factory=list)
 
     @property
     def gap_count(self) -> int:
@@ -145,11 +171,11 @@ class Report:
         head = ("%s: %d lesson row(s), %d row(s) of 5.1, %d extra row(s), %d "
                 "#121 id(s) -- covered now %d, partly covered %d, named not "
                 "checked %d, pending on a step %d, receipts %d (%d void), "
-                "gaps %d"
+                "read not cut %d, gaps %d"
                 % (word, len(self.lessons), len(self.five_one), len(self.extra),
                    len(self.issue121), self.covered, self.partly, self.named,
                    self.pending, self.receipts, len(self.void_receipts),
-                   self.gap_count))
+                   len(self.readings), self.gap_count))
         lines = [head]
         if self.pending_steps:
             lines.append("  pending: " + ", ".join(
@@ -185,9 +211,10 @@ class Report:
             lines.append("| %s | %s | %s |" % (row.key, row.state, row.detail))
         lines += ["", "## Counts", "",
                   "covered now **%d**, partly covered **%d**, named not checked "
-                  "**%d**, pending on a step **%d**, gaps **%d**"
+                  "**%d**, pending on a step **%d**, read not cut **%d**, gaps "
+                  "**%d**"
                   % (self.covered, self.partly, self.named, self.pending,
-                     self.gap_count)]
+                     len(self.readings), self.gap_count)]
         if self.notes:
             lines += ["", "## Notes (a demotion says so, by name)"]
             lines += ["- %s" % note for note in self.notes]
@@ -654,6 +681,82 @@ def _review_file(reviews: Optional[Path], review: str) -> Optional[Path]:
     return None
 
 
+def _quote_block(held: str, words: str):
+    """(line number, block, kind) of the whole row or record the words are.
+
+    A row is one line; a record is the text between two headings (the second
+    readers' files). The words must BE that block, not merely stand in it.
+    """
+    target = words.strip()
+    lines = held.splitlines()
+    for number, line in enumerate(lines, 1):
+        if line.strip() == target:
+            return number, line.strip(), "row"
+    headings = [i for i, line in enumerate(lines) if line.startswith("#")]
+    for pos, start in enumerate(headings):
+        end = headings[pos + 1] if pos + 1 < len(headings) else len(lines)
+        chunk = lines[start + 1:end]
+        lead = 0
+        while lead < len(chunk) and not chunk[lead].strip():
+            lead += 1
+        while chunk and not chunk[-1].strip():
+            chunk = chunk[:-1]
+        block = chr(10).join(chunk).strip()
+        if block and block == target:
+            return start + 2 + lead, block, "record"
+    return None, None, "not one whole row or record"
+
+
+def _quote_state(held: str, words: str, part_id: str, row: str, review: str):
+    """(state, why) for a quoted words: F-01's rule, in one place.
+
+    checked -- one whole row or record, naming this part (its own label or a
+    mapping line's), no heading, header or separator, its pointer at the line
+    where the words stand, an accepting verdict and a cut named;
+    read -- the same, but the row names no cut;
+    None -- refused, and `why` says which test failed.
+    """
+    number, block, kind = _quote_block(held, words)
+    if number is None:
+        return None, "the words are not one whole row or record of the review"
+    first = block.splitlines()[0].strip()
+    if first.startswith("#"):
+        return None, "the words are a heading, not a row"
+    cells = [cell.strip() for cell in block.split("|")]
+    if kind == "row" and all((not cell) or
+                             set(cell) <= set("-: ") for cell in cells):
+        return None, "the words are a table separator, not a row"
+    if kind == "row" and all((not cell) or HEADER_CELL.match(cell)
+                             for cell in cells):
+        return None, "the words are a table header, not a row"
+    labels = {part_id}
+    for line in held.splitlines():
+        if line.strip().startswith("Registry numbering"):
+            for left, right in MAPPING.findall(line):
+                if right.strip() == part_id:
+                    labels.add(left.strip())
+    if not any(label in block for label in labels):
+        return None, "the row names no part: neither %s nor a mapping line's " \
+                     "label for it is in the words" % part_id
+    found = ROW_LINE.search(row)
+    if found is None:
+        return None, "the row pointer names no review line"
+    names = {Path(review).name, Path(review).stem + ".md"}
+    if found.group(1) not in names:
+        return None, "the row pointer names another review (%s)" % found.group(1)
+    if int(found.group(2)) != number:
+        return None, "the row pointer says line %s; the words stand at line %d" \
+                     % (found.group(2), number)
+    refusing = REFUSING.search(block)
+    if refusing is not None:
+        return None, "the row's verdict is not accepting (%r)" % refusing.group(0)
+    if ACCEPTING.search(block) is None:
+        return None, "the row carries no accepting verdict"
+    if CUT.search(block) is None:
+        return READ, "the row names no cut: a reading, not a check"
+    return CHECKED, None
+
+
 def _part_state(part, at_id: str, index: int, root: Path,
                 plan_folded: str, steps: Sequence[str], skipped: Sequence[str],
                 notes: List[str], gaps: List[str],
@@ -752,10 +855,18 @@ def _part_state(part, at_id: str, index: int, root: Path,
     part_id = "%s#%d" % (at_id, index)
     held = findings.read_text(encoding="utf-8", errors="replace") \
         if findings is not None else ""
-    if findings is None or words not in held or part_id not in held:
+    if findings is None:
         notes.append("%s part %d: no review file holds %r and %s -- named, not "
                      "checked" % (at_id, index, words[:40], part_id))
         return SHOWN_NAMED
+    quoted, why = _quote_state(held, words, part_id, row, review)
+    if quoted is None:
+        notes.append("%s part %d: %s -- named, not checked"
+                     % (at_id, index, why))
+        return SHOWN_NAMED
+    if quoted == READ:
+        notes.append("%s part %d: %s -- read, not cut" % (at_id, index, why))
+        return READ
     recorded = checked_by.get("test_hash")
     try:
         live = [test_source_hash(str(ref), root) for ref in refs]
@@ -787,7 +898,7 @@ def _registry_row(at_id: str, registry: Dict[str, Dict[str, Any]], root: Path,
                   row_texts: Optional[Dict[str, str]] = None,
                   reviews: Optional[Path] = None,
                   receipts: Optional[List[Dict[str, Any]]] = None,
-                  changed_since=None) -> Row:
+                  changed_since=None, readings: Optional[List[str]] = None) -> Row:
     entry = registry.get(at_id)
     row = Row(key=at_id, at_ids=[at_id])
     if entry is None:
@@ -895,6 +1006,8 @@ def _registry_row(at_id: str, registry: Dict[str, Dict[str, Any]], root: Path,
             row.state = GAP
             continue
         states.append(state)
+        if state == READ and readings is not None:
+            readings.append("%s#%d" % (at_id, index))
         if state == REMAINING and part.get("remaining"):
             remaining.append(str(part["remaining"]))
     if row.state == GAP:
@@ -907,7 +1020,7 @@ def _registry_row(at_id: str, registry: Dict[str, Dict[str, Any]], root: Path,
         # a live receipt is evidence, never a test: a row shown only by one is
         # partly covered, and the note names the receipt
         row.state = PARTLY
-    elif any(state == SHOWN_NAMED for state in states):
+    elif any(state in (SHOWN_NAMED, READ) for state in states):
         row.state = NAMED
     else:
         row.state = PENDING
@@ -1004,7 +1117,8 @@ def check(*, plan, contract, registry, dispositions, root, id_index=None,
                 resolve=lambda one: resolve(one), seen=tuple(stack),
                 row_texts=row_texts,
                 reviews=Path(registry).parent / "reviews",
-                receipts=part_receipts, changed_since=changed_since)
+                receipts=part_receipts, changed_since=changed_since,
+                readings=report.readings)
         finally:
             stack.pop()
         return resolved[at_id]
