@@ -1497,13 +1497,16 @@ class AuthorityRegister:
                                           (grant_id,)).fetchone())
 
     def decide_grant(self, grant_id: str, state: str, actor: str,
-                     reason: str, at: str = "") -> ifc.Grant:
+                     reason: str, at: str = "", source: str = "",
+                     asked_by: str = "") -> ifc.Grant:
         """The one act on a grant held after a restore: back to active, or revoked.
 
         `hold_active_grants` holds every grant a restore made untrustworthy; this
         is how a person settles one, with their own name and reason. It applies
         only to a held grant: an active or a revoked grant is not a question this
-        act answers.
+        act answers. The event carries the act's own moment (`at`), the owner
+        comment it rests on (`source`) and, when an operator asked for it, the
+        asker's name (`asked_by`) -- the ledger's provenance for the act (R-5).
         """
         _text("decide_grant", "grant_id", grant_id, required=True)
         _text("decide_grant", "actor", actor, required=True)
@@ -1525,13 +1528,18 @@ class AuthorityRegister:
                 raise ifc.InterfaceRefused(
                     INTERFACE, "decide_grant", ifc.ILLEGAL_TRANSITION,
                     f"{grant_id} is {row.state}, not held after a restore")
+            payload = {"action": "decide", "actor": actor,
+                       "reason": reason, "at": when}
+            if source:
+                payload["source"] = str(source)
+            if asked_by:
+                payload["asked_by"] = str(asked_by)
             revision = self.ledger.current_revision(conn, "grant", grant_id)
             self.ledger.append(conn, ifc.Event(
                 event_id="grant:%s:decide:%d" % (grant_id, revision + 1),
                 kind="grant", entity_type="grant", entity_id=grant_id, at=when,
                 state_from="OUTCOME_UNKNOWN", state_to=state,
-                payload={"action": "decide", "actor": actor,
-                         "reason": reason, "at": when}), revision)
+                payload=payload), revision)
             changed = conn.execute(
                 "UPDATE grants SET state=? WHERE id=? AND "
                 "state='OUTCOME_UNKNOWN'", (state, grant_id))
@@ -1857,8 +1865,10 @@ class AuthorityRegister:
     def record_measurement(self, measurement):
         return self._definitional.record_measurement(measurement)
 
-    def record_condition_met(self, ruling_id, at, evidence):
-        return self._definitional.record_condition_met(ruling_id, at, evidence)
+    def record_condition_met(self, ruling_id, at, evidence, source="",
+                             actor=""):
+        return self._definitional.record_condition_met(
+            ruling_id, at, evidence, source=source, actor=actor)
 
     def decide_definitional(self, ruling_id, candidate, source_id):
         return self._definitional.decide_definitional(ruling_id, candidate,

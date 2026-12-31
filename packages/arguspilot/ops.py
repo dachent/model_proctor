@@ -13,7 +13,7 @@ is a thin name over code that exists:
 | `reconcile` | `StateCommands.reconcile` — the board deviations, one per divergent ticket |
 | `pause`, `resume`, `cancel` | `state_service.write_request` into the spool (the governor is the only applier) |
 | `relay`, `resolve` | the spool verbs of `gov/relay_verb.py`: a session's words, and the owner's comment that settles a conflict |
-| `decide-grant`, `condition-met` | the spool acts of `gov/operator_verbs.py`: the owner's comment that settles a restore-held grant or meets a ruling's condition; a revocation is the operator's |
+| `decide-grant`, `condition-met` | the spool acts of `gov/operator_verbs.py`: the owner's comment that settles a restore-held grant or meets a ruling's condition; a revocation too is the owner's later line (the operator's name is recorded as the asker) |
 | `export-evidence` | the snapshot's own meta, the status answer and a sha256 of the bundle |
 | `backup` | `gov/backups.hour` — the tick's own backup, taken now |
 | `restore` | `state_service.init_lock` + `core/backup.restore` (its drill, its verify-after) |
@@ -862,8 +862,9 @@ def submit(state_root, verb, *, sid=DEFAULT_SID, scope=None, ticket=None,
             raise OpsRefused("submit", "request_invalid",
                              "a decide-grant decision is active or revoked, "
                              "not %r" % (decision,))
-        # nobody but the owner sets a grant back to active (a comment is read
-        # where the act runs); a revocation may be asked by the operator
+        # both decisions are read from the owner's comment where the act runs;
+        # the operator's name on a revocation is the asker's, and the ledger
+        # keeps it beside the owner's line (R-1, R-5)
         with_source = "source" if decision == "active" else "actor"
         if not str(payload.get(with_source) or "").strip() or \
                 not str(payload.get("reason") or "").strip():

@@ -356,6 +356,46 @@ def _moment(text):
         return None
 
 
+def after_restore(conn, comment):
+    """R-1: the owner's line that decides must be written **after the restore**.
+
+    The restore that held a grant makes every word written before it unknowable
+    ("the store cannot tell which of them a lost write spent"), so only a line
+    written later can settle the grant. The latest restore's own time is the
+    order; a marker that cannot be read, or a time that cannot be compared, is
+    held (`adapter_unknown`), never guessed. A store never restored has no such
+    order, and nothing is refused here.
+    """
+    import resume
+    try:
+        marker = resume.restore_state(conn)
+    except Exception as exc:                   # noqa: BLE001 - unreadable: held
+        raise ifc.InterfaceRefused(
+            INTERFACE, "after_restore", ifc.ADAPTER_UNKNOWN,
+            "the restore marker cannot be read, so no line can be shown to "
+            "follow it (%s)" % (type(exc).__name__,)) from None
+    if marker.get("state") not in ("unaccepted", "accepted"):
+        return
+    restored_at = str(marker.get("restored_at") or "")
+    written = _moment(getattr(comment, "at", ""))
+    began = _moment(restored_at)
+    if written is None or began is None:
+        raise ifc.InterfaceRefused(
+            INTERFACE, "after_restore", ifc.ADAPTER_UNKNOWN,
+            "the comment's time (%r) and the restore's (%r) cannot be compared,"
+            " so nothing is read as written after it"
+            % (getattr(comment, "at", ""), restored_at))
+    if written.tzinfo is None:
+        written = written.replace(tzinfo=timezone.utc)
+    if began.tzinfo is None:
+        began = began.replace(tzinfo=timezone.utc)
+    if written <= began:
+        raise ifc.InterfaceRefused(
+            INTERFACE, "after_restore", ifc.REQUEST_INVALID,
+            "comment %s was written at %s, before the restore it decides (%s)"
+            % (getattr(comment, "comment_id", ""), written, began))
+
+
 def _after_comment(comment, host, after):
     """The owner's comment must be written after the thing it decides (J-1).
 
@@ -960,6 +1000,32 @@ def _lane_ticket(governor, lane):
             if isinstance(ticket, str) and ticket.strip():
                 return ticket.strip()
     return ""
+
+
+#: The scope forms a grant or a hold can carry a tracker ticket in: the Done
+#: grant's own (`done:<ticket>:<record>:<occurrence>`), the ticket-prefixed hold
+#: (`ticket:<ticket>`) and a bare ticket key. **One reader**, so a caller cannot
+#: split a scope its own way and call another string a ticket.
+_DONE_SCOPE = re.compile(r"done:([A-Za-z][A-Za-z0-9_]*-\d+):[0-9a-f]{12}:"
+                         r"[1-9][0-9]*")
+_TICKET_SCOPE = re.compile(r"ticket:([A-Za-z][A-Za-z0-9_]*-\d+)")
+_BARE_TICKET = re.compile(r"[A-Za-z][A-Za-z0-9_]*-\d+")
+
+
+def scope_ticket(scope):
+    """The tracker ticket a grant's (or a hold's) scope names, or None.
+
+    A merge scope (`merge:<repo>#<n>@<head>`) and a lane scope name no tracker
+    ticket; nothing here guesses one.
+    """
+    text = str(scope or "").strip()
+    for pattern in (_DONE_SCOPE, _TICKET_SCOPE):
+        match = pattern.fullmatch(text)
+        if match is not None:
+            return match.group(1)
+    if _BARE_TICKET.fullmatch(text):
+        return text
+    return None
 
 
 def items_of(governor):

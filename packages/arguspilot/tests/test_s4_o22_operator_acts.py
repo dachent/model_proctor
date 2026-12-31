@@ -362,8 +362,10 @@ class DecideGrant(Base):
 
     def test_the_operator_may_ask_for_a_revocation(self):
         governor = self.through_restore([(GRANT, TICKET, 'jira:comment:701')])
+        source = self.comment(governor, "DECIDE %s revoked" % GRANT)
         self.submit("decide-grant", "--grant", GRANT, "--grant-state", "revoked",
-                    "--actor", "the-operator", "--reason", REVOKE)
+                    "--source", source, "--actor", "the-operator",
+                    "--reason", REVOKE)
         self.tick(governor)
         answers = self.answers(governor, "decide-grant")
         self.assertTrue(answers[-1]["answer"].get("ok"), answers[-1])
