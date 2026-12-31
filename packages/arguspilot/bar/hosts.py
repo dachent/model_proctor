@@ -66,13 +66,14 @@ SHORT_SHA = re.compile(r"^[0-9a-f]{12,39}$")
 #: a commit's own name and one path segment is all it needs (r47). Any other
 #: revision is a branch or tag and is resolved to its commit before the read.
 COMMIT_NAME = re.compile(r"^[0-9a-f]{7,40}$")
-#: The bar's findings key: an approval's key and its grammar live in
-#: `approval.KEY_SHAPE` (one shape, minted there and parsed here).
-#: A findings list's key: the pull request, the head, and -- since r20 (7d) --
-#: a digest of the list's own content, so a changed list is another object.
-#: The digest is optional: keys written before it are still read (the hash
-#: that decides is rebuilt from the text the host states, with the key).
-FINDINGS_KEY = re.compile(r"^bvh:bar-approve:findings:(\d+):([0-9a-f]{40})(?::([0-9a-f]{16}))?$")
+#: A findings list's key: the pull request, the head, the list's own occasion
+#: and -- since r20 (7d) -- a digest of the list's own content, so a changed
+#: list is another object; the occasion is the list's sequence (S-4/S-5), so a
+#: list that returns to an earlier text is another object too. Both are
+#: optional: keys written before either are still read (the hash that decides
+#: is rebuilt from the text the host states, with the key). One grammar:
+#: `approval.FINDINGS_SHAPE`, minted there and parsed here.
+FINDINGS_KEY = approval.FINDINGS_SHAPE
 
 
 class Reply(NamedTuple):
@@ -439,8 +440,40 @@ def _list_digest(text):
 
 def _key_digest(key):
     """The digest in a findings key, or None for a key written before it."""
-    hit = FINDINGS_KEY.match(str(key or ""))
-    return hit.group(3) if hit else None
+    parts = approval.findings_parts(str(key or ""))
+    return (parts[3] or None) if parts is not None else None
+
+
+def _findings_match(text, key, digest):
+    """Is this text the list **this** key names?
+
+    A list's text carries its key line (a comment, or a status short enough for
+    one), so the summary is the text before that line; a GitHub check states the
+    summary alone, and its own key in the run's title. A text that carries
+    **another** findings key is that list, never this one; a text written before
+    the key lines existed falls back to the list's digest, and a key written
+    before the digest names any of our lists (there is nothing narrower to ask).
+    """
+    body = str(text or "")
+    tail = chr(10) + str(key)
+    if _carries(body, key):
+        summary = body[:-len(tail)] if body.endswith(tail) else body
+        return digest is None or _list_digest(summary) == digest
+    if "\n" + approval.KEY_PREFIX + ":findings:" in body:
+        return False                       # it states another key: not this list
+    if digest is None:
+        return True                        # the oldest key: any list of ours
+    return _list_digest(body) == digest
+
+
+def _states_a_findings_key(one):
+    """Does this check run's own title name a findings list?"""
+    title = str(((one.get("output") or {}).get("title")) or "")
+    return "\n" + approval.KEY_PREFIX + ":findings:" in title
+
+
+def _title_key(one):
+    return str(((one.get("output") or {}).get("title")) or "")
 
 
 def _carries(text, key):
@@ -1088,10 +1121,17 @@ class GitHubHost(RestHost):
                     "the summary is %d characters and a check run takes %d: it "
                     "is fitted before it is sent, never cut here"
                     % (len(text), self.SUMMARY_MAX))
+        # A findings list's summary is the list itself; its key travels in the
+        # run's own title, so the platform states which list this object is (the
+        # newest of ours is decided by that, and two objects for one key remain
+        # doubt). An approval's key is already in its summary, and its title is
+        # the check's name, as before.
+        title = (name if (name or CHECK_NAME) != approval.FINDINGS_CHECK
+                 else _keyed(name, intent_key))
         answer = self.json("POST", self._path("/check-runs"),
                            {"name": name, "head_sha": _text(sha, "post_check", "sha"),
                             "status": "completed", "conclusion": state,
-                            "output": {"title": name, "summary": text}},
+                            "output": {"title": title, "summary": text}},
                            call="post_check")
         return self._delivery("posted", intent_key, answer.get("id"), name)
 
@@ -1125,10 +1165,9 @@ class GitHubHost(RestHost):
 
     def lookup_by_key(self, intent_key):
         key = _text(intent_key, "lookup_by_key", "intent_key")
-        findings = FINDINGS_KEY.match(key)
-        if findings:
-            return self._findings_found(key, int(findings.group(1)),
-                                        findings.group(2))
+        findings = approval.findings_parts(key)
+        if findings is not None:
+            return self._findings_found(key, findings[0], findings[1])
         bar = approval.parse_key(key)
         if bar is not None:
             return self._approval_found(key, bar)
@@ -1232,8 +1271,13 @@ class GitHubHost(RestHost):
         summary on this host (`approval.FINDINGS_CHECK`), and its intent's content
         is that text with its key line (`remote_writes.body_with_key`): the object
         answers the same hash, rebuilt from the summary this read states (r17).
-        Several lists with no stated time are "which is latest cannot be told",
-        never a pick.
+
+        Only the **newest** list of ours at the head counts (S-5): the bar posts
+        one list after another, and an older run is superseded by the one that
+        came after it -- a list that returns to an earlier text is a new run and
+        stands, and the old run that shares its text is not the answer. Several
+        runs that state no time are "which is latest cannot be told", never a
+        pick.
         """
         import remote_writes
         mine = str(self.principal or "").strip()
@@ -1257,23 +1301,30 @@ class GitHubHost(RestHost):
                 continue
             found.append(one)
         digest = _key_digest(key)
-        if digest is not None:
-            # r20 (7d): a changed list is another object -- a run whose own text
-            # is not this key's content is not this key's answer
-            found = [one for one in found
-                     if _list_digest(((one.get("output") or {}).get("summary"))
-                                     or "") == digest]
-        if len(found) > 1:
+        matches = [one for one in found if _carries(_title_key(one), key)]
+        matches.extend(
+            one for one in found
+            if not _states_a_findings_key(one)
+            and _findings_match(((one.get("output") or {}).get("summary")) or "",
+                                key, digest))
+        if len(matches) > 1:
             # r20 (9): two objects for one key is doubt, named -- never the
             # newest of them as if the write had landed once
             _refuse("lookup_by_key", ifc.ADAPTER_UNKNOWN,
                     "%r: %d findings lists carry this key: duplicate, so delete "
-                    "all but one on the host, then reconcile" % (key, len(found)))
+                    "all but one on the host, then reconcile"
+                    % (key, len(matches)))
         latest = _latest(found, call="lookup_by_key",
                          what=approval.FINDINGS_CHECK)
         if latest is None:
             _refuse("lookup_by_key", ifc.KEY_LOOKUP_MISSING,
                     "%r: no findings list of ours stands at that head" % key)
+        if not any(one is latest for one in matches):
+            # S-5: only the newest list of ours counts -- this key's list was
+            # superseded by the one after it, "not found", never its answer
+            _refuse("lookup_by_key", ifc.KEY_LOOKUP_MISSING,
+                    "%r: the newest findings list of ours at that head is "
+                    "another list" % key)
         summary = ((latest.get("output") or {}).get("summary")) or ""
         return ifc.Found(key=key, remote_id=str(latest.get("id")), kind="check",
                          body_hash=remote_writes.body_hash(
@@ -2081,14 +2132,15 @@ class BitbucketHost(RestHost):
         kept = {"success": "SUCCESSFUL", "failure": "FAILED",
                 "pending": "INPROGRESS", "neutral": "STOPPED"}[state]
         text = str(summary or "")
-        if len(text) > self.STATUS_TEXT_MAX:
+        whole = _keyed(text, intent_key)
+        if len(whole) > self.STATUS_TEXT_MAX:
             # A status takes 255 characters; the rest would be cut without a
             # word. The list goes **whole**, with its key line, into a comment on
-            # this commit -- the interface gives the sha -- and the status says
-            # how much stands there (r18). The comment is written first, so a
-            # kill between the two is settled by the look-up on the comment and
-            # no second one is written.
-            whole = _keyed(text, intent_key)
+            # this commit -- the interface gives the sha -- and the status points
+            # at it, carrying the key so the pointer is this list's own (the
+            # newest pointer is the newest list's, S-4). The comment is written
+            # first, so a kill between the two is settled by the look-up on the
+            # comment and no second one is written.
             if len(whole) > self.COMMENT_TEXT_MAX:
                 _refuse("post_check", ifc.REQUEST_INVALID,
                         "the text is %d characters and a commit comment takes "
@@ -2098,8 +2150,13 @@ class BitbucketHost(RestHost):
                 self.json("POST", "%s/commit/%s/comments"
                           % (self.api, quote(sha)),
                           {"content": {"raw": whole}}, call="post_check")
-            text = ("%s (%d characters)"
-                    % (self.LIST_IN_COMMENT, len(whole)))
+            text = ("%s (%d characters) %s"
+                    % (self.LIST_IN_COMMENT, len(whole), intent_key))
+        elif (name or CHECK_NAME) == approval.FINDINGS_CHECK:
+            # a list short enough for one status carries its own key line, so a
+            # list that returns to an earlier text is another object and the
+            # newest status is always the newest list (S-4/S-5)
+            text = whole
         if not self._status_stands(sha, name or CHECK_NAME, text):
             self.json("POST", "%s/commit/%s/statuses" % (self.api, quote(sha)),
                       {"key": name or CHECK_NAME, "state": kept,
@@ -2211,10 +2268,9 @@ class BitbucketHost(RestHost):
 
     def lookup_by_key(self, intent_key):
         key = _text(intent_key, "lookup_by_key", "intent_key")
-        findings = FINDINGS_KEY.match(key)
-        if findings:
-            return self._findings_found(key, int(findings.group(1)),
-                                        findings.group(2))
+        findings = approval.findings_parts(key)
+        if findings is not None:
+            return self._findings_found(key, findings[0], findings[1])
         bar = approval.parse_key(key)
         if bar is not None:
             return self._approval_found(key, bar)
@@ -2343,18 +2399,23 @@ class BitbucketHost(RestHost):
         """The findings list the bar posted at this head, its key line hashed.
 
         Two shapes, one order (r18): a list longer than a status takes (255
-        characters) stands **whole** in a comment on this commit, and the status
-        beside it points at that comment; otherwise the list is the status's own
-        `description`. The comment and its status are one object in two parts, so
-        either one missing is "not found" and the write is done again -- and
-        `post_check` writes only the part that is missing, so nothing is doubled
-        (7c: a deleted comment; 7e: a kill between the comment and its status).
-        Whoever wrote either must be stated: a comment or status that states no
-        creator is not known to be ours, never taken on trust.
+        characters, key line included) stands **whole** in a comment on this
+        commit, and the status beside it points at that comment (carrying this
+        key, so the pointer is this list's own); otherwise the list is the
+        status's own `description`, with its key line. Both shapes are written
+        once each (7c/7e), and either one missing is "not found" -- the write is
+        done again, and `post_check` writes only the part that is missing.
+
+        Only the **newest** list of ours counts (S-4/S-5): the bar posts one
+        list after another, and the newest status decides -- an older list, or an
+        older pointer that lost its key, is superseded. Whoever wrote either must
+        be stated: a comment or status that states no creator is not known to be
+        ours, never taken on trust.
         """
         import remote_writes
         mine = self.identity("lookup_by_key")
-        comment = None
+        digest = _key_digest(key)
+        comments = []
         for one in self.pages("%s/commit/%s/comments?pagelen=100"
                               % (self.api, quote(head)), call="lookup_by_key"):
             if not isinstance(one, dict):
@@ -2370,18 +2431,9 @@ class BitbucketHost(RestHost):
                         "no creator, so whose it is cannot be told" % key)
             if creator.id != mine:
                 continue
-            digest = _key_digest(key)
-            if digest is not None:
-                # the summary alone is what the key digests; the comment carries
-                # the summary and the key line after it
-                tail = chr(10) + key
-                summary = str(raw)[:-len(tail)] if str(raw).endswith(tail)                     else str(raw)
-                if _list_digest(summary) != digest:
-                    continue
-            comment = one
-            break
-        status = None
-        matches = 0
+            if _findings_match(raw, key, digest):
+                comments.append(one)
+        statuses = []
         for one in self.pages("%s/commit/%s/statuses?pagelen=100"
                               % (self.api, quote(head)), call="lookup_by_key"):
             if not isinstance(one, dict):
@@ -2397,25 +2449,31 @@ class BitbucketHost(RestHost):
                         "so whose it is cannot be told" % key)
             if creator.id != mine:
                 continue
-            digest = _key_digest(key)
-            if digest is not None                     and not str(one.get("description") or "").startswith(
-                        self.LIST_IN_COMMENT)                     and _list_digest(one.get("description")) != digest:
-                # r20 (7d): a status carrying another list is not this key's
-                # answer (the pointer of a long list is checked on its comment)
-                continue
-            matches += 1
-            if status is None:
-                status = one
-        if matches > 1:
+            statuses.append(one)
+        matching = [one for one in statuses
+                    if not str(one.get("description") or "").startswith(
+                        self.LIST_IN_COMMENT)
+                    and _findings_match(one.get("description"), key, digest)]
+        if len(matching) + len(comments) > 1:
+            # r20 (9): two objects for one key is doubt, named -- never the
+            # newest of them as if the write had landed once
             _refuse("lookup_by_key", ifc.ADAPTER_UNKNOWN,
                     "%r: %d findings statuses carry this key: duplicate, so "
                     "delete all but one on the host, then reconcile"
-                    % (key, matches))
-        if status is None:
+                    % (key, len(matching) + len(comments)))
+        newest = _latest(statuses, call="lookup_by_key",
+                         what=approval.FINDINGS_CHECK)
+        if newest is None:
             _refuse("lookup_by_key", ifc.KEY_LOOKUP_MISSING,
                     "%r: no findings status of ours stands at that head" % key)
-        description = str(status.get("description") or "")
+        description = str(newest.get("description") or "")
         if description.startswith(self.LIST_IN_COMMENT):
+            if not _carries(description, key):
+                _refuse("lookup_by_key", ifc.KEY_LOOKUP_MISSING,
+                        "%r: the newest findings list of ours at that head is "
+                        "another list" % key)
+            comment = _latest(comments, call="lookup_by_key",
+                              what=approval.FINDINGS_CHECK)
             if comment is None:
                 _refuse("lookup_by_key", ifc.KEY_LOOKUP_MISSING,
                         "%r: the status points at a comment that is not there"
@@ -2424,16 +2482,17 @@ class BitbucketHost(RestHost):
             return ifc.Found(key=key, remote_id=str(comment.get("id") or ""),
                              kind="check",
                              body_hash=remote_writes.body_hash(raw))
-        if comment is not None:
+        if not any(one is newest for one in matching):
+            # S-4/S-5: only the newest status of ours counts -- this key's list
+            # was superseded by the one after it, "not found", never its answer
             _refuse("lookup_by_key", ifc.KEY_LOOKUP_MISSING,
-                    "%r: the list stands in a comment and its status does not"
-                    % key)
+                    "%r: the newest findings list of ours at that head is "
+                    "another list" % key)
         return ifc.Found(key=key,
-                         remote_id=str(status.get("uuid") or status.get("key")
+                         remote_id=str(newest.get("uuid") or newest.get("key")
                                        or approval.FINDINGS_CHECK),
                          kind="check",
-                         body_hash=remote_writes.body_hash(
-                             _keyed(description, key)))
+                         body_hash=remote_writes.body_hash(description))
 
     def list_prs(self, base_ref):
         base_ref = _text(base_ref, "list_prs", "base_ref")

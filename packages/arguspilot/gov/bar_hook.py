@@ -1069,8 +1069,16 @@ class Hook:
                 entry["grants"] = list(held["grants"])
         if not approved:
             # an approval of ours on a head whose decision now refuses is
-            # withdrawn — on another head or on this one
-            for head_at in self._ours(pr):
+            # withdrawn -- on another head or on this one (S-3: the heads come
+            # from our own rows; a store that cannot be read holds and is named)
+            try:
+                stale = self._ours(pr)
+            except ifc.InterfaceRefused as exc:
+                entry["stale_unread"] = {
+                    "state": "unread", "code": exc.code,
+                    "detail": str(getattr(exc, "detail", "") or "")[:300]}
+                stale = ()
+            for head_at in stale:
                 self._revoke(number, "head_moved" if head_at != getattr(pr, "head_sha", "")
                              else "approval_revoked", entry, head_at)
         return entry
@@ -1173,14 +1181,50 @@ class Hook:
         return self.gate.gated_code_host(self.host) if self.gate else self.host
 
     def _ours(self, pr):
-        """Every head this PR carries an approval of ours at."""
+        """Every head this PR carries a standing approval of ours at (S-3).
+
+        What we approved is our own remote-writes rows, never the platform's
+        view of the present head: a real GitHub states a check per sha, so at a
+        moved head its read answers nothing about the old one, and Bitbucket's
+        approval is of the request. The ledger's confirmed rows are the list: a
+        confirmed approval is superseded by a confirmed withdrawal of its own
+        head whose occasion is not older (the acts at a head are A1, W1, A2,
+        W2 ...), and the head is standing while its newest act is the approval.
+        A store that cannot be read is raised, never read as "no approval".
+        """
+        import approval
+        listing = getattr(self.writer, "intents", None)
+        if not callable(listing):
+            # a scene's stand-in writer has no rows of ours; its host's own
+            # answer is the only evidence there is (the product's writer always
+            # has the store, and the store is what the rule reads)
+            if self.writer is None:
+                return []
+            try:
+                pairs = tuple(self.host.approvals_at(
+                    int(pr.number), getattr(pr, "head_sha", "")) or ())
+            except Exception:                      # noqa: BLE001 - unknown
+                return []
+            return [head for account, head in pairs
+                    if head and getattr(account, "id", "") == self.account]
         try:
-            pairs = tuple(self.host.approvals_at(int(pr.number),
-                                                 getattr(pr, "head_sha", "")) or ())
-        except Exception:                          # noqa: BLE001 - unknown
-            return ()
-        return [head for account, head in pairs
-                if head and getattr(account, "id", "") == self.account]
+            rows = list(listing("CONFIRMED"))
+        except Exception as exc:                   # noqa: BLE001 - named
+            raise ifc.InterfaceRefused(
+                "RemoteWriter", "intents",
+                getattr(exc, "code", None) or ifc.ADAPTER_UNKNOWN,
+                "the intent store could not be read (%s: %s): no standing "
+                "approval can be told" % (type(exc).__name__, str(exc)[:200])
+            ) from None
+        approved, withdrawn = {}, {}
+        for one in rows:
+            bar = approval.parse_key(str(getattr(one, "key", "")))
+            if bar is None or bar.number != int(pr.number):
+                continue
+            book = approved if bar.state == approval.APPROVED else withdrawn
+            book[bar.head] = max(book.get(bar.head, 0), bar.occasion)
+        return sorted(head for head, occasion in approved.items()
+                      if occasion > withdrawn.get(head, 0))
 
     def _revoke(self, number, code, entry, head=None):
         import approval

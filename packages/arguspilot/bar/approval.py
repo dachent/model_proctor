@@ -49,6 +49,29 @@ WITHDRAWN = "withdrawn"
 KEY_SHAPE = re.compile(
     r"^bvh:bar-approve(?P<withdrawn>-revoke)?:(?P<number>\d+)"
     r":(?P<head>[0-9a-f]{40})(?::(?P<occasion>\d+))?$")
+#: The findings list's key: the request, the head, the list's own occasion and
+#: the digest of its content (the digest and the occasion optional, so a key
+#: written before either is still read). One shape, minted here and parsed by
+#: `hosts.py` through `findings_parts`, never a second grammar.
+FINDINGS_SHAPE = re.compile(
+    r"^bvh:bar-approve:findings:(?P<number>\d+):(?P<head>[0-9a-f]{40})"
+    r"(?::(?P<occasion>\d+):(?P<digest>[0-9a-f]{16})"
+    r"|:(?P<old_digest>[0-9a-f]{16}))?$")
+
+
+def findings_parts(key):
+    """A findings key's (number, head, occasion, digest); `None` is not one.
+
+    The occasion is `None` for a key written before it (the oldest shape), and
+    the digest is `""` for a key written before that.
+    """
+    hit = FINDINGS_SHAPE.match(str(key or ""))
+    if hit is None:
+        return None
+    occasion = hit.group("occasion")
+    return (int(hit.group("number")), hit.group("head"),
+            int(occasion) if occasion else None,
+            hit.group("digest") or hit.group("old_digest") or "")
 
 
 class Key(NamedTuple):
@@ -242,15 +265,14 @@ def approve_one(host, read, verdict, *, writer=None, outcome_path=None,
 def _carries(register, read, key, repository, bases, at):
     """The grant carrying this act now, asked with the pull request's own base.
 
-    The base is judged only where the caller states the project's declared
-    names: a write that names no project cannot tell one of its sprint branches
-    from a branch nobody declared, and the evaluator's own read has already
-    judged the base. What this asks in every case is the scope, the state, the
-    expiry, the spend and the store's restore.
+    The base is always the pull request's own: `bases` is the project's declared
+    names, and a caller that states none judges against `main` alone -- never a
+    default that leaves the base out (S-2). What this asks in every case is the
+    scope, the state, the expiry, the spend, the base and the store's restore.
     """
     import bar_evaluator as evaluator
     pr = read.pr
-    base = str(getattr(pr, "base_ref", "") or "") if bases else ""
+    base = str(getattr(pr, "base_ref", "") or "")
     return evaluator.carrying_grant(
         register, repository=str(repository or getattr(pr, "repo", "") or ""),
         number=pr.number, head=pr.head_sha, base=base, act_key=key, at=at,
@@ -336,11 +358,35 @@ def _approve(host, read, verdict, *, writer=None, outcome_path=None,
                 (refusal.make("grant_unread", pr.number,
                               "no grant register was handed in, so no grant can "
                               "be spent"),), host_says(read)))
+        if not bases:
+            # S-2: the base check has no default that leaves it out. A write
+            # that names no project's bases cannot judge the base it writes
+            # against, and a base it cannot judge carries no grant.
+            return record(outcome_path, Attempt(
+                "refused", key, head,
+                (refusal.make("bases_unread", pr.number,
+                              "no declared bases were handed in: the pull "
+                              "request's base cannot be judged, so no grant is "
+                              "spent and nothing is sent"),), host_says(read)))
         carried = _carries(grant_register, read, key, repository, bases, at)
         if carried is None:
             return record(outcome_path, Attempt(
                 "refused", key, head,
                 (_grant_reason(grant_register, grant, key, read, at),),
+                host_says(read)))
+        if str(getattr(carried, "grant_id", "") or "") != str(
+                grant.get("grant_id") or ""):
+            # the verdict names one grant: that grant is the one that is spent.
+            # Another grant of the scope that happens to carry the act is not
+            # it -- otherwise a verdict naming a revoked grant would spend a
+            # live one under that name.
+            return record(outcome_path, Attempt(
+                "refused", key, head,
+                (refusal.make(
+                    "grant_consumed", pr.number,
+                    "the verdict names %r; the grant carrying this act is %r"
+                    % (grant.get("grant_id"),
+                       getattr(carried, "grant_id", ""))),),
                 host_says(read)))
     try:
         superseded = _earlier_withdrawal(writer, key)
@@ -915,7 +961,8 @@ def post_findings(host, pr, findings, *, writer, settle=None):
     # missing, and that fitted text is the intent's body -- so the row confirms
     # against exactly what was sent, never against a cut the host made.
     summary = fit(findings_text(lines), _text_limit(host))
-    key = findings_key(pr.number, pr.head_sha, summary)
+    key = findings_key(pr.number, pr.head_sha, summary,
+                       _findings_occasion(writer, pr, findings_digest(summary)))
     if writer is None:
         return Attempt("refused", key, pr.head_sha, (refusal.make(
             "approval_refused", pr.number,
@@ -947,16 +994,55 @@ def _list_stood(writer, pr):
     return False
 
 
-def findings_key(number, head, text):
-    """The key of one findings list: its head and a digest of its own content.
+def findings_key(number, head, text, occasion=1):
+    """The key of one findings list: its head, its occasion, its content.
 
     A changed list is another object, never a silent "already" (r20 (7d)): the
     old list stays where it was posted, and the newest is the one posted last.
-    The digest is 16 hex; the host's grammar takes it as optional, so a key
-    written before it is still read.
+    The occasion is the list's own sequence (S-4/S-5), minted like the
+    approval's: the list that stands keeps its key, and any other list at the
+    head -- including one that returns to an earlier text -- is the next
+    occasion, so its write is a new intent and not a confirmed key's stored
+    answer. The digest is 16 hex; both the occasion and the digest are optional
+    in the grammar, so a key written before either is still read.
     """
-    return "%s:findings:%s:%s:%s" % (KEY_PREFIX, int(number), head_of(head),
-                                     findings_digest(text))
+    return "%s:findings:%s:%s:%d:%s" % (KEY_PREFIX, int(number), head_of(head),
+                                        int(occasion), findings_digest(text))
+
+
+def _findings_occasion(writer, pr, digest):
+    """The occasion of this list at this head: the standing one, or the next.
+
+    The confirmed findings rows of this request and head are the list's own
+    history: a row whose digest is this list's is the list that stands (its key
+    is reused, so the read is `already`), and any other list is the next
+    occasion. A store that cannot be read refuses the act by name, as
+    `_occasion_key` does.
+    """
+    listing = getattr(writer, "intents", None) if writer is not None else None
+    if not callable(listing):
+        return 1
+    try:
+        rows = list(listing("CONFIRMED"))
+    except Exception as exc:                       # noqa: BLE001 - a read, refused
+        raise refusal.BarRefused(
+            "occasion", "intent_unread",
+            "the intent store could not be read (%s: %s)"
+            % (getattr(exc, "code", None) or type(exc).__name__,
+               str(exc)[:200])) from None
+    head = head_of(pr.head_sha)
+    latest, top = None, 0
+    for one in rows:
+        parts = findings_parts(getattr(one, "key", ""))
+        if parts is None or parts[0] != int(pr.number) or parts[1] != head:
+            continue
+        occasion = parts[2] or 1
+        top = max(top, occasion)
+        if latest is None or occasion >= latest[0]:
+            latest = (occasion, parts[3])
+    if latest is not None and latest[1] == digest:
+        return latest[0]
+    return top + 1
 
 
 def _list(host, pr, summary, key, writer, settle):

@@ -386,7 +386,7 @@ def moment(value):
         return None
 
 
-def carrying_grant(register, *, repository, number, head, base="", act_key="",
+def carrying_grant(register, *, repository, number, head, base, act_key="",
                    at=None, bases=("main",)):
     """The one grant that carries this act now, or None (AUT-1#2).
 
@@ -400,6 +400,13 @@ def carrying_grant(register, *, repository, number, head, base="", act_key="",
     one newer than the spend. None of those, an ambiguity (two candidates), and
     any read that fails each answer None: a grant that cannot be proved carries
     nothing.
+
+    S-1: an act that was approved is carried by **the grant it was spent on**,
+    never by a second grant of the scope -- a live grant is spent only by a new
+    act, and only once the old act's grant has run out (then the old act itself
+    carries nothing and a later act -- another occasion -- may spend the live
+    one). A base is required (S-2): an empty one answers nothing, and a word the
+    caller supplies is never a default for one the pull request does not state.
     """
     if register is None:
         return None
@@ -415,18 +422,19 @@ def carrying_grant(register, *, repository, number, head, base="", act_key="",
     head = str(head or "")
     if not head:
         return None
-    base = str(base or "")
-    if base:
-        # the pull request's own base, through the one ref reader: `main` in any
-        # spelling refuses, and a base the project does not declare refuses too
-        import refs
-        try:
-            named = refs.declared(base, names=tuple(bases or ("main",)),
-                                  call="carrying_grant")
-        except Exception:                      # noqa: BLE001 - unreadable base
-            return None
-        if named == "main":
-            return None
+    base = str(base or "").strip()
+    if not base:
+        return None                            # no base, no answer (S-2)
+    # the pull request's own base, through the one ref reader: `main` in any
+    # spelling refuses, and a base the project does not declare refuses too
+    import refs
+    try:
+        named = refs.declared(base, names=tuple(bases or ("main",)),
+                              call="carrying_grant")
+    except Exception:                          # noqa: BLE001 - unreadable base
+        return None
+    if named == "main":
+        return None
     scope = "merge:%s#%s@%s" % (repo, number, head)
     acted = str(act_key or "")
     try:
@@ -438,6 +446,27 @@ def carrying_grant(register, *, repository, number, head, base="", act_key="",
         rows = list(register.named_grants(scope))
     except Exception:                          # noqa: BLE001 - nothing proved
         return None
+    # S-1: the act's own grant first. A grant spent by this act carries it while
+    # its expiry is read and not past; a revoked, expired or doubled one answers
+    # None -- and a second grant of the scope is never this act's.
+    spent = [] if not acted else [
+        one for one in rows
+        if getattr(one, "consumed_at", None) is not None
+        and str(getattr(one, "action_id", "") or "") == acted]
+    if spent:
+        if len(spent) != 1 or str(getattr(spent[0], "state", "")) != "active":
+            return None
+        held = spent[0]
+        if not isinstance(getattr(held, "expires_at", None), str) \
+                or not str(held.expires_at).strip() \
+                or str(held.expires_at) <= when:
+            return None                        # the act's grant has run out
+        try:
+            if not register.spent_after_restore(held):
+                return None                    # the spend predates a restore
+        except Exception:                      # noqa: BLE001 - nothing proved
+            return None
+        return held
     live = [one for one in rows
             if str(getattr(one, "state", "")) == "active"
             and getattr(one, "consumed_at", None) is None
@@ -446,23 +475,7 @@ def carrying_grant(register, *, repository, number, head, base="", act_key="",
             and str(one.expires_at) > when]
     if len(live) == 1:
         return live[0]
-    if live:
-        return None                            # two live grants: no one answer
-    spent = [one for one in rows
-             if str(getattr(one, "state", "")) == "active"
-             and getattr(one, "consumed_at", None) is not None
-             and str(getattr(one, "action_id", "") or "") == acted
-             and isinstance(getattr(one, "expires_at", None), str)
-             and str(one.expires_at).strip()
-             and str(one.expires_at) > when]
-    if len(spent) != 1:
-        return None
-    try:
-        if not register.spent_after_restore(spent[0]):
-            return None                        # the spend predates a restore
-    except Exception:                          # noqa: BLE001 - nothing proved
-        return None
-    return spent[0]
+    return None                                # none, or two live: no one answer
 
 
 def grant_exception(read, cfg, reasons):
@@ -489,7 +502,7 @@ def grant_exception(read, cfg, reasons):
         return None           # a run that names no repository takes no exception
     base = getattr(pr, "base_ref", None)
     if not isinstance(base, str) or not base.strip():
-        base = str(cfg.get("base_ref") or "")
+        return None           # no base, no exception: never a caller's word for it
     try:
         grant = carrying_grant(
             register, repository=repo, number=getattr(pr, "number", 0),

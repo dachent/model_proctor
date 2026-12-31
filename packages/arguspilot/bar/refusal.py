@@ -121,6 +121,9 @@ MEANINGS = {
     "rule_unread": ("rule", "the repo's approval rule could not be read; no "
                             "count is assumed in its place"),
     "base_moved": ("rule", "the base moved and this head no longer contains it"),
+    "bases_unread": ("read", "the write was given no declared bases: the pull "
+                             "request's own base cannot be judged, so no grant "
+                             "is spent and nothing is sent"),
     "head_moved": ("rule", "the head moved between the read and the approval"),
     "tree_not_tested": ("rule", "the tree the merge would make is not the tree "
                                 "that was evaluated (MRG-3)"),
