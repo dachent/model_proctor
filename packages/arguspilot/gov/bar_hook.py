@@ -1064,7 +1064,11 @@ class Hook:
         # present head -- an approved H2 does not leave H1 standing. A present
         # head this decision refuses is withdrawn too. The withdrawal runs
         # before the approval below, so a request-level approval (Bitbucket's)
-        # is not read as the present head's own.
+        # is not read as the present head's own. AM-2: while an older head's
+        # withdrawal is not confirmed, this request gets no approval in this
+        # tick -- the next tick asks the withdrawal again, first, and approving
+        # the present head now would leave the older one unwithdrawable (the
+        # ledger would hold a later approval at the head the request carries).
         try:
             stale = self._ours(pr)
         except ifc.InterfaceRefused as exc:
@@ -1073,12 +1077,23 @@ class Hook:
                 "detail": str(getattr(exc, "detail", "") or "")[:300]}
             stale = ()
         present = str(getattr(pr, "head_sha", "") or "")
+        unconfirmed = []
         for head_at in stale:
             if approved and head_at == present:
                 continue
-            self._revoke(number,
-                         "head_moved" if head_at != present
-                         else "approval_revoked", entry, head_at)
+            answer = self._revoke(
+                number,
+                "head_moved" if head_at != present else "approval_revoked",
+                entry, head_at)
+            if head_at != present and answer.state != "revoked":
+                unconfirmed.append({"head": head_at, "state": answer.state,
+                                    "codes": list(answer.codes or ())})
+        if unconfirmed:
+            approved = False
+            entry["approved"] = False
+            entry["approval_held"] = {
+                "state": "held", "code": "revoke_failed",
+                "heads": unconfirmed}
         if approved:
             grant_now = getattr(verdict, "grant", None)
             if grant_now and self._carrying(number, head, base_now,
@@ -1209,13 +1224,15 @@ class Hook:
         What we approved is our own remote-writes rows, never the platform's
         view of the present head: a real GitHub states a check per sha, so at a
         moved head its read answers nothing about the old one, and Bitbucket's
-        approval is of the request. The ledger's confirmed rows are the list: a
-        confirmed approval is superseded by a confirmed withdrawal of its own
-        head whose occasion is not older (the acts at a head are A1, W1, A2,
-        W2 ...), and the head is standing while its newest act is the approval.
-        A store that cannot be read is raised, never read as "no approval".
+        approval is of the request. `approval.what_stands` is the one rule: the
+        approvals and withdrawals of ours at each head in the order the record
+        holds them, and the last confirmed one decides -- an approval stands, its
+        withdrawal does not, and an act whose outcome is not read back yet counts
+        as standing. A store that cannot be read is raised, never read as "no
+        approval".
         """
         import approval
+        import refusal
         listing = getattr(self.writer, "intents", None)
         if not callable(listing):
             # a scene's stand-in writer has no rows of ours; its host's own
@@ -1231,23 +1248,15 @@ class Hook:
             return [head for account, head in pairs
                     if head and getattr(account, "id", "") == self.account]
         try:
-            rows = list(listing("CONFIRMED"))
-        except Exception as exc:                   # noqa: BLE001 - named
+            heads = approval.what_stands(self.writer, int(pr.number)) or {}
+        except refusal.BarRefused as exc:
             raise ifc.InterfaceRefused(
                 "RemoteWriter", "intents",
-                getattr(exc, "code", None) or ifc.ADAPTER_UNKNOWN,
-                "the intent store could not be read (%s: %s): no standing "
-                "approval can be told" % (type(exc).__name__, str(exc)[:200])
+                getattr(exc, "source_code", None) or ifc.ADAPTER_UNKNOWN,
+                "the intent store could not be read (%s): no standing "
+                "approval can be told" % (str(getattr(exc, "detail", ""))[:200],)
             ) from None
-        approved, withdrawn = {}, {}
-        for one in rows:
-            bar = approval.parse_key(str(getattr(one, "key", "")))
-            if bar is None or bar.number != int(pr.number):
-                continue
-            book = approved if bar.state == approval.APPROVED else withdrawn
-            book[bar.head] = max(book.get(bar.head, 0), bar.occasion)
-        return sorted(head for head, occasion in approved.items()
-                      if occasion > withdrawn.get(head, 0))
+        return sorted(head for head, one in heads.items() if one.standing)
 
     def _revoke(self, number, code, entry, head=None):
         import approval

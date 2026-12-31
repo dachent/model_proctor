@@ -232,13 +232,12 @@ def act_key(writer, number, head):
     """The key this act is written under: the base key and its occasion.
 
     The one name the evaluator, the hook and this write must agree on: a writer
-    with its own intent store counts the opposite acts at the head (an approval
-    after a withdrawal is another occasion), a stand-in without a store keeps
-    the bare key. The action key a grant records is this one, so the grant is
-    spent for exactly the act that asked.
+    with its own intent store counts the confirmed opposite acts at the head (an
+    approval after a withdrawal is another occasion), a stand-in without a store
+    keeps the bare key. The action key a grant records is this one, so the grant
+    is spent for exactly the act that asked.
     """
-    return _occasion_key(writer, key_for(number, head),
-                         revoke_key_for(number, head))
+    return _occasion_key(writer, key_for(number, head))
 
 
 def approve_one(host, read, verdict, *, writer=None, outcome_path=None,
@@ -607,18 +606,75 @@ def _withdrawn_after_a_move(host, pr, head, key, view, read, outcome_path,
                                        withdrawn.delivery))
 
 
+class ActsAtHead(NamedTuple):
+    """One head's acts of ours, in the record's own order, and what stands."""
+
+    acts: tuple = ()
+    standing: bool = False
+
+
+def what_stands(writer, number):
+    """Per head of one request: our acts in the record's order, and what stands.
+
+    The one rule (AM-1). The intent store is read once; the approvals and
+    withdrawals of ours at a head are taken in the order the record holds them
+    -- the occasion a key mints states which act in the sequence it is, and the
+    two acts that share one (a withdrawal, and the approval that follows it)
+    keep the record's own row order -- and the last **confirmed** one decides:
+    an approval stands at its head, its withdrawal does not. An act whose
+    outcome is not read back yet counts as standing until it is: the withdrawal
+    may have landed and the approval may have, and neither is assumed away.
+
+    Returns `{head: ActsAtHead}`. `None` when the writer keeps no intent store
+    (a scene's stand-in); a store that cannot be read refuses by name.
+    """
+    listing = getattr(writer, "intents", None) if writer is not None else None
+    if not callable(listing):
+        return None
+    try:
+        rows = list(listing())
+    except Exception as exc:                       # noqa: BLE001 - a read, refused
+        why = refusal.BarRefused(
+            "intents", "intent_unread",
+            "the intent store could not be read (%s: %s)"
+            % (getattr(exc, "code", None) or type(exc).__name__,
+               str(exc)[:200]))
+        # the interface's own code, kept for a caller that must name it there
+        why.source_code = (getattr(exc, "code", None)
+                           if getattr(exc, "code", None) in ifc.CODES else None)
+        raise why from None
+    by_head = {}
+    for place, one in enumerate(rows):
+        bar = parse_key(str(getattr(one, "key", "")))
+        if bar is None or bar.number != int(number):
+            continue
+        confirmed = str(getattr(one, "state", "")).upper() == "CONFIRMED"
+        by_head.setdefault(bar.head, []).append(
+            (bar.occasion, place, bar, confirmed))
+    out = {}
+    for head, rows_at in by_head.items():
+        rows_at.sort(key=lambda row: (row[0], row[1]))
+        acts = tuple((row[2], row[3]) for row in rows_at)
+        standing = False
+        for bar, confirmed in acts:
+            if not confirmed:
+                standing = True        # not read back: it may have landed
+                continue
+            standing = bar.state == APPROVED
+        out[head] = ActsAtHead(acts=acts, standing=standing)
+    return out
+
+
 def _standing_approval(writer, host, number, head):
-    """Our own confirmed approval at the head the request now carries, if any.
+    """Our own approval at the head the request now carries, if it stands.
 
     A Bitbucket approval belongs to the request, so a DELETE ends whatever we
     approved there. It is made only when no approval of ours stands at the head
     the request *now* carries (S3-N7): the ledger -- never the host -- is the
-    evidence that one does, a `CONFIRMED` approval row whose key names that head
-    and whose occasion a withdrawal at that head does not supersede (the acts at
-    a head are A1, W1, A2 ...; otherwise a revert to a withdrawn head would keep
-    the request-level approval of the head it left). The act this withdrawal
-    ends (the same head) is not "later". A request or a ledger that cannot be
-    read is not "no approval": the act refuses by name and is retried.
+    evidence, read by `what_stands` (the acts at a head in the record's order,
+    the last confirmed one deciding). The act this withdrawal ends (the same
+    head) is not "later". A request or a ledger that cannot be read is not
+    "no approval": the act refuses by name and is retried.
     """
     listing = getattr(writer, "intents", None) if writer is not None else None
     if not callable(listing):
@@ -631,62 +687,44 @@ def _standing_approval(writer, host, number, head):
             "the request cannot be read, so what it now carries is not "
             "known: %s" % (str(exc)[:200],)) from None
     try:
-        rows = list(listing())
-    except Exception as exc:                       # noqa: BLE001 - a read, refused
-        raise refusal.BarRefused(
-            "revoke", "intent_unread",
-            "the intent store could not be read (%s: %s)"
-            % (getattr(exc, "code", None) or type(exc).__name__,
-               str(exc)[:200])) from None
-    approved, withdrawn = {}, {}
-    for one in rows:
-        if str(getattr(one, "kind", "")) != "approval":
-            continue
-        if str(getattr(one, "state", "")).upper() != "CONFIRMED":
-            continue
-        bar = parse_key(str(getattr(one, "key", "")))
-        if bar is None or bar.number != int(number):
-            continue
-        book = approved if bar.state == APPROVED else withdrawn
-        at = head_of(bar.head)
-        book[at] = max(book.get(at, 0), bar.occasion)
-    for at, occasion in approved.items():
-        if at == head_of(head):
-            continue                               # the act this withdrawal ends
-        if at == current and occasion > withdrawn.get(at, 0):
-            return at
+        heads = what_stands(writer, int(number)) or {}
+    except refusal.BarRefused as exc:
+        raise refusal.BarRefused("revoke", exc.code, exc.detail) from None
+    one = heads.get(current)
+    if one is not None and one.standing and current != head_of(head):
+        return current
     return None
 
 
 def _earlier_withdrawal(writer, key):
-    """The withdrawal the ledger holds that is **newer** than this approval.
+    """The withdrawal the ledger holds that came **after** this approval.
 
-    The occasion counts the opposite acts before an act (A1, W2, A3 ...), so a
-    withdrawal at a later occasion means the bar has already taken this verdict
-    away. Sending the approval again would put back what the bar withdrew -- and
-    on a host whose withdrawal is an *absence*, it would post a new object for a
-    verdict that no longer stands (r17). A store that cannot be read refuses the
-    act by name, as `_occasion_key` does.
+    The record's order decides (AM-1): the acts at the head are read by
+    `what_stands`, and a withdrawal recorded after this act's own row means the
+    bar has already taken this verdict away. Sending the approval again would
+    put back what the bar withdrew -- and on a host whose withdrawal is an
+    *absence*, it would post a new object for a verdict that no longer stands
+    (r17). An act with no row yet is new and has nothing after it. A store that
+    cannot be read refuses the act by name, as `_occasion_key` does.
     """
     bar = parse_key(key)
     listing = getattr(writer, "intents", None) if writer is not None else None
     if bar is None or bar.state != APPROVED or not callable(listing):
         return None
     try:
-        rows = list(listing())
-    except Exception as exc:                       # noqa: BLE001 - a read, refused
-        raise refusal.BarRefused(
-            "occasion", "intent_unread",
-            "the intent store could not be read (%s: %s)"
-            % (getattr(exc, "code", None) or type(exc).__name__,
-               str(exc)[:200])) from None
-    for one in rows:
-        other = parse_key(getattr(one, "key", ""))
-        if other is None or other.state != WITHDRAWN:
+        heads = what_stands(writer, bar.number) or {}
+    except refusal.BarRefused as exc:
+        raise refusal.BarRefused("occasion", exc.code, exc.detail) from None
+    one = heads.get(bar.head)
+    if one is None:
+        return None
+    seen = False
+    for act, _confirmed in one.acts:
+        if act == bar:
+            seen = True
             continue
-        if other.number == bar.number and other.head == bar.head \
-                and other.occasion > bar.occasion:
-            return other
+        if seen and act.state == WITHDRAWN:
+            return act
     return None
 
 
@@ -720,36 +758,36 @@ def _settle_open_approvals(writer, host, number, head):
         return ()
 
 
-def _occasion_key(writer, base, opposite):
+def _occasion_key(writer, base):
     """The key of **this act** at one PR and head: `base:<occasion>`.
 
     One key is one act, and the two acts at a head are the approval and its
-    withdrawal. The approval's occasion is 1 + the withdrawals the store has
-    confirmed at that head, the withdrawal's is 1 + the approvals; so a repeat of
-    the same act (the same occasion) reuses its key -- the writer answers a
-    CONFIRMED key with the stored result and sends nothing, and an unsettled one
-    is settled by the key's look-up -- while an act after the opposite one is a
-    new key, sent exactly once. Nothing frozen: the row's own key carries it.
+    withdrawal. The occasion is 1 + the confirmed acts of the opposite state
+    `what_stands` reads at the head, so a repeat of the same act reuses its key
+    -- the writer answers a CONFIRMED key with the stored result and sends
+    nothing, and an unsettled one is settled by the key's look-up -- while an
+    act after the opposite one is a new key, sent exactly once. Nothing frozen:
+    the row's own key carries it.
 
     A scene with no store (`writer=None` or a stand-in without a connection)
     keeps the bare base; it has no rows to count and no store to lie to.
     """
+    bar = parse_key(base)
     listing = getattr(writer, "intents", None) if writer is not None else None
-    if not callable(listing):
+    if bar is None or not callable(listing):
         return base
     try:
-        confirmed = [one for one in listing("CONFIRMED")
-                     if str(getattr(one, "key", "")) == opposite
-                     or str(getattr(one, "key", "")).startswith(opposite + ":")]
-    except Exception as exc:                       # noqa: BLE001 - a read, refused
+        heads = what_stands(writer, bar.number) or {}
+    except refusal.BarRefused as exc:
         # A store that cannot say which act this is refuses the act by name:
         # guessing the base key would send the act as an earlier one's repeat.
-        raise refusal.BarRefused(
-            "occasion", "intent_unread",
-            "the intent store could not be read (%s: %s)"
-            % (getattr(exc, "code", None) or type(exc).__name__,
-               str(exc)[:200])) from None
-    return "%s:%d" % (base, len(confirmed) + 1)
+        raise refusal.BarRefused("occasion", exc.code, exc.detail) from None
+    one = heads.get(bar.head)
+    if one is None:
+        return "%s:1" % (base,)
+    count = sum(1 for act, confirmed in one.acts
+                if confirmed and act.state != bar.state)
+    return "%s:%d" % (base, count + 1)
 
 
 def revoke(host, number, head, *, reason, writer=None, settle=None):
@@ -815,7 +853,7 @@ def _withdraw(host, number, head, *, reason, writer=None, settle=None):
             {}, False, None)
     _settle_open_approvals(writer, host, number, head)
     try:
-        key = _occasion_key(writer, base, key_for(number, head))
+        key = _occasion_key(writer, base)
     except refusal.BarRefused as exc:
         return Attempt("revoke_failed", base, head,
                        (reason, refusal.make(exc.code, number, exc.detail)))
