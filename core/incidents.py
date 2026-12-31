@@ -76,7 +76,6 @@ if _HERE not in sys.path:
 
 SCHEMA = "bvh.incidents/v1"
 STORE_NAME = "incidents.json"
-CONTROL_NAME = "control.db"
 LOCK_SUFFIX = ".lock"
 ROLE_OWNER = "owner"
 
@@ -178,8 +177,20 @@ def _schema():
 
 
 def _control_path(state_dir):
-    """The store in force: `state_dir/control.db`, never created here."""
-    return Path(state_dir) / CONTROL_NAME
+    """The store in force, as `state_service.store_path` answers it.
+
+    The record's store can be a file beside the default one after a schema
+    change (LED-1 R24); a reader that names `control.db` itself reads the old
+    store and, on an upgraded root, refuses `upgrade_required` -- AJ-2.
+    """
+    import state_service
+    try:
+        return state_service.store_path(state_dir)
+    except Exception as exc:                    # noqa: BLE001 - fail closed
+        code = getattr(exc, "code", None)
+        if code is not None:
+            raise StoreUnreadable(state_dir, "%s: %s" % (code, exc)) from None
+        raise
 
 
 def store_path(state_dir):

@@ -92,7 +92,10 @@ CONFIG_OPTIONAL = ("sessions", "policy", "page_ticket", "targets", "cap",
                    "host_ttl_seconds", "backups", "backup_interval_seconds",
                    "wal_ceiling_bytes", "wal_read_bound_seconds", "project",
                    "project_sha256", "anchor_issue", "anchor_author",
-                   "planner", "repo_checkout")
+                   "planner", "repo_checkout",
+                   # AJ-1: the first tick on a copy is a rehearsal; the switch
+                   # is asked at the remote writer and the session host adapter
+                   "rehearsal")
 MARKER_KEYS = ("sid", "log", "trace")#: A marker that cannot be read is paged after this many ticks (Z1).
 MARKER_PAGE_AFTER = 5
 
@@ -248,6 +251,16 @@ class Governor:
         self.targets = config.get("targets") or ()
         self.cap_config = config.get("cap")
         self.policy = config.get("policy")
+        # AJ-1: the first tick a schema change runs on the copy is a rehearsal.
+        # It is the probe configuration's one switch; the two doors every act
+        # leaves through -- the remote writer (the outbound gate) and the
+        # session host adapter -- ask it, and no stage does.
+        rehearsal = config.get("rehearsal")
+        if rehearsal is not None and not isinstance(rehearsal, bool):
+            raise GovRefused("config", ifc.REQUEST_INVALID,
+                             "rehearsal is a JSON boolean, not %r"
+                             % (type(rehearsal).__name__,))
+        self.rehearsal = bool(rehearsal)
         # WIRE-D: the checkout git proves a tree from where the host states none
         self.checkout = config.get("repo_checkout")
         self.seat_table = config.get("seats")
@@ -432,7 +445,7 @@ class Governor:
         if self._gate is None:
             self._gate = outbound_gate.OutboundGate(
                 conn=self._store().connection(), lane="governor",
-                policy=self.page_policy)
+                policy=self.page_policy, rehearsal=self.rehearsal)
         return self._gate
 
     @property
@@ -1105,6 +1118,11 @@ class Governor:
 
     def _page_unreadable(self, code, *, at=None):
         """The store cannot be read: the raw tracker and the scan, text constant."""
+        if self.rehearsal:
+            # AJ-1: this page is the one write that goes around the gate; a
+            # rehearsal pages nothing, whatever its copy answers
+            return {"state": "refused", "code": "rehearsal",
+                    "detail": "the first tick on a copy pages nothing"}
         ticket = self.page_ticket
         if not isinstance(ticket, str) or not ticket.strip():
             return {"state": "not_configured", "code": code}

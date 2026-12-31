@@ -447,7 +447,7 @@ class OutboundGate:
     """The two checks, and the two proxies that put them in front of an adapter."""
 
     def __init__(self, conn=None, lane=None, policy=None, scanner=None,
-                 scan_timeout=10.0):
+                 scan_timeout=10.0, rehearsal=False):
         if isinstance(scan_timeout, bool) or not isinstance(scan_timeout,
                                                            (int, float)):
             raise ValueError("scan_timeout must be a number of seconds, not "
@@ -456,6 +456,10 @@ class OutboundGate:
         if not math.isfinite(timeout) or timeout <= 0:
             raise ValueError("scan_timeout must be a positive, finite number of "
                              f"seconds, not {scan_timeout!r}")
+        #: AJ-1: the first tick on a copy is a rehearsal. Every tracker and
+        #: code-host write goes through `check_write`, so this is the one door
+        #: the remote writer and the direct tracker writes both use.
+        self._rehearsal = bool(rehearsal)
         self._conn = conn
         self._lane = lane
         self._policy = policy
@@ -694,6 +698,10 @@ class OutboundGate:
         """Refuse the write, or return the scanned snapshot of its arguments."""
         op = "%s.%s" % (interface, method)
         target = op
+        if self._rehearsal:
+            raise OutboundGateRefused(
+                op, target, POLICY_REFUSED,
+                "the first tick on a copy is a rehearsal: no remote write")
         self._require_wired(op, target)
         parameters = _parameters(interface, method)
         if len(args) != len(parameters):

@@ -41,6 +41,11 @@ from pathlib import Path
 
 PROBE_CONFIG = "config.upgrade.json"
 PROBE_AUTHORIZED = "authorized.upgrade.json"
+#: AJ-1: the first tick on the copy is a rehearsal. Everything it writes lives
+#: in this one folder beside the copy -- state, spool, ended, custody, sessions,
+#: backups, snapshot, logs -- and the folder goes with the probe, whatever the
+#: result. Its name is fixed so a killed rehearsal is swept by the next run.
+REHEARSAL_DIR = "rehearsal"
 
 EMPTY_HEAD = "0" * 64
 
@@ -119,11 +124,12 @@ def _drop_trio(path):
 
 
 def drop_probe(state_root):
-    """The probe configuration and its authorization, once they have answered."""
+    """The probe configuration, its authorization and the rehearsal's folder."""
     root = Path(state_root)
     for name in (PROBE_CONFIG, PROBE_AUTHORIZED):
         _unlink(root / name)
         _unlink(root / (name + ".tmp"))
+    shutil.rmtree(str(root / REHEARSAL_DIR), ignore_errors=True)
 
 
 def _digest(path):
@@ -363,6 +369,13 @@ def upgrade_config(state_root, db, body, revision):
     `body` is the owner's configuration as the switch will write it; the store,
     the probe authorization and the private lock are put in it here. The
     configuration in force and the release in force stay as they were.
+
+    AJ-1: the first tick on the copy is a **rehearsal**. Every path it writes
+    through -- state (snapshot, ended, markers-aside, bootstrap), spool,
+    custody, sessions and backups -- is the rehearsal's own folder beside the
+    copy, and `rehearsal` is the one switch the governor asks at its two doors.
+    The folder is removed with the probe, whatever the result; the next run's
+    `sweep` removes one a kill left behind.
     """
     state_root, db = Path(state_root), Path(db)
     if not isinstance(body, dict):
@@ -372,11 +385,23 @@ def upgrade_config(state_root, db, body, revision):
     body["db"] = str(db)
     body["authorized"] = str(state_root / PROBE_AUTHORIZED)
     body["lock_root"] = str(db)
+    private = state_root / REHEARSAL_DIR
+    body["state"] = str(private)
+    body["spool"] = str(private / "spool")
+    body["custody"] = str(private / "custody")
+    body["sessions"] = str(private / "sessions")
+    body["backups"] = str(private / "backups")
+    body["rehearsal"] = True
     try:
-        for key in ("db", "spool", "state", "custody", "sessions"):
+        for key in ("db", "spool", "state", "custody", "sessions", "backups"):
             Path(body[key]).parent.mkdir(parents=True, exist_ok=True)
             if key != "db":
                 Path(body[key]).mkdir(parents=True, exist_ok=True)
+        # the one record a governor reads before its adapters: copied in, so a
+        # configuration accepted at init is accepted by the rehearsal too
+        init_record = state_root / "init.json"
+        if init_record.is_file():
+            shutil.copyfile(str(init_record), str(private / "init.json"))
     except (KeyError, OSError) as exc:
         raise StoreRefused("store_upgrade", "write_failed",
                            "%s: %s" % (type(exc).__name__, exc)) from None

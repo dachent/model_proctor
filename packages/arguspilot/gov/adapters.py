@@ -360,6 +360,7 @@ def _fake(*, conn=None, leases=None, config=None, wait=None, want=None):
             instances, transport=session_host.HTTPTransport(), conn=conn,
             slots=getattr(session_host, "SlotGate")(leases) if leases is not None
             else None, pages=config.get("host_pages"),
+            rehearsal=bool(config.get("rehearsal")),
             wait=wait or (lambda seconds: None),
             **({"ttl_seconds": float(config["host_ttl_seconds"])}
                if config.get("host_ttl_seconds") is not None else {}))
@@ -985,6 +986,7 @@ def _session(conn, leases, config, wait, options):
         instances, transport=transport, conn=conn,
         slots=session_host.SlotGate(leases) if leases is not None else None,
         pages=config.get("host_pages"),
+        rehearsal=bool(config.get("rehearsal")),
         wait=wait or (lambda seconds: None))
     try:
         # the instance the lane's turns run in: a start writes its process on

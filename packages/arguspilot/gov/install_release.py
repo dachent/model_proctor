@@ -731,11 +731,32 @@ def _transport_block(value):
 
 
 def _task_config(folder):
-    """The config a release's task names: the root's own, else the legacy inside."""
+    """The config a release's task names: the pointer's, else the legacy names.
+
+    AJ-4: after a schema change the configuration in force is the one the
+    release record names (`config.<sha>.<key>.json`), not `<gov>/config.json`,
+    which is the first install's file and names the old store. A caller that
+    names no configuration gets the record's own.
+    """
     folder = Path(folder)
-    beside = config_path(folder.parent.parent)
+    root = Path(folder.parent.parent)
+    body = _pointer(_state(None, root))
+    if body is not None and isinstance(body.get("config"), str) \
+            and body["config"].strip():
+        return Path(body["config"])
+    beside = config_path(root)
     inside = folder / CONFIG_NAME
     return beside if beside.is_file() or not inside.is_file() else inside
+
+
+def _pointer_config(state_home, fallback):
+    """The configuration the record now names, for a definition written after it."""
+    try:
+        body = _pointer(Path(state_home))
+    except InstallRefused:
+        return fallback
+    named = (body or {}).get("config")
+    return named if isinstance(named, str) and named.strip() else fallback
 
 
 def task_definition(folder, principal=None, interval="PT1M", count=999,
@@ -745,9 +766,10 @@ def task_definition(folder, principal=None, interval="PT1M", count=999,
     Absolute, quoted, and no interpreter outside the release: the command is
     `"<release>/runtime/python.exe" -X pycache_prefix="<release>/<NO_BYTECODE>"
     -B "<release>/packages/.../tick.py" --config "<gov-root>/config.json"`, with
-    the release as the working folder. The config is the owner's file beside the
-    release (STO-1: the release folder is locked, the config is not), and `config`
-    names another one for a fixture that builds the pair itself.
+    the release as the working folder. The config is the one the release record
+    names (AJ-4), and without a record the owner's file beside the release
+    (STO-1: the release folder is locked, the config is not); `config` names
+    another one for a fixture that builds the pair itself.
 
     The pycache prefix is STO-1[4]'s half of the start: `-B` stops the
     interpreter *writing* bytecode, not reading it, and a `__pycache__` entry
@@ -1540,7 +1562,6 @@ def _lock_and_finish(record, root, sha, principal, first_tick, at=None,
             "install_release", ifc.CHECK_REFUSED,
             "the release changed while it was being locked (changed %s, extra %s)"
             % (after.changed, after.extra), record=record)
-    record["shims"] = write_shims(root, final, python=_shim_python(final))
     previous = authorized(str(root), state_home)
     record["previous"] = previous
     if not first_tick:
@@ -1567,8 +1588,12 @@ def _lock_and_finish(record, root, sha, principal, first_tick, at=None,
             record.update(_point(root, sha, previous, at=at,
                                  state_home=state_home, config=config_file,
                                  store=store))
+        # AJ-3: the operator's names and the definition follow the pointer; a
+        # failed or deferred run above never reaches this line
+        record["shims"] = write_shims(root, final, python=_shim_python(final))
         record["config"] = str(config_file)
-        record["task"] = task_definition(final, principal, config=config_file)
+        record["task"] = task_definition(
+            final, principal, config=_pointer_config(state_home, config_file))
         record["definition"] = _write_definition(root, record["task"])
         return record
     return _maybe_first_tick(record, root, sha, principal, first_tick, at,
@@ -1594,7 +1619,6 @@ def _finish_ready(record, root, sha, principal, first_tick, at=None,
         # without a tick ("installed") repeats the same way.
         record["repeat"] = True
         return record
-    record["shims"] = write_shims(root, final, python=_shim_python(final))
     if not first_tick:
         if owed:
             record["store_deferred"] = {
@@ -1614,8 +1638,11 @@ def _finish_ready(record, root, sha, principal, first_tick, at=None,
             record.update(_point(root, sha, current, at=at,
                                  state_home=state_home, config=config_file,
                                  store=store))
+        # AJ-3: the operator's names and the definition follow the pointer
+        record["shims"] = write_shims(root, final, python=_shim_python(final))
         record["config"] = str(config_file)
-        record["task"] = task_definition(final, principal, config=config_file)
+        record["task"] = task_definition(
+            final, principal, config=_pointer_config(state_home, config_file))
         record["definition"] = _write_definition(root, record["task"])
         return record
     return _maybe_first_tick(record, root, sha, principal, first_tick, at,
@@ -1629,6 +1656,22 @@ def _write_definition(root, definition):
                         encoding="utf-8")
     os.replace(str(temporal), str(target))
     return str(target)
+
+
+def _release_schema(folder):
+    """The schema version a release's own `state_schema.py` declares, or None."""
+    try:
+        text = (Path(folder) / "core" / "state_schema.py").read_text(
+            encoding="utf-8")
+    except OSError:
+        return None
+    for line in text.splitlines():
+        head = line.strip()
+        if head.startswith("CONTROL_VERSION") and "=" in head:
+            value = head.split("=", 1)[1].strip()
+            if value.isdigit():
+                return int(value)
+    return None
 
 
 def point(root, revision, at=None, state_root=None):
@@ -1656,6 +1699,20 @@ def point(root, revision, at=None, state_root=None):
             "a governor holds %s on this state root; nothing was pointed"
             % lock.name)
     try:
+        # the note in the S4 review: point() had no schema check, so an older
+        # release could be pointed over a newer store. A record whose release
+        # cannot read the store in force is not a pair this module writes. A
+        # release that carries no `core/state_schema.py` (a stand-in a fixture
+        # builds) cannot be dated, and the old behavior stands for it.
+        store = _store_in_force(state_home)
+        found = _store_step("point", lambda: store_upgrade.version(store), None)
+        declared = _release_schema(state.get("folder") or "")
+        if found is not None and declared is not None and found != declared:
+            raise InstallRefused(
+                "point", "schema_refused",
+                "the store in force is at schema version %d and %s declares %d: "
+                "pointing it would name a release that cannot read its own "
+                "store; use install_release" % (found, revision, declared))
         body = _point(str(root), revision, authorized(str(root), state_home),
                       at=at, state_home=state_home)
     finally:
@@ -1822,6 +1879,8 @@ def _maybe_first_tick(record, root, sha, principal, first_tick, at=None,
         else:
             store_upgrade.drop_probe(state_home)
         raise
+    # AJ-3: after the pointer, never before it
+    record["shims"] = write_shims(root, folder, python=_shim_python(folder))
     try:
         _write_switch(root, sha, previous, switched=True, at=at)
     except OSError as exc:
@@ -1830,7 +1889,8 @@ def _maybe_first_tick(record, root, sha, principal, first_tick, at=None,
         record["switch_record"] = "unwritten: %s: %s" % (type(exc).__name__, exc)
     record.update(state=("upgraded" if previous is not None else "installed"),
                   config=str(config_file), store=str(db), authorized=sha)
-    record["task"] = task_definition(folder, principal, config=config_file)
+    record["task"] = task_definition(
+        folder, principal, config=_pointer_config(state_home, config_file))
     record["definition"] = _write_definition(root, record["task"])
     return record
 
