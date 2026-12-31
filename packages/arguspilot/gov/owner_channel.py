@@ -1920,18 +1920,30 @@ def _write_page(governor, item, at):
 def _page_answer(governor, item, note, report, at, code):
     """One page per answer the owner channel would not take: relayed or refused.
 
-    The condition is (item, comment), so one comment earns one page however many
-    ticks read it; the ledger's own key is what stops the second (READ7-B).
+    The condition is the **comment** (the channel and the ticket beside it), so
+    one comment earns one page however many ticks -- or items: a hold and the
+    ticket's own scope reader -- read it; the ledger's own key is what stops the
+    second (READ7-B), and the same tick's own list stops the second item's copy.
     """
     if report is None:
         return None
     import dispatch
+    import pages as pages_module
     comment = str(note.get("comment_id") or "")
     if not comment:
         return None
+    parts = [("channel", str(item.get("channel") or "tracker")),
+             ("ticket", str(item.get("ticket") or "")), ("comment", comment)]
+    try:
+        key = pages_module.key_for(code, pages_module.digest_of(parts))
+    except Exception:                          # noqa: BLE001 - no key, no skip
+        key = ""
+    if key:
+        for one in report.pages or ():
+            if str(one.get("key")) == key:
+                return one        # this tick already answered this comment
     return dispatch.page_condition(
-        governor, report, code,
-        [("item", str(item["id"])), ("comment", comment)],
+        governor, report, code, parts,
         "The owner channel read a comment it did not take (%s): %s. Nothing "
         "follows from it; the owner answers the item's page itself."
         % (note.get("code") or note.get("why") or "", (note.get("detail") or
