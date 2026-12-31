@@ -350,7 +350,14 @@ class Governor:
 
     def leases(self):
         if self._leases is None:
-            self._leases = leases_module.LeaseStore(self.db, clock=self.now)
+            # the store resolves a session scope's folder against the same
+            # declared roots the class sweep and its locked move read, so a
+            # sessions root named only by the config still protects its leases
+            # (S4-O40 AE-5)
+            import sweep_classes
+            self._leases = leases_module.LeaseStore(
+                self.db, clock=self.now,
+                environ=sweep_classes.declared_environment(self))
         return self._leases
 
     def register(self):
@@ -888,6 +895,16 @@ class Governor:
         return posted
 
     def _sweep(self):
+        # STO-1 (S4-O40 AE-2): the restore check stands at the head of the whole
+        # sweep stage, the `.trash` deletion included: the delete is the one
+        # destructive step before `sweep_classes.run`, and it obeys the same
+        # marker as the class sweep.
+        import sweep_classes
+        gate = sweep_classes.restore_gate(self)
+        if gate is not None:
+            return {"state": "held", "code": gate.get("code"),
+                    "detail": gate.get("detail"), "removed": [],
+                    "classes": gate}
         try:
             removed = self.leases().sweep_trash(KEEP_TRASH_DAYS)
         except ifc.InterfaceRefused as exc:
@@ -898,7 +915,6 @@ class Governor:
                     or type(exc).__name__, "detail": str(exc)[:300]}
         # STO-1 (S4-O10): the class sweep the plan asks for, over wt/, cache/,
         # sessions/ and sandbox/ -- moved to .trash first, refusals named
-        import sweep_classes
         try:
             classes = sweep_classes.run(self)
         except Exception as exc:               # noqa: BLE001 - named, not fatal

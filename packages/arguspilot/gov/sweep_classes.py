@@ -17,8 +17,10 @@ module's, because a sweep is the one operation that cannot be undone:
     skipped and named, never touched, and `sweeper.assert_sweepable` is asked
     before every class root, with the governor's own roots declared beside the
     environment's and one path key for every comparison;
-  * a link or junction is never followed: it is held and named, at the plan and
-    again at the move;
+  * a link or junction is never followed, never entered, never a container and
+    never a protected prefix: it is an entry that stays and is named, at the
+    plan, at the container pass and again at the move -- and every move asks
+    `sweeper.assert_sweepable` again for the entry's own parent;
   * an entry any held lease names, contains, or lies inside is held and named,
     a lease past its end included (the store's move refuses it too); a
     `sessions/<sid>` folder is held while the sessions row of that sid is not
@@ -36,7 +38,9 @@ module's, because a sweep is the one operation that cannot be undone:
     limit, or one whose git cannot be read is held and named;
   * what is kept is not counted as removed: the plan's evictions are re-read
     with every kept entry protected, the next unleased entry is evicted, and
-    only a class with nothing evictable left is named over its cap;
+    only a class with nothing evictable left is named over its cap; for the wt
+    class the lanes inside `wt/<repo>/` are entries of the class too, each on
+    its own;
   * the lease read and the move share the lease store's write lock
     (`LeaseStore.move_unleased`, the same shape as `close_worktree`), so a lease
     taken while the sweep runs keeps its entry;
@@ -44,7 +48,8 @@ module's, because a sweep is the one operation that cannot be undone:
     the moment the entry left its root;
   * a lease store, the sessions table or the restore marker that cannot be read
     stops the sweep: held and named, never "fine"; an unaccepted restore stops
-    it before any class root.
+    the whole sweep stage -- `restore_gate` is asked at the tick's head, before
+    `.trash` is deleted, and again before any class root.
 
 Python 3.10, stdlib only.
 """
@@ -57,7 +62,6 @@ from pathlib import Path
 import interfaces as ifc
 import lease_store
 import sweeper
-import upkeep
 
 #: The classes this module sweeps, in the sweeper's own list.
 CLASSES = sweeper.SWEEPABLE_CLASSES
@@ -130,19 +134,20 @@ def _held_rows(leases):
     return [one for one in leases if str(getattr(one, "state", "")) == "held"]
 
 
-def _lease_rows(leases):
+def _lease_rows(leases, environ):
     """Each held lease with the folders it names, and the ones it cannot name.
 
     A lease whose scope is refused (a dot component in a session scope) names no
     folder: it protects nothing, and the sweep names it rather than stopping
-    (S4-O32 Q-6).
+    (S4-O32 Q-6). The folders are resolved against the governor's own declared
+    roots, the same environment the store's locked move reads (S4-O40 AE-5).
     """
     rows, refused = [], []
     for one in leases:
         try:
             rows.append((one, lease_store.lease_folders(
                 getattr(one, "kind", None), getattr(one, "scope", None),
-                getattr(one, "tmp_dir", None))))
+                getattr(one, "tmp_dir", None), environ)))
         except ifc.InterfaceRefused as exc:
             refused.append((one, exc))
     return rows, refused
@@ -164,13 +169,12 @@ def _leased(entry, rows):
     return None
 
 
-def _session_rows(governor):
-    """The sessions table as the sweep reads it: sid -> state and lease id."""
+def _session_rows(governor, root):
+    """The sessions table as the sweep reads it, and the root its folders sit in."""
     conn = governor.store().connection()
-    return {row["sid"]: {"state": row["state"], "lease_id": row["lease_id"]}
-            for row in conn.execute(
-                "SELECT sid, state, lease_id FROM sessions").fetchall()
-            if row["sid"]}
+    rows = [dict(row) for row in conn.execute(
+        "SELECT sid, state, lease_id FROM sessions").fetchall() if row["sid"]]
+    return {"root": str(root), "rows": rows}
 
 
 def _session_keeps(entry, sessions, held_ids):
@@ -180,19 +184,12 @@ def _session_keeps(entry, sessions, held_ids):
     session is over: not an ended state, or the session's own lease still held.
     The lease is looked up by the row's `lease_id`, never by the spelling of a
     lease's scope -- the shipped start's session lease names `<lane>/<hex>`, not
-    the sid, and it still holds the session it was taken for.
+    the sid, and it still holds the session it was taken for. The store's
+    locked move asks the same function (`lease_store.session_keeps`), so the
+    plan and the move cannot disagree, and names meet by path key (AE-5).
     """
-    name = Path(entry).name
-    row = sessions.get(name)
-    if row is None:
-        return None
-    state = str(row.get("state") or "")
-    if state not in upkeep.ENDED:
-        return "session %s is not ended (%s)" % (name, state or "no state")
-    lease_id = row.get("lease_id")
-    if lease_id and str(lease_id) in held_ids:
-        return "a lease of session %s is held (%s)" % (name, lease_id)
-    return None
+    return lease_store.session_keeps(entry, sessions.get("root"),
+                                     sessions.get("rows") or (), held_ids)
 
 
 class _SweepSlow(Exception):
@@ -368,8 +365,17 @@ def _plan_leases(rows, root):
     return named
 
 
-def _move(entry, trash, kind, reason, now, governor):
-    """Move one entry into the trash, sidecar first; returns the trash path."""
+def _move(entry, trash, kind, reason, now, governor, class_root):
+    """Move one entry into the trash, sidecar first; returns the trash path.
+
+    Every move asks the guard again for the entry's own parent: the parent must
+    be the class root, or a real folder under it reached through real folders
+    only, so a parent swapped for a junction after the plan is refused (AE-1,
+    AE-6). The entry itself is checked again inside the store's lock.
+    """
+    sweeper.assert_sweepable(Path(entry).parent,
+                             declared_environment(governor),
+                             inside=class_root)
     trash.mkdir(parents=True, exist_ok=True)
     target = trash / ("%s-%s-%s" % (kind, Path(entry).name, _name_stamp(now)))
     count = 1
@@ -415,24 +421,56 @@ def _areas(governor, table):
     return (roots, wt_root), outside
 
 
-def _declared(governor):
+def declared_environment(governor):
     """The environment `paths` reads, with the governor's own roots declared.
 
-    A class root pointed at the governor's state, custody, spool or release
-    folder is refused even when the environment names no such root: the config
-    is a declaration too, and `assert_sweepable` compares both with the one
-    path key (S4-O32 Q-3).
+    A class root pointed at the governor's state, custody, spool, backup or
+    release folder is refused even when the environment names no such root: the
+    config is a declaration too, and `assert_sweepable` compares both with the
+    one path key (S4-O32 Q-3, S4-O40 AE-6). One function builds it, so the
+    plan's lease folders, the store's locked move and the guard read the same
+    table (AE-5).
     """
     environ = dict(os.environ)
     own = (("state", getattr(governor, "state", None)),
            ("custody", getattr(governor, "custody", None)),
            ("gov", getattr(governor, "gov", None)),
            ("spool", getattr(governor, "spool", None)),
-           ("sessions", getattr(governor, "sessions_root", None)))
+           ("sessions", getattr(governor, "sessions_root", None)),
+           ("backups", getattr(governor, "backups_folder", None)))
     for key, value in own:
         if value:
             environ["BVH_PATH_" + key.upper()] = str(value)
     return environ
+
+
+def restore_gate(governor):
+    """The restore marker's answer: a held body when one is not accepted (AE-2).
+
+    The check stands at the head of the whole sweep stage: the tick asks it
+    before `.trash` is deleted, and `run` asks it before any class root, so an
+    unaccepted restore deletes nothing -- the trash included. A marker that
+    cannot be read is held and named, never "fine".
+    """
+    try:
+        import resume
+        restore = resume.restore_state(governor.store().connection())
+    except Exception as exc:                  # noqa: BLE001 - held, never fine
+        return {"state": "held",
+                "code": getattr(exc, "code", None) or type(exc).__name__,
+                "detail": "the restore marker cannot be read: %s"
+                          % (str(exc)[:200],),
+                "moved": [], "kept": [], "named": [], "roots": []}
+    if restore.get("state") == "unaccepted":
+        detail = ("a restore is not accepted (drill %s): the sweep deletes "
+                  "nothing until accept-restore records the act"
+                  % (restore.get("drill"),))
+        return {"state": "held", "code": "restore_unaccepted",
+                "detail": detail, "moved": [], "kept": [], "roots": [],
+                "outside": [], "trash": None,
+                "named": [{"class": "restore", "state": "held",
+                           "code": "restore_unaccepted", "detail": detail}]}
+    return None
 
 
 def _keep_reason(entry, name, rows, sessions, held_ids):
@@ -448,16 +486,23 @@ def _keep_reason(entry, name, rows, sessions, held_ids):
 
 
 def _process_plan(governor, name, plan, rows, sessions, held_ids, body, now,
-                  wt_root, row, note_kept=True):
+                  wt_root, row, class_root, note_kept=True):
     """Keep what a plan spares, move what it names; returns the attempted set.
 
     One entry that cannot be judged never stops the others: a refusal is kept
-    and named, and the next entry is read.
+    and named, and the next entry is read. A link is never a kept entry's
+    reason to be quiet: it stays and is named (AE-1).
     """
     attempted = set()
     if note_kept:
         for held_name in plan.get("kept") or ():
             held_entry = Path(plan["root"]) / str(held_name)
+            if sweeper.is_reparse_point(held_entry):
+                body["kept"].append({"path": str(held_entry), "class": name,
+                                     "action": "kept",
+                                     "detail": "a link or junction is never "
+                                               "followed"})
+                continue
             why = _leased(held_entry, rows)
             if why is not None:
                 body["kept"].append({"path": str(held_entry), "class": name,
@@ -483,11 +528,21 @@ def _process_plan(governor, name, plan, rows, sessions, held_ids, body, now,
             continue
         commons = _linked_commons(entry) if name == "wt" else []
         # the lease read and the move are one step in the store: a lease
-        # taken while this sweep ran keeps its entry (D-5), and the link
-        # and identity checks run again inside that lock (D-6)
+        # taken while this sweep ran keeps its entry (D-5), and the link,
+        # identity and session checks run again inside that lock (D-6, AE-5)
         try:
             target = _move(entry, Path(wt_root) / ".trash", name,
-                           item.get("reason") or "ttl", now, governor)
+                           item.get("reason") or "ttl", now, governor,
+                           class_root)
+        except sweeper.SweepRefused as exc:
+            detail = ("the entry's parent is no root a sweep may touch: %s"
+                      % (exc.reason,))
+            body["kept"].append({"path": str(entry), "class": name,
+                                 "action": "kept", "detail": detail})
+            body["named"].append(
+                {"class": name, "path": str(entry), "state": "held",
+                 "code": exc.reason, "detail": detail})
+            continue
         except ifc.InterfaceRefused as exc:
             detail = "%s: %s" % (exc.code, exc.detail)
             body["kept"].append({"path": str(entry), "class": name,
@@ -563,6 +618,10 @@ def _sweep_containers(governor, name, root, row, rows, sessions, held_ids,
         if entry_name == sweeper.TRASH_NAME:
             continue
         entry = root / entry_name
+        # the one place asks before anything else looks at an entry: a link is
+        # never a container, never resolved, never entered (AE-1)
+        if sweeper.is_reparse_point(entry):
+            continue
         try:
             if not _container_leases(entry, rows):
                 continue
@@ -577,7 +636,7 @@ def _sweep_containers(governor, name, root, row, rows, sessions, held_ids,
                  "detail": str(exc)[:200]})
             continue
         _process_plan(governor, name, plan, rows, sessions, held_ids, body,
-                      now, wt_root, row)
+                      now, wt_root, row, class_root=root)
 
 
 def _over_cap(governor, name, root, row, rows, sessions, held_ids, body,
@@ -587,14 +646,17 @@ def _over_cap(governor, name, root, row, rows, sessions, held_ids, body,
     What was kept is not counted as removed: the plan is asked again with every
     attempted entry protected, so the next unleased entry is the victim, until
     the class is under its cap or nothing evictable is left -- and then the
-    class is named over its cap, never hidden.
+    class is named over its cap, never hidden. For the wt class the lanes
+    inside a repository container are entries of the class too, each on its
+    own, so a lease on one lane never holds a dead sibling (S4-O40 AE-3).
     """
     cap = row["cap"]
+    protect = set(attempted)
     while True:
         try:
             plan = sweeper.plan(root, ttl_s=None, cap=cap, now=now,
                                 leases=_plan_leases(rows, root),
-                                protect=sorted(attempted))
+                                protect=sorted(protect))
         except Exception as exc:              # noqa: BLE001 - named
             row["state"] = "held"
             body["named"].append(
@@ -604,18 +666,96 @@ def _over_cap(governor, name, root, row, rows, sessions, held_ids, body,
             return
         if plan.get("cap_skipped"):
             return
-        if not plan.get("removed"):
-            if plan.get("usage_after", 0) > cap:
-                body["named"].append(
-                    {"class": name, "root": str(root), "state": "held",
-                     "code": "over_cap",
-                     "detail": "the class stays over its cap and nothing "
-                               "evictable is left: %d bytes of %d"
-                               % (plan.get("usage_after") or 0, cap)})
+        if plan.get("removed"):
+            protect.update(_process_plan(
+                governor, name, plan, rows, sessions, held_ids, body, now,
+                wt_root, row, class_root=root, note_kept=False))
+            continue
+        if plan.get("usage_after", 0) <= cap:
             return
-        attempted.update(_process_plan(
+        if name == "wt" and _over_cap_lanes(
+                governor, name, root, row, rows, sessions, held_ids, body,
+                now, wt_root, protect):
+            continue
+        body["named"].append(
+            {"class": name, "root": str(root), "state": "held",
+             "code": "over_cap",
+             "detail": "the class stays over its cap and nothing "
+                       "evictable is left: %d bytes of %d"
+                       % (plan.get("usage_after") or 0, cap)})
+        return
+
+
+def _over_cap_lanes(governor, name, root, row, rows, sessions, held_ids,
+                    body, now, wt_root, protect):
+    """Evict the lanes inside repository containers until the class fits (AE-3).
+
+    `lane_workspace` puts every lane of one repository under
+    `wt/<repo-slug>/<lane-slug>`. For the cap those lanes are entries of the wt
+    class, each on its own: each container is planned with the room the class
+    has left, so the lanes go exactly as far as the class cap asks, and a lease
+    on one lane holds no dead sibling. A container a held lease names itself is
+    one entry and stays whole; a link is never a container (AE-1).
+    Returns True when at least one entry was moved.
+    """
+    cap = row["cap"]
+    moved_before = len(body["moved"])
+    try:
+        names = sorted(os.listdir(sweeper.extended_path(root)))
+    except OSError:
+        return False
+    for entry_name in names:
+        if entry_name == sweeper.TRASH_NAME:
+            continue
+        container = root / entry_name
+        if sweeper.is_reparse_point(container):
+            continue
+        try:
+            if not _contains_repositories(container):
+                continue
+        except Exception:                     # noqa: BLE001 - not a container
+            continue
+        scopes = _lease_paths(rows)
+        if any(_same(scope, container) or _within(container, scope)
+               for scope in scopes):
+            continue                          # a lease holds the container itself
+        total = _class_usage(root)
+        if total is None:
+            return len(body["moved"]) > moved_before
+        try:
+            own, own_failures = sweeper.usage_bytes(container)
+        except OSError:
+            continue
+        if own_failures:
+            continue                          # a cap decision is never a guess
+        room = cap - max(total - own, 0)
+        try:
+            plan = sweeper.plan(
+                container, ttl_s=None, cap=room, now=now,
+                leases=_plan_leases(rows, container),
+                protect=sorted(one for one in protect
+                               if one != str(container)
+                               and _within(Path(one), container)))
+        except Exception as exc:              # noqa: BLE001 - named, keeps going
+            body["named"].append(
+                {"class": name, "path": str(container), "state": "held",
+                 "code": getattr(exc, "code", None) or type(exc).__name__,
+                 "detail": str(exc)[:200]})
+            continue
+        if plan.get("cap_skipped"):
+            continue
+        protect.update(_process_plan(
             governor, name, plan, rows, sessions, held_ids, body, now,
-            wt_root, row, note_kept=False))
+            wt_root, row, class_root=root, note_kept=False))
+    return len(body["moved"]) > moved_before
+
+
+def _class_usage(root):
+    """The class usage a cap is judged on: every entry, the `.trash` excluded."""
+    plan = sweeper.plan(root, ttl_s=None, cap=None)
+    if plan.get("measure_failures"):
+        return None
+    return plan.get("usage_before")
 
 
 def run(governor, *, now=None, keep_days=None):
@@ -635,6 +775,9 @@ def run(governor, *, now=None, keep_days=None):
                     "moved": [], "kept": [], "named": [], "roots": []}
     else:
         now = float(now)
+    gate = restore_gate(governor)
+    if gate is not None:
+        return gate
     try:
         leases = _held_rows(_live_leases(governor))
     except Exception as exc:                  # noqa: BLE001 - held, never fine
@@ -643,36 +786,18 @@ def run(governor, *, now=None, keep_days=None):
                 "detail": "the lease store cannot be read: %s"
                           % (str(exc)[:200],),
                 "moved": [], "kept": [], "named": [], "roots": []}
+    environ = declared_environment(governor)
+    table = paths.roots(environ)
     try:
-        sessions = _session_rows(governor)
+        sessions = _session_rows(governor, Path(table["sessions"]))
     except Exception as exc:                  # noqa: BLE001 - held, never fine
         return {"state": "held",
                 "code": getattr(exc, "code", None) or type(exc).__name__,
                 "detail": "the sessions table cannot be read: %s"
                           % (str(exc)[:200],),
                 "moved": [], "kept": [], "named": [], "roots": []}
-    try:
-        import resume
-        restore = resume.restore_state(governor.store().connection())
-    except Exception as exc:                  # noqa: BLE001 - held, never fine
-        return {"state": "held",
-                "code": getattr(exc, "code", None) or type(exc).__name__,
-                "detail": "the restore marker cannot be read: %s"
-                          % (str(exc)[:200],),
-                "moved": [], "kept": [], "named": [], "roots": []}
-    if restore.get("state") == "unaccepted":
-        detail = ("a restore is not accepted (drill %s): the sweep deletes "
-                  "nothing until accept-restore records the act"
-                  % (restore.get("drill"),))
-        return {"state": "held", "code": "restore_unaccepted",
-                "detail": detail, "moved": [], "kept": [], "roots": [],
-                "outside": [], "trash": None,
-                "named": [{"class": "restore", "state": "held",
-                           "code": "restore_unaccepted", "detail": detail}]}
-    rows, refused = _lease_rows(leases)
+    rows, refused = _lease_rows(leases, environ)
     held_ids = {str(one.lease_id) for one in leases}
-    environ = _declared(governor)
-    table = paths.roots(environ)
     planned, outside = _areas(governor, table)
     body = {"state": "swept", "moved": [], "kept": [], "named": [],
             "roots": [], "outside": outside, "trash": None}
@@ -734,7 +859,8 @@ def run(governor, *, now=None, keep_days=None):
             body["named"].append(dict(row))
             continue
         attempted = _process_plan(governor, name, plan, rows, sessions,
-                                  held_ids, body, now, wt_root, row)
+                                  held_ids, body, now, wt_root, row,
+                                  class_root=root)
         if row["cap"] is not None:
             _over_cap(governor, name, root, row, rows, sessions, held_ids,
                       body, now, wt_root, attempted)

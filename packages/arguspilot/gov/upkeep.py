@@ -31,14 +31,14 @@ for _path in (os.path.join(_REPO, "core"), _HERE):
         sys.path.insert(0, _path)
 
 import interfaces as ifc  # noqa: E402
-import child_sessions  # noqa: E402
+import lease_store  # noqa: E402
 import stop as stop_module  # noqa: E402
 
 INTERFACE = "Upkeep"
 #: A session that is over: nothing of it is left to stop (its children are still
-#: followed — the tree is walked by `parent_sid`, not by state). The states are
-#: `child_sessions`' own list: one list for every "is it still open" question.
-ENDED = child_sessions.END_STATES
+#: followed — the tree is walked by `parent_sid`, not by state). One list with
+#: the store's locked move, which asks the same question (S4-O40 AE-5).
+ENDED = lease_store.SESSION_ENDED
 #: The action a hold's scope names when the hold ends a lane (GOV-4 through
 #: AUT-1's register: a hold on an action gates that action for every lane).
 STOP_ACTION = "stop"
