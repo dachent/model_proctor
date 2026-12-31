@@ -1042,6 +1042,26 @@ class Hook:
             entry["codes"] = list(codes)
             entry["grant_expired"] = {
                 "grants": list(held.get("grants") or ()), "live": live}
+        # AD-1/S-3: an approval of ours on a head this pull request no longer is
+        # is withdrawn on every tick, whatever this decision says about the
+        # present head -- an approved H2 does not leave H1 standing. A present
+        # head this decision refuses is withdrawn too. The withdrawal runs
+        # before the approval below, so a request-level approval (Bitbucket's)
+        # is not read as the present head's own.
+        try:
+            stale = self._ours(pr)
+        except ifc.InterfaceRefused as exc:
+            entry["stale_unread"] = {
+                "state": "unread", "code": exc.code,
+                "detail": str(getattr(exc, "detail", "") or "")[:300]}
+            stale = ()
+        present = str(getattr(pr, "head_sha", "") or "")
+        for head_at in stale:
+            if approved and head_at == present:
+                continue
+            self._revoke(number,
+                         "head_moved" if head_at != present
+                         else "approval_revoked", entry, head_at)
         if approved:
             grant_now = getattr(verdict, "grant", None)
             if grant_now and self._carrying(number, head, base_now,
@@ -1067,20 +1087,6 @@ class Hook:
                 entry["grants"] = list(live)
             elif held and held.get("grants"):
                 entry["grants"] = list(held["grants"])
-        if not approved:
-            # an approval of ours on a head whose decision now refuses is
-            # withdrawn -- on another head or on this one (S-3: the heads come
-            # from our own rows; a store that cannot be read holds and is named)
-            try:
-                stale = self._ours(pr)
-            except ifc.InterfaceRefused as exc:
-                entry["stale_unread"] = {
-                    "state": "unread", "code": exc.code,
-                    "detail": str(getattr(exc, "detail", "") or "")[:300]}
-                stale = ()
-            for head_at in stale:
-                self._revoke(number, "head_moved" if head_at != getattr(pr, "head_sha", "")
-                             else "approval_revoked", entry, head_at)
         return entry
 
     def _findings(self, pr, texts):
