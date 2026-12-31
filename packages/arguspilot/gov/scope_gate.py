@@ -217,6 +217,27 @@ def check(governor, target, *, report=None, at=None, cache=None):
                           or ifc.SCHEMA_REFUSED,
                           "the scope rulings cannot be read: %s"
                           % (getattr(exc, "detail", None) or exc)) from None
+    # AUT-2 R23: the ruling this ticket depends on, disputed by two relays that
+    # pass the owner's words on differently, holds the work that depends on it --
+    # one page per (target, ruling); "resolved" lifts it on the next tick
+    try:
+        disputed = closure_scope.disputed_ruling(register, ticket)
+    except closure_scope.ScopeRefused as exc:
+        code = getattr(exc, "code", None) or ifc.SCHEMA_REFUSED
+        return _page(governor, target, code, ticket,
+                     getattr(exc, "detail", None) or str(exc), report, at)
+    except Exception as exc:                   # noqa: BLE001 - held, not free
+        raise GateRefused("ruling", getattr(exc, "code", None)
+                          or ifc.SCHEMA_REFUSED,
+                          "the relay conflicts cannot be read: %s"
+                          % (getattr(exc, "detail", None) or exc)) from None
+    if disputed is not None:
+        ruling, relay_a, relay_b = disputed
+        return _page(governor, target, "relay_conflict", ruling,
+                     "ruling %s is passed on by two relays with different words "
+                     "(%s and %s); the work that depends on it is held until the "
+                     "owner resolves them" % (ruling, relay_a, relay_b),
+                     report, at, ticket=ticket)
     # AUT-2: the scope text the pin approved, read where this target stands
     drift = scope_drift(governor, target, register, cache=cache)
     if drift is not None:
