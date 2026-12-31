@@ -2197,6 +2197,11 @@ class LeaseStore:
         side = self._sidecar_read(entry)
         if side is None:
             return "no sidecar, or one that cannot be read"
+        if side.get("swept") is not None:
+            # STO-1 / S4-O10: a class sweep's own trash entry has no lease --
+            # the sidecar names the class it left and the moment it left, and
+            # only that time is read
+            return self._swept_entry(entry, side, cutoff, days)
         lease_id, at = side.get("lease"), side.get("at")
         if not isinstance(lease_id, str) or not lease_id:
             return "the sidecar names no lease"
@@ -2215,6 +2220,33 @@ class LeaseStore:
             return "no released or reclaimed lease of this store recorded it"
         if not entry.name.startswith(lease_id + "-"):
             return "the name does not belong to its lease"
+        if sweeper.is_reparse_point(entry):
+            return "a link or junction is never followed"
+        if not entry.is_dir():
+            return "not a real folder"
+        return None
+
+    def _swept_entry(self, entry, side, cutoff, days):
+        """Why a class sweep's trash entry stays, or None when it may go.
+
+        The sidecar of a class sweep states `swept: <class>` and the moment the
+        entry left its root. Its own class name prefixes the trash entry, so a
+        row never belongs to another class's sweep; the close time is the
+        sidecar's, never the folder's.
+        """
+        kind = side.get("swept")
+        if not isinstance(kind, str) or kind not in sweeper.SWEEPABLE_CLASSES:
+            return "the sidecar names no class this store sweeps"
+        at = side.get("at")
+        try:
+            closed = datetime.strptime(at, TIME_FORMAT).replace(
+                tzinfo=timezone.utc).timestamp()
+        except (TypeError, ValueError):
+            return f"the sidecar's sweep time {at!r} is not {TIME_EXAMPLE}"
+        if closed >= cutoff:
+            return f"swept less than {int(days)} day(s) ago"
+        if not entry.name.startswith(kind + "-"):
+            return "the name does not belong to its class"
         if sweeper.is_reparse_point(entry):
             return "a link or junction is never followed"
         if not entry.is_dir():
