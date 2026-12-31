@@ -33,9 +33,10 @@ switched on and a credential named.
 
 CLI:
   python packages/arguspilot/launch_gate.py [--config PATH] [--lock PATH]
-      [--observed PATH] [--json]
+      [--repo PATH] [--json]
 Exit 0 = every check passed; 4 = refused, nothing started (the report carries
-the code and every problem); 2 = bad usage.
+the code and every problem); 2 = bad usage. The readings are always the
+machine's (`require_launch(observed=...)` is the test seam, r49).
 
 Stdlib only, Python 3.10.
 """
@@ -357,6 +358,11 @@ def require_launch(config=None, lock=None, observed=None, environ=None,
 
 
 def readings(path):
+    """A readings document, for a caller that holds one (the seam is the function).
+
+    The command does not take it (r49): `require_launch(observed=...)` is where a
+    test injects readings, and a caller's file is never a measurement.
+    """
     source = gate_base.Source("observed", str(path), kind="json-object")
     try:
         return gate_base.read_required([source]).value("observed")
@@ -369,16 +375,14 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Refuse a launch before it starts.")
     parser.add_argument("--config", default=None, help="launch.json to read")
     parser.add_argument("--lock", default=None, help="versions.lock.json to check")
-    parser.add_argument("--observed", default=None,
-                        help="a JSON file of readings instead of probing this machine")
     parser.add_argument("--repo", default=os.getcwd(),
                         help="the tree whose git hooks are checked (CTL-4)")
     parser.add_argument("--json", action="store_true", help="print the report as JSON")
     args = parser.parse_args(sys.argv[1:] if argv is None else list(argv))
     try:
-        observed = readings(args.observed) if args.observed else None
-        report = require_launch(args.config, lock=args.lock, observed=observed,
-                                repo=args.repo)
+        # r49 (RUN-1#3, RUN-5#1): the command measures this machine; the
+        # readings are the function's `observed` argument, never a CLI option.
+        report = require_launch(args.config, lock=args.lock, repo=args.repo)
     except LaunchRefused as exc:
         report = dict(exc.report)
         report.update(ok=False, code=exc.code, detail=exc.detail,

@@ -364,9 +364,11 @@ class R38(unittest.TestCase):
                           encoding="utf-8")
         observed = plain / "observed.json"
         observed.write_text("{}", encoding="utf-8")
-        for args in (["--config", str(config), "--observed", str(observed),
+        # r49: the readings are the function's argument, not a CLI option; the
+        # lock refuses first (it is empty), so nothing is measured or started.
+        for args in (["--config", str(config),
                       "--repo", str(plain), "--json"],
-                     ["--config", str(config), "--observed", str(observed),
+                     ["--config", str(config),
                       "--json"]):
             done = subprocess.run([sys.executable,
                                    str(REPO_ROOT / "packages" / "arguspilot"

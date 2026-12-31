@@ -192,9 +192,10 @@ class RefusalCodes(unittest.TestCase):
                                                  encoding="utf-8")
             (temporary / "seen.json").write_text(json.dumps(seen),
                                                  encoding="utf-8")
+            # r49: the command measures; a lock this machine cannot meet refuses
+            # whatever it measured, and no reading file is accepted.
             run = self.run_cli([str(ROOT / "core" / "preflight.py"),
                                 "--lock", str(temporary / "lock.json"),
-                                "--observed", str(temporary / "seen.json"),
                                 "--json"])
             self.assertEqual(run.returncode, 4, run.stdout + run.stderr)
             self.assertEqual(json.loads(run.stdout)["code"], "preflight_refused")

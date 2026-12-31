@@ -40,6 +40,7 @@ import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass, field
+from pathlib import Path
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
@@ -47,6 +48,7 @@ if _HERE not in sys.path:
 
 import control_registry  # noqa: E402
 import gate_base  # noqa: E402
+import skill_pins  # noqa: E402
 
 # The controls this module ships; core/control_registry.py scans it.
 CONTROLS = (
@@ -185,6 +187,79 @@ def write_file(path, data):
             handle.write(data)
 
 
+def _observed_lock(environ=None):
+    """A `versions.lock.json` naming what this machine states (r49).
+
+    The plant step for a clean twin of a command that measures: the command reads
+    the machine, and the lock is the machine's own answer — never a reading a
+    seed typed. `environ` carries the seed's `paths` (the roots the child will
+    read), so the lock states what the child's own run observes. A component this
+    runner cannot read is a named refusal: a twin built over an unreadable
+    machine would pass on a lie.
+    """
+    import preflight
+    seen = preflight.observe_all(environ)
+    licences = {"kimi_code": "proprietary", "superpowers": "MIT",
+                "gitleaks": "MIT", "python": "PSF-2.0"}
+    problems = [name for name in preflight.REQUIRED
+                if not isinstance(seen.get(name), dict) or seen[name].get("error")]
+    if problems:
+        raise SeedRefused(
+            "seed_measured_unreadable",
+            "this machine cannot state %s: %s"
+            % (", ".join(problems),
+               "; ".join("%s: %s" % (name, (seen.get(name) or {}).get("error"))
+                         for name in problems)))
+    body = {"schema": preflight.SCHEMA, "components": {}}
+    for name in preflight.REQUIRED:
+        body["components"][name] = {
+            "version": str(seen[name]["version"]),
+            "licence": licences[name],
+            "sha256": seen[name].get("sha256")}
+    return json.dumps(body, indent=2, sort_keys=True) + "\n"
+
+
+# A seed that plants its own machine (L-3): the versions its kimi_home, plugin
+# manifest and gitleaks answer. Invented, and measured by the ship's own
+# observers; nothing here reads the host's desktop app, plugin or C:\Tools.
+SEED_MACHINE = {"kimi_code": "9.9.1", "superpowers": "9.9.2",
+                "gitleaks": "9.9.3"}
+
+
+def _plant_machine(tree, paths):
+    """The seed's own kimi_home, plugin manifest and gitleaks under its tree.
+
+    A command that measures (`preflight.observe_all`) reads the roots in its
+    environment. A seed's `paths` moves those roots into the seed's tree, so the
+    tree must hold what the roots name: an invented host instance, an invented
+    plugin manifest and a `gitleaks.cmd` that answers `version`. The seed then
+    measures **this** machine, and a clean runner (no desktop app, no plugin, no
+    `C:\\Tools`) needs nothing installed. A file already seeded keeps its bytes.
+    Returns the environment the roots resolve in.
+    """
+    env = dict(os.environ)
+    for key, folder in (paths or {}).items():
+        env["BVH_PATH_" + key.upper()] = os.path.join(tree, *folder.split("/"))
+    if "kimi_home" in (paths or {}):
+        home = Path(env["BVH_PATH_KIMI_HOME"])
+        instances = home / "server" / "instances"
+        if not (instances.is_dir() and any(instances.glob("*.json"))):
+            write_file(instances / "seed.json",
+                       json.dumps({"host_version": SEED_MACHINE["kimi_code"],
+                                   "heartbeat_at": 1}, sort_keys=True) + "\n")
+    if "skills" in (paths or {}):
+        manifest = skill_pins.manifest_path(env["BVH_PATH_SKILLS"])
+        if not manifest.is_file():
+            write_file(manifest, json.dumps(
+                {"version": SEED_MACHINE["superpowers"]}, sort_keys=True) + "\n")
+    if "tools" in (paths or {}):
+        tool = Path(env["BVH_PATH_TOOLS"]) / "gitleaks.cmd"
+        if not tool.is_file():
+            write_file(tool, "@echo gitleaks version %s\r\n@exit /b 0\r\n"
+                       % SEED_MACHINE["gitleaks"])
+    return env
+
+
 def build_tree(workdir, spec, root=None):
     """One temporary tree holding the seeded input; returns its path."""
     tree = os.path.abspath(str(workdir))
@@ -216,6 +291,34 @@ def build_tree(workdir, spec, root=None):
             # a sh script that runs on Linux
             write_file(os.path.join(tree, name),
                        control_registry.lf_bytes(fh.read()))
+    # r49: the plant step may *measure* what it writes -- a versions lock naming
+    # the machine its `paths` name, so a clean twin of a command that measures
+    # needs no typed reading. L-3: the same `paths` plant the machine itself (the
+    # host instance, the plugin manifest, a gitleaks that answers), so the seed
+    # measures its own tree and never the workstation. The tree was just rebuilt,
+    # so a second run writes it once more.
+    machine = _plant_machine(tree, spec.get("paths") or {})
+    for name, kind in (spec.get("measured") or {}).items():
+        if kind != "observed_lock":                      # registry refuses it first
+            raise SeedRefused("seed_measured_unknown",
+                              "%s: unknown measured kind %r" % (name, kind))
+        # the roots the child's run will read: the seed's own `paths`, moved into
+        # the tree exactly as `_run` moves them, so the lock states that machine
+        env = dict(machine)
+        path = os.path.join(tree, name)
+        body = {}
+        if os.path.isfile(path):
+            # a seeded lock keeps every key but its components: the pins table a
+            # child's own run reads stays, and only the machine's answer is new
+            try:
+                with open(path, "r", encoding="utf-8") as handle:
+                    seeded = json.load(handle)
+            except (OSError, ValueError):
+                seeded = None
+            if isinstance(seeded, dict):
+                body = dict(seeded)
+        body.update(json.loads(_observed_lock(env)))
+        write_file(path, json.dumps(body, indent=2, sort_keys=True) + "\n")
     for name, data in (spec.get("files_bytes") or {}).items():
         write_file(os.path.join(tree, name), bytes(data))
     return tree

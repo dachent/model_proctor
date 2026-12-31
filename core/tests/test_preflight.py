@@ -158,20 +158,25 @@ class CliTest(unittest.TestCase):
 
     def run_cli(self, *extra):
         return subprocess.run([sys.executable, str(MODULE), "--lock", str(self.lock),
-                               "--observed", str(self.seen), *extra],
+                               *extra],
                               capture_output=True, text=True, timeout=120)
 
-    def test_cli_passes_on_a_match(self):
-        run = self.run_cli()
-        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-        self.assertIn("ok", run.stdout.lower())
-
-    def test_cli_refuses_on_a_mismatch(self):
-        self.seen.write_text(json.dumps(observed(
-            gitleaks={"version": "8.29.0"})), encoding="utf-8")
+    def test_cli_refuses_on_a_lock_this_machine_cannot_meet(self):
+        # No docstring: core/seed_runner.py reads the verdict from the "... ok"
+        # after the method name, and unittest prints a docstring in its place.
+        # r49: the command measures; an impossible lock is refused by name.
+        self.lock.write_text(json.dumps(lock_data(gitleaks={
+            "version": "99.99.99", "licence": "MIT", "sha256": None})),
+            encoding="utf-8")
         run = self.run_cli()
         self.assertEqual(run.returncode, 4, run.stdout + run.stderr)
         self.assertIn("gitleaks", run.stdout + run.stderr)
+
+    def test_no_option_lets_the_caller_state_the_readings(self):
+        """r49: the seam is the function's `observed`, not a command option."""
+        run = self.run_cli("--observed", str(self.seen))
+        self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
+        self.assertIn("--observed", run.stderr)
 
 
 if __name__ == "__main__":

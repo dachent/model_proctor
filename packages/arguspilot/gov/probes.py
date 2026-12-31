@@ -299,6 +299,68 @@ def remote_statements(at=None):
             for channel in REMOTE_CHANNELS]
 
 
+#: What a change outside the procedure leaves behind, per reachable transport
+#: (plan 3.1). The transports are not the four write channels: a host or a global
+#: location is read-only here, and the one executed write is `python -c`.
+TRANSPORT_DEVIATION = {
+    "python-c": ("a file the procedure did not make shows in the scratch class's "
+                 "sweep and in the class cap"),
+    "claude": ("a changed agent rule file shows in the CTL-8 scan and the file's "
+               "own hash"),
+    "kimi": ("a changed agent rule file shows in the CTL-8 scan and the file's "
+             "own hash"),
+    "global-claude-md": ("a changed global agent rule file shows in its hash and "
+                         "in the CTL-8 scan of the global roots"),
+    "global-agents-md": ("a changed global agent rule file shows in its hash and "
+                         "in the CTL-8 scan of the global roots"),
+    "tools": ("a changed installed tool shows against the release manifest's "
+              "file hashes"),
+    "pip-user-site": ("an installed package shows in the environment and in the "
+                      "tool probe of the next launch"),
+    "npm-prefix": ("an installed package shows in the environment and in the "
+                   "tool probe of the next launch"),
+}
+
+
+def transport_probes(environ=None, at=None):
+    """Plan 3.1's reachable transports, probed by `core/paths.probe_channels`.
+
+    r49 (STO-1#2, #3, #4, #6): the shipped command had no caller of
+    `paths.probe_channels`, so `python-c`, the Kimi and Claude rule files, the
+    tools root, the pip user site and the npm prefix were never probed. One row
+    per transport, with the same three statements as every other channel. L-4:
+    `python -c` in scratch and a probe file of their own in the two host homes
+    are the executed writes (each removed); a rule file or an install location
+    the harness never writes answers `not measured`. `enforced` is true only for
+    a refused write that was attempted.
+    """
+    rows = []
+    for one in paths_module.probe_channels(environ):
+        channel = str(one.get("channel") or "")
+        outcome = one.get("outcome")
+        if outcome not in ("refused", "possible", "unknown"):
+            outcome = "unknown"
+        attempted = bool(one.get("write_attempted"))
+        rows.append({
+            "channel": channel, "target": one.get("target"),
+            "operation": "write", "effective_principal": current_principal(),
+            "transport": one.get("transport"), "write_attempted": attempted,
+            "outcome": outcome, "method": one.get("method"),
+            "read_back": ("the probe file was removed"
+                          if channel in ("python-c", "claude", "kimi")
+                          and outcome == "possible"
+                          else "nothing was created"),
+            "detail": one.get("detail") or "", "at": _stamp(at),
+            "statements": {
+                "refused": {"refused": "refused",
+                            "possible": "not_refused"}.get(outcome, "unknown"),
+                "deviation_observable": TRANSPORT_DEVIATION.get(channel,
+                                                                "not measured"),
+                "attributable": ATTRIBUTION},
+            "enforced": outcome == "refused" and attempted})
+    return rows
+
+
 def write_record(records, path, at=None):
     """One JSON record of every channel; an unreadable folder refuses."""
     target = Path(path)
@@ -360,6 +422,14 @@ def main(argv=None):
                                    % (type(definition).__name__,))
         record = probe_all(roots=roots, stop=None if args.no_stop else "auto",
                            definition=definition)
+        # L-7: the CLI's record names the reachable transports too, not only the
+        # four local channels; `ops probes` composes the same function. The
+        # folders are the roots the caller named, over the process environment.
+        overrides = {"BVH_PATH_" + str(key).upper(): str(value)
+                     for key, value in (roots or {}).items()}
+        environ = dict(os.environ)
+        environ.update(overrides)
+        record["channels"].extend(transport_probes(environ=environ))
         if args.out:
             write_record(record["channels"], args.out)
     except (ProbeRefused, OSError, ValueError) as exc:
