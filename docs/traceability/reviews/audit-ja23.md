@@ -19,9 +19,8 @@ OPS-1#1: the decision's action now answers `code` for every state; `ERROR`-free 
 
 PLN-3#2: the gate is cut at the shipped tick's caller (`wiring`), not inside `plan_publish`, because the no-plan branch there is followed by another refusal with the same code and the node would have stayed green; two of the class's nodes red, and the first red is a later refusal with the gate's words lost — the class, not one node, carries the clause.
 
-SES-1#1: the row's instance id is the field the node reads first; `host_session_id` is the same row's `sid`, untouched and already covered by the assertion list.
+SES-1#1: the row's instance id is the field the node reads first; `host_session_id` is the same row's `sid`, untouched and already covered by the assertion list. STO-1#12: three cuts for the four nodes. The child's red is an **ERROR** (the planted pyc is imported and the child cannot answer), not the node's assertion; the release and dead-man reds are their own. `Walk`'s rule is the prefix function (`tree_root`/`prefix`), not the flags: cutting the flags left it green, and `prefix()` reds it. jc22's note that a flags cut reds STO-1#5's nodes instead is right for that node, not for these.
 
-STO-1#12: three cuts for the four nodes. The child's red is an **ERROR** (the planted pyc is imported and the child cannot answer), not the node's assertion; the release and dead-man reds are their own. `Walk`'s rule is the prefix function (`tree_root`/`prefix`), not the flags: cutting the flags left it green, and `prefix()` reds it. jc22's note that a flags cut reds STO-1#5's nodes instead is right for that node, not for these.
 
 STO-4#2: the scan's `incident` answer is the clause; the clean twin stays OK by construction (the cut makes every copy clean), so only the incident node can red, and it does. The custody block that follows the same answer is STO-4#1's cut (see audit-ja22).
 
