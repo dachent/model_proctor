@@ -616,10 +616,6 @@
       "group": "B",
       "why": "digest helper matching definitional script hashing"
     },
-    "packages/arguspilot/session_host.py::bootstrap": {
-      "group": "A",
-      "why": ""
-    },
     "packages/arguspilot/session_host.py::idle": {
       "group": "B",
       "why": "this scan's own hit; the reader's pass does not name it"

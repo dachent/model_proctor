@@ -29,6 +29,7 @@ both are recorded in `docs/steps/S2.md`. Every write is atomic (temp + rename).
 
 Stdlib only, Python 3.10.
 """
+import hashlib
 import json
 import os
 import re
@@ -537,6 +538,71 @@ def lock_path(state_root):
     return Path(state_root) / LOCK_NAME
 
 
+#: The one named mutex for a state root: the governor's, the installer's and an
+#: init's. It lives in core so every writer takes the same one (LED-1 R24 step 1:
+#: one install lock, the governor's own, no new kind).
+LOCK_PREFIX = "Global\\bvh-governor-"
+ERROR_ALREADY_EXISTS = 183
+
+
+class GovernorLock:
+    """One named mutex for the life of the process, per resolved state root.
+
+    `Global\\` so a scheduled task in another logon session is excluded too; the
+    name carries a digest of the **resolved** root, so two projects on one machine
+    never refuse each other. A mutex that cannot be opened counts as held: an
+    unreadable exclusion is not an exclusion.
+
+    The governor takes it at start and keeps it for the process; `init_lock` and
+    the installer take the same one, so a governor cannot start while an init, a
+    restore or an install runs, and none of those can begin while a governor
+    holds it.
+    """
+
+    def __init__(self, state_root, kernel=None):
+        self.root = os.path.normcase(os.path.realpath(os.path.abspath(
+            str(state_root))))
+        digest = hashlib.sha256(self.root.encode("utf-8", "surrogatepass")
+                                ).hexdigest()[:24]
+        self.name = LOCK_PREFIX + digest
+        self._kernel = kernel
+        self._handle = None
+
+    @property
+    def held(self):
+        return self._handle is not None
+
+    def acquire(self):
+        if os.name != "nt":
+            raise ifc.InterfaceRefused(
+                "StateService", "lock", ifc.LOCK_HELD,
+                "the single-instance lock is a Windows mutex; on a platform "
+                "without it the exclusion reads as held")
+        if self._handle is not None:
+            return True
+        import ctypes
+        kernel = self._kernel or ctypes.WinDLL("kernel32", use_last_error=True)
+        self._kernel = kernel
+        try:
+            handle = kernel.CreateMutexW(None, False, self.name)
+        except OSError:
+            return False
+        if not handle:
+            return False
+        if ctypes.get_last_error() == ERROR_ALREADY_EXISTS:
+            kernel.CloseHandle(handle)
+            return False
+        self._handle = handle
+        return True
+
+    def release(self):
+        if self._handle is None:
+            return False
+        self._kernel.CloseHandle(self._handle)
+        self._handle = None
+        return True
+
+
 def _read_lock(path):
     """The holder record, or a refusal naming the file to remove by hand."""
     try:
@@ -564,10 +630,21 @@ def _read_lock(path):
 class init_lock:
     """The exclusive lock `init` writes under (4.3a item 1).
 
-    Refused while the lock exists (with the holder named and the manual step
-    stated), while a governor is running (a snapshot younger than two ticks),
-    and while the snapshot cannot be read at all — an unreadable snapshot means
-    whether a governor runs is unknown, so init does not proceed.
+    Three exclusions, in this order, and each is taken before the snapshot is
+    read — a fresh state root (no snapshot yet) and an old one alike:
+
+      1. **the governor's own mutex** (`GovernorLock`): a running governor, an
+         install, a restore or a second init is `lock_held`; `now` moves only
+         the snapshot's staleness, never the mutex;
+      2. **a snapshot younger than two ticks** is a governor running
+         (`lock_held`);
+      3. **a snapshot that cannot be read** means whether one runs is unknown,
+         so init does not proceed (`snapshot_unreadable`).
+
+    The lock file is then created exclusive; a file already there is
+    `lock_held`, with its holder named and the manual step stated. An **empty**
+    lock file is a half-written init, not a corrupt record: it is held, and the
+    manual step is the way out.
     """
 
     def __init__(self, state_root, holder, now=None,
@@ -578,53 +655,82 @@ class init_lock:
         self.tick_seconds = tick_seconds
         self.lock = None
         self._taken = False
+        self._governor = None
 
     def __enter__(self):
         self.state_root.mkdir(parents=True, exist_ok=True)
-        snapshot = read_snapshot(self.state_root, now=self.now,
-                                 tick_seconds=self.tick_seconds)
-        if snapshot.reason in ("snapshot_unreadable", "snapshot_no_payload",
-                               "snapshot_future"):
-            raise ifc.InterfaceRefused(
-                "StateService", "init", ifc.SNAPSHOT_UNREADABLE,
-                f"{snapshot_path(self.state_root)} cannot be read "
-                f"({snapshot.reason}); whether a governor runs is unknown. "
-                "Repair or remove it by hand once you have checked, then run "
-                "init again")
-        if not snapshot.stale:
+        self._governor = GovernorLock(self.state_root)
+        if not self._governor.acquire():
             raise ifc.InterfaceRefused(
                 "StateService", "init", ifc.LOCK_HELD,
-                f"a governor is running (snapshot tick {snapshot.tick} at "
-                f"{snapshot.tick_at}); init writes only while none runs")
-        path = lock_path(self.state_root)
-        body = json.dumps({"holder": self.holder, "at": _now(self.now)},
-                          sort_keys=True)
+                f"a governor holds {self._governor.name} on this state root; "
+                "init, a restore and an install write only while none runs")
         try:
-            descriptor = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-        except FileExistsError:
-            held = _read_lock(path).get("holder")
-            raise ifc.InterfaceRefused(
-                "StateService", "init", ifc.LOCK_HELD,
-                f"the init lock is held by {held!r}; "
-                + _MANUAL_LOCK_STEP.format(path=path)) from None
-        try:
-            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-                handle.write(body)
-        except OSError as exc:
-            path.unlink(missing_ok=True)
-            raise ifc.InterfaceRefused("StateService", "init",
-                                       ifc.SPOOL_UNREADABLE,
-                                       f"{type(exc).__name__}: {exc}") from None
-        self._taken = True
-        self.lock = InitLock(holder=self.holder, path=str(path),
-                             at=_now(self.now))
-        return self.lock
+            snapshot = read_snapshot(self.state_root, now=self.now,
+                                     tick_seconds=self.tick_seconds)
+            if snapshot.reason in ("snapshot_unreadable", "snapshot_no_payload",
+                                   "snapshot_future"):
+                raise ifc.InterfaceRefused(
+                    "StateService", "init", ifc.SNAPSHOT_UNREADABLE,
+                    f"{snapshot_path(self.state_root)} cannot be read "
+                    f"({snapshot.reason}); whether a governor runs is unknown. "
+                    "Repair or remove it by hand once you have checked, then run "
+                    "init again")
+            if not snapshot.stale:
+                raise ifc.InterfaceRefused(
+                    "StateService", "init", ifc.LOCK_HELD,
+                    f"a governor is running (snapshot tick {snapshot.tick} at "
+                    f"{snapshot.tick_at}); init writes only while none runs")
+            path = lock_path(self.state_root)
+            body = json.dumps({"holder": self.holder, "at": _now(self.now)},
+                              sort_keys=True)
+            try:
+                descriptor = os.open(str(path),
+                                     os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            except FileExistsError:
+                empty = False
+                try:
+                    empty = Path(path).stat().st_size == 0
+                except OSError:
+                    pass
+                if empty:
+                    raise ifc.InterfaceRefused(
+                        "StateService", "init", ifc.LOCK_HELD,
+                        f"the init lock {path} is empty: a half-written init "
+                        "left it; it is held, not a broken record. "
+                        + _MANUAL_LOCK_STEP.format(path=path)) from None
+                held = _read_lock(path).get("holder")
+                raise ifc.InterfaceRefused(
+                    "StateService", "init", ifc.LOCK_HELD,
+                    f"the init lock is held by {held!r}; "
+                    + _MANUAL_LOCK_STEP.format(path=path)) from None
+            try:
+                with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+                    handle.write(body)
+            except OSError as exc:
+                path.unlink(missing_ok=True)
+                raise ifc.InterfaceRefused("StateService", "init",
+                                           ifc.SPOOL_UNREADABLE,
+                                           f"{type(exc).__name__}: {exc}") from None
+            self._taken = True
+            self.lock = InitLock(holder=self.holder, path=str(path),
+                                 at=_now(self.now))
+            return self.lock
+        except BaseException:
+            self._governor.release()
+            self._governor = None
+            raise
 
     def __exit__(self, exc_type, exc, tb):
-        if self._taken:
-            try:
-                lock_path(self.state_root).unlink()
-            except FileNotFoundError:
-                pass
-        self._taken = False
+        try:
+            if self._taken:
+                try:
+                    lock_path(self.state_root).unlink()
+                except FileNotFoundError:
+                    pass
+        finally:
+            self._taken = False
+            if self._governor is not None:
+                self._governor.release()
+                self._governor = None
         return False
