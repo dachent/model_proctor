@@ -100,28 +100,35 @@ def record_directives(governor, register, at, out, found=None):
             out["recorded"].append(row["id"])
 
 
-def write_back(governor, register, at, out, fresh=(), tickets=None):
-    """Every unwritten directive of the targets: one comment, then the mark.
+def write_back(governor, register, at, out, fresh=()):
+    """Every unwritten directive **row**: one comment to its own ticket, then the mark.
+
+    The rows decide, not the comments still visible: a directive the register
+    holds is written back even after the owner's comment was deleted (a deleted
+    comment neither undoes the row nor locks the ticket), and a row naming
+    another ticket is written to that ticket. Rows that name no ticket cannot be
+    written back and are held by name.
 
     Directives recorded on **this** tick are left for the next one: the tick that
     first sees the owner's line refuses the start by name (`directive_unwritten`),
     the next tick writes it back and marks it, and then starts the ticket.
-
-    The ticket list is the caller's: one read of each thread per tick, not two.
     """
-    import remote_writes
     writer = governor.writer()
     if writer is None:
-        out["held"].append({"code": "writer_missing",
+        out["held"].append({"kind": "write", "code": "writer_missing",
                             "detail": "no remote writer on this governor"})
         return
     adapter = governor.tracker
-    for ticket in ([ticket for ticket, _comment in directive_comments(governor)]
-                   if tickets is None else tickets):
-        for directive in register.unwritten_directives(ticket):
-            if directive["id"] in fresh:
-                continue
-            _one(governor, writer, adapter, register, directive, at, out)
+    for directive in register.unwritten_directives():
+        if directive["id"] in fresh:
+            continue
+        if not str(directive.get("ticket_key") or ""):
+            out["held"].append({"kind": "write",
+                                "directive": directive["id"],
+                                "code": "directive_ticket_unknown",
+                                "detail": "the row names no ticket to write to"})
+            continue
+        _one(governor, writer, adapter, register, directive, at, out)
 
 
 def _one(governor, writer, adapter, register, directive, at, out):
@@ -167,8 +174,7 @@ def stage(governor, report=None, at=None):
         register = governor.register()
         found = directive_comments(governor)
         record_directives(governor, register, at, out, found=found)
-        write_back(governor, register, at, out, fresh=tuple(out["recorded"]),
-                   tickets=[ticket for ticket, _comment in found])
+        write_back(governor, register, at, out, fresh=tuple(out["recorded"]))
     except Exception as exc:                   # noqa: BLE001 - one named hold
         out.update(state="held", why="%s: %s" % (type(exc).__name__,
                                                  str(exc)[:400]))
