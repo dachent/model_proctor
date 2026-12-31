@@ -126,6 +126,11 @@ class Hook:
         #: and whether the register has ended them (`{"grants": [...], "ended":
         #: bool}`). Only a typed grant for merging the ticket is such a grant.
         self.reliance = {}
+        #: AUT-1#2: (number, head) -> the merge grant this head's approval spent,
+        #: written BEFORE the spend so a crash between the spend and the send
+        #: still names its grant on the next tick (MRG-4's `reliance` is the
+        #: ticket's grants and is not reused for this).
+        self.merge_grants = {}
         self.evaluated = {}
         #: MRG-3: per base, the instant this hook began watching it (written on
         #: the first read and never re-taken) and the newest merge the last
@@ -222,7 +227,10 @@ class Hook:
                                       list(row.get("grants") or ()),
                                       bool(row.get("ended"))]
                                      for (number, head), row
-                                     in sorted(self.reliance.items())]}}
+                                     in sorted(self.reliance.items())],
+                        "merge_grants": [[int(number), str(head), str(grant_id)]
+                                         for (number, head), grant_id
+                                         in sorted(self.merge_grants.items())]}}
         if reader is not None:
             body["drift"] = reader.snapshot()
         else:
@@ -273,6 +281,13 @@ class Hook:
                 except (TypeError, ValueError, IndexError):
                     continue
             self.reliance = reliance
+            merged = {}
+            for one in bar.get("merge_grants") or ():
+                try:
+                    merged[(int(one[0]), str(one[1]))] = str(one[2])
+                except (TypeError, ValueError, IndexError):
+                    continue
+            self.merge_grants = merged
 
     # -- one tick ----------------------------------------------------------
     def tick(self, governor=None, report=None, now=None, webhook=None):
@@ -924,8 +939,8 @@ class Hook:
                        grant_register=self._register(),
                        merge_key=(approval.key_for(number, head_now)
                                   if head_now else ""),
-                       relied=list((self.reliance.get((number, head_now)) or {})
-                                   .get("grants") or ()),
+                       relied=([self.merge_grants[(number, head_now)]]
+                               if (number, head_now) in self.merge_grants else []),
                        merge_scope=(evaluator.merge_scope(repo, pr)
                                     if repo else None))
             verdict = evaluator.evaluate(read, bar)
@@ -990,11 +1005,10 @@ class Hook:
         if approved:
             grant_now = getattr(verdict, "grant", None)
             if grant_now:
-                # AUT-1#2: the reliance is written BEFORE the spend, so a crash
-                # between the spend and the send is a state that still names its
-                # grant on the next tick — the spend alone would leave nothing.
-                self.reliance[(number, head)] = {
-                    "grants": [str(grant_now["grant_id"])], "ended": False}
+                # AUT-1#2: the merge grant this act spends is written BEFORE the
+                # spend, so a crash between the spend and the send still names
+                # its grant on the next tick — the spend alone leaves nothing.
+                self.merge_grants[(number, head)] = str(grant_now["grant_id"])
                 self._save()
             attempt = approval.approve_one(
                 self._gated(), read_for, verdict, writer=self.writer,
