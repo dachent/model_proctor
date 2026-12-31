@@ -174,7 +174,8 @@ def held(conn, lane):
     return [body for body in latest.values() if body.get("state") == HELD]
 
 
-def release(store, conn, lane, why, *, at=None, kind=None, only=None):
+def release(store, conn, lane, why, *, at=None, kind=None, only=None,
+            turn_id=None):
     """End every hold the lane has, with the reason (K2); returns the released ids.
 
     A hold is not for ever: a later turn of the session that ended well, or the
@@ -183,6 +184,10 @@ def release(store, conn, lane, why, *, at=None, kind=None, only=None):
     answers with it — no fourth page type, no silent timeout. `only` narrows the
     release to the reason ids named: a hold a turn just made is not released by
     that same turn.
+
+    A release says **which turn it answered** (`turn_id`): `turns.wake` skips a
+    turn only when a release names that turn. A release that names none — the
+    owner's input, which answers no turn — answers nothing (AG-2).
     """
     wanted = set(only) if only is not None else None
     released = []
@@ -195,11 +200,13 @@ def release(store, conn, lane, why, *, at=None, kind=None, only=None):
         if not reason_id:
             continue
         revision = store.current_revision(conn, ENTITY, lane)
+        note = {"reason_id": reason_id, "state": RELEASED, "why": str(why),
+                "at": clock.now(at)}
+        if turn_id is not None:
+            note["turn_id"] = str(turn_id)
         _append(store, conn, ENTITY, lane,
                 "reason:%s:%s:released:%d" % (lane, reason_id, revision),
-                "note",
-                {"reason_id": reason_id, "state": RELEASED, "why": str(why),
-                 "at": clock.now(at)}, at)
+                "note", note, at)
         released.append(reason_id)
     return released
 
@@ -226,12 +233,14 @@ def arm_watch(store, conn, lane, watch_id, deadline, *, at=None, event=None,
     """One armed watch: a deadline on a row, read by the tick, never a thread.
 
     The row names the session that armed it (`sid`), so a tick reads only its
-    own session's watch (P-6), and the newest watch of a lane **replaces** the
-    older ones: arming a watch spends every watch still armed, so an older one
-    cannot put the lane back to sleep after a shorter one fired.
+    own session's watch (P-6). The newest watch of **that session** replaces its
+    older ones: arming a watch spends every watch the same session still has
+    armed, so an older one cannot put the lane back to sleep after a shorter one
+    fired — and a child session's watch never replaces its parent's (AG-7b).
     """
     lane = _text(lane, "arm_watch", "lane")
     watch_id = _text(watch_id, "arm_watch", "watch id")
+    mine = str(sid or "")
     older = watches(conn, lane)
     body = {"watch_id": watch_id, "state": "armed",
             "deadline": clock.now(deadline), "event": event,
@@ -245,6 +254,8 @@ def arm_watch(store, conn, lane, watch_id, deadline, *, at=None, event=None,
         return None
     for one in older:
         if str(one.get("watch_id")) == str(watch_id):
+            continue
+        if str(one.get("sid") or "") != mine:
             continue
         _append(store, conn, WATCH, lane,
                 "watch:%s:%s:replaced" % (lane, one.get("watch_id")), "note",
@@ -518,6 +529,35 @@ def _spend_watch(store, conn, lane, watch_id, *, at=None, why=""):
                    "watch:%s:%s:fired" % (lane, watch_id), "note", body, at)
 
 
+def spend_watches(governor, lane, sid, *, at=None,
+                  why="the lane woke; the watch is spent"):
+    """One sleep, one wake: spend every armed watch of the lane's own session.
+
+    `GOV-2`'s watch is for **one** sleep: a wake of the lane — for whatever
+    reason — or the close of the child it waited for spends it, and the watch's
+    pending reason is dropped with it (the sleep it named is over). Who wants to
+    sleep again arms again. Only a row this session armed is spent
+    (`watch_belongs`), so another session's row is left alone.
+    """
+    conn = governor.store().connection()
+    spent, dropped = [], []
+    for body in watches(conn, lane):
+        if not watch_belongs(body, sid):
+            continue
+        _spend_watch(governor.store(), conn, lane, body.get("watch_id"),
+                     at=at, why=why)
+        spent.append({"watch_id": body.get("watch_id"),
+                      "deadline": body.get("deadline"), "unreadable":
+                      body.get("deadline") is None, "why": why})
+    for body in pending(conn, lane):
+        if body.get("kind") != "watch_due" or not body.get("reason_id"):
+            continue
+        drop(governor.store(), conn, lane, body["reason_id"],
+             "the lane woke; the watch's wake is spent with it", at=at)
+        dropped.append(body["reason_id"])
+    return spent
+
+
 def spend_due_watches(governor, lane, sid, at=None):
     """Spend every due watch of this lane's own open session; name them.
 
@@ -688,7 +728,8 @@ def collect(governor, lane, view, ticket=None, at=None, wait_base=None):
                  and one.get("turn_id") != just]
         if ready:
             release(governor.store(), conn, lane,
-                    "a later turn of the session ended well", at=at, only=ready)
+                    "a later turn of the session ended well", at=at,
+                    only=ready, turn_id=just)
     if held(conn, lane):
         spent = spend_due_watches(governor, lane, sid, at=at)
         dropped = []
@@ -717,13 +758,16 @@ def collect(governor, lane, view, ticket=None, at=None, wait_base=None):
 
 
 def _fall_holds(governor, conn, lane, sid, at=None):
-    """Every stall hold whose dependency is no longer open falls, once.
+    """Every stall hold whose lane has no dependency left open falls, once.
 
-    The hold names its session and its dependency (`stall:<sid>:<dep>`); its
-    dependency set is read now (`turns._open_dependencies`). A dependency still
-    open keeps the hold — that is the clause; one that ended releases it and
-    records the lane's one "go on" (`dependency_done:<sid>:<dep>`). An
-    unreadable dependency set keeps every hold: unreadable is held, never ended.
+    The hold names its session and its dependency (`stall:<sid>:<dep>`); the
+    session's dependencies are read now (`turns._open_dependencies`). One that
+    is still open keeps the hold — the sleep is not over while any of them runs,
+    and one dependency's close among others is not its end (AG-13). When the
+    session has none left the hold falls and records the lane's one "go on"
+    (`dependency_done:<sid>:<dep>`), and the release names the turn the hold
+    answered (AG-2). An unreadable dependency set keeps every hold: unreadable
+    is held, never ended.
     """
     import turns
     released = []
@@ -743,10 +787,11 @@ def _fall_holds(governor, conn, lane, sid, at=None):
         if owner is None or not dep:
             continue
         deps, _why = turns._open_dependencies(governor, owner)
-        if deps is None or dep in deps:
+        if deps is None or deps:
             continue
         release(governor.store(), conn, lane,
-                "the dependency %r ended" % (dep,), at=at, only=[reason_id])
+                "the dependency %r ended" % (dep,), at=at, only=[reason_id],
+                turn_id=body.get("turn_id"))
         done_id = "dependency_done:%s:%s" % (owner, dep)
         record(governor.store(), conn, lane, "turn_ended", done_id, turns.GO_ON,
                at=at, detail="the dependency %r ended; the lane goes on"

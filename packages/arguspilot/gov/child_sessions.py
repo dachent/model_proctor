@@ -403,6 +403,10 @@ def _end_child(governor, key, body, at=None, *, code="child_closed",
                 governor.leases().release_slot(slot_id, child_sid)
             except ifc.InterfaceRefused:
                 pass
+    # the close of the child the lane waited for spends the lane's watch: the
+    # sleep it armed is over (GOV-2 R23, AG-6)
+    _spend_parent_watches(governor, str(body.get("parent_sid") or ""), at,
+                          "the child %s closed" % (child_sid or "(unknown)",))
     lease_id = str(body.get("lease_id") or "")
     if lease_id:
         _abandon(governor, lease_id, str(body.get("lane") or ""))
@@ -410,6 +414,22 @@ def _end_child(governor, key, body, at=None, *, code="child_closed",
                  at=clock.now(at))
     _note(governor.store(), conn, key, ended, at)
     return ended
+
+
+def _spend_parent_watches(governor, parent_sid, at, why):
+    """The parent's own armed watches, spent by its child's close (AG-6)."""
+    if not parent_sid:
+        return []
+    import reasons
+    try:
+        row = governor.store().connection().execute(
+            "SELECT lane FROM sessions WHERE sid=?", (parent_sid,)).fetchone()
+        if row is None:
+            return []
+        return reasons.spend_watches(governor, str(row["lane"]), parent_sid,
+                                     at=at, why=why)
+    except Exception:                            # noqa: BLE001 - the close stands
+        return []
 
 
 def _notify_done(governor, key, body, at=None, report=None):
@@ -471,12 +491,18 @@ def _finish_step(governor, key, body, at=None, report=None):
     except ChildRefused as exc:
         # the turns could not be read: the child is not ended on a refusal
         return dict(body, state="opened", unreadable=exc.code)
-    still_open = open_children(governor.store().connection(), child_sid)
+    import turns
+    still_open, _why = turns._open_dependencies(governor, child_sid)
+    if still_open is None:
+        # unreadable is held, never ended: the child stays open and is named
+        return dict(body, state="opened", unreadable="adapter_unknown",
+                    detail="the child's dependencies cannot be read")
     if still_open:
-        # a child whose own child still runs is not done: its row stays open,
-        # its parent is not told, and its slot and lease stay (GOV-2 R23)
-        return dict(body, state="opened",
-                    children=[one["sid"] for one in still_open])
+        # a child whose own child — or the live process on its own lease — still
+        # runs is not done: its row stays open, its parent is not told, and its
+        # slot and lease stay (GOV-2 R23). One function answers it for the
+        # closer and for the turn (AG-5)
+        return dict(body, state="opened", children=list(still_open))
     where = _write_message(governor, body, text)
     parent = governor.store().connection().execute(
         "SELECT * FROM sessions WHERE sid=?", (body["parent_sid"],)).fetchone()

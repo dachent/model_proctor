@@ -134,14 +134,20 @@ def scan(governor, report=None, at=None):
 
 
 def _one_turn(governor, lane, sid, at):
-    """One session's last finished turn, scanned once (by turn id)."""
+    """One session's last **ended** turn, scanned once (by turn id)."""
     host = governor.host
     record = host.session(sid)
     outcome = getattr(record, "last_turn_outcome", None)
     if outcome is None:
         return None
     turns = list(host.turns(sid) or ())
-    turn = turns[-1] if turns else None
+    # only an ENDED turn is judged: the host lists the running one beside the
+    # ended ones, and a running turn is not an outcome (GOV-2's stall is a turn
+    # that ENDED with a dependency open; AG-8)
+    ended = [one for one in turns
+             if isinstance(one, dict)
+             and str(one.get("status") or "").lower() == "ended"]
+    turn = ended[-1] if ended else None
     if not isinstance(turn, dict):
         return None
     turn_id = str(turn.get("turn_id") or turn.get("ordinal") or "")
@@ -151,8 +157,17 @@ def _one_turn(governor, lane, sid, at):
     # whatever its text (the empty-text branch used to write before this check)
     if _already_checked(governor, sid, turn_id):
         return None
+    # a turn the provider failed is the retry rule's answer **before** any other
+    # (GOV-3, RQ5-28): its growing wait in the same session, text or not,
+    # dependency or not. The record carries the failure and the wake leaves it
+    # to the retry (AG-1)
+    try:
+        import retry as retry_module
+        failure = retry_module.failure_of(turn)
+    except Exception:                          # noqa: BLE001 - no class, no claim
+        retry_module, failure = None, None
     text, cut = _turn_text(turn)
-    if not text.strip():
+    if failure is None and not text.strip():
         # a turn with no readable text is still an ended turn: its record says
         # so, and the one place decides it like any other (GOV-2)
         body = {"lane": lane, "sid": sid, "turn_id": turn_id,
@@ -195,14 +210,11 @@ def _one_turn(governor, lane, sid, at):
             "state": "checked"}
     # a turn the provider failed is answered by retry (one retry or a hold,
     # GOV-3): the record says so, and the turn sweep leaves it alone
-    try:
-        import retry as retry_module
-        failure = retry_module.failure_of(turn)
-    except Exception:                          # noqa: BLE001 - no class, no claim
-        failure = None
     if failure:
         body["failure"] = {"class": retry_module.classify(failure),
                            "status": failure.get("status")}
+        _record_turn(governor, sid, turn_id, body, at)
+        return body
     lines = [one.strip() for one in str(text or "").splitlines() if one.strip()]
     counts = body.get("claims") or {}
     flagged = int(counts.get("flagged") or 0) \
@@ -336,10 +348,10 @@ def _open_dependencies(governor, sid):
     An **open dependency** is what the data has, read fresh in this tick: a child
     session of this session at **any depth** that is not ended
     (`child_sessions.open_children`), and a process of the lane's leases — every
-    lease of the session, not only the one its row names now — recorded with its
-    id **and** creation time, with the living descendants of a wrapper that
-    exited (`leases()._children_alive`). None is UNKNOWN — the turn is held and
-    named, never resumed on a guess (GOV-2 R23).
+    lease of the session and of its child sessions, not only the one its row
+    names now — recorded with its id **and** creation time, with the living
+    descendants of a wrapper that exited (`leases()._children_alive`). None is
+    UNKNOWN — the turn is held and named, never resumed on a guess (GOV-2 R23).
     """
     try:
         import child_sessions
@@ -360,8 +372,11 @@ def _lane_leases(conn, sid):
 
     A wake takes the lane a new lease and moves the session's row to it, so the
     row names one lease only. The leases of one lane are the session-kind leases
-    whose scope is `<lane>/<one key>`: the key holds no slash, which is what
-    tells a lane's lease from a child's (`<lane>/child/<...>`).
+    under `<lane>/`: its own (`<lane>/<one key>`, the key holding no slash) and
+    the leases of its child sessions (`<lane>/child/<...>` — the key the
+    shipped `child` verb gives each child). A live process on a child session's
+    own lease is the lane's dependency as much as one on its own (AG-5), so both
+    kinds are read here and `_lease_children` answers for both.
     """
     row = conn.execute("SELECT lane, lease_id FROM sessions WHERE sid=?",
                        (sid,)).fetchone()
@@ -380,7 +395,9 @@ def _lane_leases(conn, sid):
             if not scope.startswith(prefix):
                 continue
             key = scope[len(prefix):]
-            if not key or "/" in key:
+            if not key:
+                continue
+            if "/" in key and not key.startswith("child/"):
                 continue
             if str(one["id"]) not in found:
                 found.append(str(one["id"]))
@@ -489,24 +506,32 @@ def _resumed_dependencies(governor, lane, sid):
     return found
 
 
-#: The dependency turns without progress: one flag per turn that ended with an
-#: open dependency (a resume, a sleep, or the hold the second resume made). The
-#: streak is the trailing run of them, broken by any turn without one — the
-#: same shape as the question islands, and the count GOV-3's limit bounds.
+#: The dependency turns without progress: one flag per turn whose effect was a
+#: **dependency resume** (`dependency:<sid>:<dep>`), and nothing else: a watch
+#: is a sleep, and a failed turn is the retry's, so neither spends the limit
+#: (AG-3). The streak is the trailing run of them, broken by any other turn and
+#: by a release of the lane's holds — the owner's new input or the governor's
+#: own fall both let the lane go, and the limit begins anew there (AG-3).
 DEPENDENCY_STREAK_SQL = """
 WITH marks AS (
+    SELECT seq, 0 AS d
+      FROM events
+     WHERE entity_type = 'wake_reason'
+       AND entity_id = ?
+       AND json_extract(payload, '$.state') = 'released'
+    UNION ALL
     SELECT seq,
-           CASE WHEN json_extract(payload, '$.effect.dependencies') IS NOT NULL
-                     AND json_extract(payload, '$.effect.kind')
-                         IN ('resume', 'held', 'watches')
+           CASE WHEN json_extract(payload, '$.effect.kind') = 'resume'
+                     AND json_extract(payload, '$.effect.reason_id')
+                         LIKE 'dependency:%'
+                     AND json_extract(payload, '$.failure.class') IS NULL
                 THEN 1 ELSE 0 END AS d
       FROM events
      WHERE entity_type = 'turn_check'
        AND json_extract(payload, '$.lane') = ?
 ),
 islands AS (
-    SELECT seq, d, SUM(CASE WHEN d = 1 THEN 0 ELSE 1 END)
-             OVER (ORDER BY seq) AS island
+    SELECT seq, d, SUM(1 - d) OVER (ORDER BY seq) AS island
       FROM marks
 )
 SELECT COALESCE(SUM(d), 0) AS streak FROM islands
@@ -515,8 +540,9 @@ SELECT COALESCE(SUM(d), 0) AS streak FROM islands
 
 
 def _dependency_streak(conn, lane):
-    """The lane's dependency turns without progress before the one in hand."""
-    row = conn.execute(DEPENDENCY_STREAK_SQL, (str(lane),)).fetchone()
+    """The lane's dependency resumes without progress before the one in hand."""
+    row = conn.execute(DEPENDENCY_STREAK_SQL,
+                       (str(lane), str(lane))).fetchone()
     return int(row["streak"] or 0) if row is not None else 0
 
 
@@ -724,6 +750,11 @@ def wake(governor, report=None, at=None):
         sid = one["sid"]
         reason_id = one["reason_id"] or one["event_id"]
         effect = one.get("effect") or "go_on"
+        if one.get("failure"):
+            # the provider's failure is retry's answer (one retry, then a hold):
+            # it is the first rule, before any stall, question or go-on the
+            # turn's record might name (GOV-3, AG-1)
+            continue
         if one.get("held_by"):
             # the lane was held when this turn ended. A stall or a question is
             # answered by the hold and is not answered again; a plain go-on (or
@@ -739,9 +770,10 @@ def wake(governor, report=None, at=None):
                               "why": why or "the lane's children cannot be read"})
                 continue
             dep = _dependency_of(str(reason_id), sid)
-            if dep is not None and dep not in deps:
-                # the dependency this hold stood for ended: the hold falls by
-                # itself, and the lane is told to go on once
+            if dep is not None and not deps:
+                # every dependency of the lane ended: the sleep the hold stood
+                # for is over, and the lane is told to go on once (AG-13: one
+                # dependency's close while others run is not that end)
                 done_id = "dependency_done:%s:%s" % (sid, dep)
                 if done_id in answered:
                     continue
@@ -756,8 +788,11 @@ def wake(governor, report=None, at=None):
             if str(reason_id) in standing(lane):
                 continue
             old = answered.get(str(reason_id))
-            if old and (None in old or one.get("turn_id") in old):
-                # this turn's hold was made and released: the release answered
+            if old and one.get("turn_id") is not None \
+                    and one.get("turn_id") in old:
+                # this turn's hold was made and a release named this turn: the
+                # release answered it. A release that names no turn answers
+                # nothing (AG-2), so the next turn is held again
                 continue
             why = one.get("why") or "the turn's dependency has not ended"
             reasons.hold(store, conn, lane, reason_id, why, at=at,
@@ -780,10 +815,6 @@ def wake(governor, report=None, at=None):
             continue
         if effect == "resume" and standing(lane):
             # a held lane asks nothing more of a question or a dependency turn
-            continue
-        if one.get("failure"):
-            # the provider's failure is retry's answer (retry once, then
-            # hold): this sweep does not add a second wake for that turn
             continue
         if effect == "resume" and str(reason_id).startswith("question:") \
                 and one["streak"] > GOV3_LIMIT:
