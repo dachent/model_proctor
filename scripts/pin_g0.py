@@ -46,7 +46,7 @@ for _path in (str(_REPO / "core"), str(_REPO / "packages" / "arguspilot"),
 
 import interfaces as ifc  # noqa: E402
 
-SHA = re.compile(r"^[0-9a-f]{40}$")
+SHA = re.compile(r"^[0-9A-Fa-f]{40}$")
 HOLDER = "pin-g0"
 
 
@@ -109,17 +109,25 @@ def main(argv=None):
     import state_service
 
     root = Path(args.state)
-    db = Path(args.db) if args.db else root / "control.db"
     try:
         config = json.loads(Path(args.config).read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         return _answer(None, getattr(exc, "code", None) or ifc.ARGUMENT_MISSING,
                        "the governor's configuration cannot be read: %s: %s"
                        % (type(exc).__name__, exc))
-    if args.sha and SHA.match(args.sha) is None:
-        return _answer(None, ifc.ARGUMENT_MISSING,
-                       "%r is not a 40-hex commit sha; a branch name is not a "
-                       "pin" % (args.sha,))
+    # M-9: the configuration's own store when --db names none (the governor
+    # reads `db` the same way); the state root's control.db is the default.
+    stated_db = config.get("db")
+    db = Path(args.db) if args.db else (
+        Path(str(stated_db))
+        if isinstance(stated_db, str) and stated_db.strip()
+        else root / "control.db")
+    if args.sha:
+        if SHA.match(args.sha) is None:
+            return _answer(None, ifc.ARGUMENT_MISSING,
+                           "%r is not a 40-hex commit sha; a branch name is not "
+                           "a pin" % (args.sha,))
+        args.sha = args.sha.lower()
     try:
         ref = _main_ref(config)
         with state_service.init_lock(root, HOLDER):

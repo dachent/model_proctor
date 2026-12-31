@@ -1418,16 +1418,17 @@ class Ledger:
         with _Unit(conn):
             pin = conn.execute("SELECT * FROM g0_manifest ORDER BY rowid LIMIT 1"
                                ).fetchone()
-            # the same commit under another ref is a repeat of that commit
+            # the same commit under another ref -- or the repository's other
+            # case (M-9) -- is a repeat of that commit: a 40-hex sha names one
+            # commit, and the repository is the one compared below, without case
             existing = conn.execute(
-                "SELECT id FROM g0_manifest WHERE repo=? AND sha=?",
-                (repo, sha)).fetchone()
+                "SELECT id FROM g0_manifest WHERE sha=?", (sha,)).fetchone()
             if pin is not None:
                 # AUT-2 (R21, design/HARNESS_V3_PLAN.md:162): the manifest that
                 # counts is the one blob at the repo, ref and SHA the code host
                 # recorded; a later commit that replaces a scope text together
                 # with its hash is not that blob and approves nothing.
-                if repo != pin["repo"]:
+                if str(repo).casefold() != str(pin["repo"]).casefold():
                     _refuse("import_manifest", ifc.SCHEMA_REFUSED,
                             f"another repo {repo!r} is not the pin "
                             f"({pin['repo']!r} at {pin['sha']}); a repo of its "

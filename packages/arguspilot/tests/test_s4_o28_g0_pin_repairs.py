@@ -472,5 +472,57 @@ class M8Hosts(CommandBase):
         self.assertEqual(self.rows()[0], [("acme/other", "main", G0)])
 
 
+class M9Small(CommandBase):
+    """M-9: the config's db, the same pin in another case, an upper-case sha."""
+
+    def test_the_configurations_db_is_the_store_the_pin_is_written_to(self):
+        elsewhere = self.tmp / "elsewhere"
+        elsewhere.mkdir()
+        db = elsewhere / "control.db"
+        conn = state_schema.open_control(db, create=True)
+        conn.close()
+        self.config["db"] = str(db)
+        self.write_config()
+        code, record = self.run_pin()
+        self.assertEqual(code, 0, record)
+        self.assertEqual(self.rows(db=db)[0], [(REPO, "main", G0)])
+        self.assertEqual(self.rows()[0], [], "the default store was written")
+
+    def test_a_repeat_pin_in_another_repo_case_is_the_same_pin(self):
+        code, record = self.run_pin()
+        self.assertEqual(code, 0, record)
+        self.state_doc.repo = "EXAMPLE/REPO"
+        platform_double.save(self.state_doc, self.platform)
+        code, record = self.run_pin("--repo", "EXAMPLE/REPO")
+        self.assertEqual(code, 0, record)
+        self.assertEqual(self.rows()[0], [(REPO, "main", G0)])
+        self.assertEqual(self.rows()[2], 1, "a second import event was written")
+
+    def test_an_upper_case_sha_names_the_same_commit(self):
+        code, record = self.run_pin("--sha", G0.upper())
+        self.assertEqual(code, 0, record)
+        self.assertEqual(record["pin"]["sha"], G0, record)
+        self.assertEqual(self.rows()[0], [(REPO, "main", G0)])
+
+
+class M9Rulings(TickCase):
+    """M-9(a): a pin whose rulings the store never imported approves nothing."""
+
+    def test_a_pin_without_its_rulings_holds_the_lane(self):
+        _, blobs = manifest_parts()
+        self.seed_base(blobs)
+        import hosts
+        host = hosts.GitHubHost(platform_double.github(self.state_doc), REPO)
+        ledger = ledger_module.Ledger(conn=self.conn)
+        ledger.import_manifest(self.conn, host, gov_kit.TARGET["repo"],
+                               BASE_REF, self.checkout_sha)
+        report = self.run_tick()
+        self.assertEqual(self.started(report), [], report.dispatch)
+        refused = self.refused(report)
+        self.assertEqual(len(refused), 1, report.dispatch)
+        self.assertEqual(refused[0]["code"], ifc.SCHEMA_REFUSED, refused[0])
+        self.assertIn("D-1", refused[0]["detail"])
+
+
 if __name__ == "__main__":
     unittest.main()

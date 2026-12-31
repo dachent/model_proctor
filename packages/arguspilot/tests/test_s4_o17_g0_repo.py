@@ -89,9 +89,12 @@ class Base(GovCase):
         return self.governor.register()
 
     def pin(self, blobs, repo=REPO):
-        return self.register.ledger.import_manifest(
+        imported = self.register.ledger.import_manifest(
             self.register.connection(), Reply(blobs), repo, BASE_REF, BASE_SHA,
             pusher="the-owner", at="2026-12-20T08:00:00Z")
+        # M-9(a): a pin is its 9 rulings too; a pin without them judges nothing
+        self.register.import_rulings(json.loads(blobs[MANIFEST]))
+        return imported
 
     def serve(self, blobs):
         for path, text in blobs.items():

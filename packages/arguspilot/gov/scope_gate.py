@@ -117,6 +117,35 @@ def _pinned(register):
                           % (getattr(exc, "detail", None) or exc)) from None
 
 
+def _require_rulings(register, pin):
+    """The pin's 9 rulings must be in the store before it approves a scope (M-9a).
+
+    AUT-2: the manifest and the rulings of 7.1 are imported as one unit, so a
+    pin the store can judge with always has them. A `g0_manifest` row whose
+    rulings were never imported (a direct importer's row, or a hand-inserted
+    one) is not a pin this gate uses: it refuses, naming what is missing,
+    rather than reading a scope approval the owner's rulings never backed.
+    """
+    expected = set(pin.get("ruling_hashes") or {})
+    try:
+        rows = register.connection().execute(
+            "SELECT id FROM rulings WHERE manifest_id=?",
+            (pin.get("id"),)).fetchall()
+    except Exception as exc:                   # noqa: BLE001 - unreadable
+        raise GateRefused("pin", ifc.SCHEMA_REFUSED,
+                          "the rulings of the pin cannot be read: %s"
+                          % type(exc).__name__) from None
+    missing = sorted(expected - {str(row[0]) for row in rows})
+    if missing:
+        raise GateRefused(
+            "pin", ifc.SCHEMA_REFUSED,
+            "the pin %s holds %d of the G0 rulings in its import and the store "
+            "has %d of them; missing %s: a pin is its rulings too, and the "
+            "scopes it names are not approved until they are imported"
+            % (pin.get("id"), len(expected), len(expected) - len(missing),
+               missing[:3]))
+
+
 def _unpinned(governor, target, cache):
     """("held"|"free", detail): is there a G0 manifest on the target's base?
 
@@ -222,6 +251,7 @@ def scope_drift(governor, target, register, cache=None, report=None):
                                     "which that pin says nothing about"
                                     % (pin_repo, pin.get("sha"), target_repo)})
         return None
+    _require_rulings(register, pin)
     ref = str(getattr(target, "base_ref", "") or "")
     host = governor.code_host
     if host is None or not ref:
