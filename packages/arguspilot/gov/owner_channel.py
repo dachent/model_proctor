@@ -1365,16 +1365,19 @@ def record_act(governor, conn, verb, comment, act, at=""):
     return key
 
 
-def _spent_state(comment_id, acts, digest, spent):
+def _spent_state(comment_id, acts, digest, spent, seen=None):
     """`spent`, `edited` or `new` for one comment, and its act keys.
 
-    J-6: a spent comment whose text changed is a **new act**, never silently
-    re-cursored; an edited act is named by its caller. A comment whose own
-    lines are all spent is the same act read again, and is skipped.
+    J-6/AK-3: a comment this item has already read whose text now stands
+    otherwise is an **edited** comment -- whether its earlier text acted (a
+    spent act key) or was only read (the item's own seen digest). A comment
+    whose own lines are all spent is the same act read again, and is skipped.
     """
     keys = [_act_key(comment_id, act, digest) for act in acts]
     if keys and all(key in spent for key in keys):
         return "spent", keys
+    if seen is not None and str(seen) != str(digest):
+        return "edited", keys
     for key in spent:
         text = str(key)
         if text == str(comment_id) or text.startswith(str(comment_id) + ":"):
@@ -1679,6 +1682,30 @@ def _withdraw_merge(governor, act, item, comment, channel):
 
 
 # -- applying one act --------------------------------------------------
+def _host_edited(governor, item, comment):
+    """Did the code host state that this comment was edited after it was written?
+
+    AK-3: the question is asked of the comment itself -- the host's own edit and
+    creation stamps (`GitHubHost.comment_edited` / `BitbucketHost.`'s) -- so an
+    edit made before the first tick is read as an edit too. A host that states
+    no such stamps answers False (the platform's comments carry none); a read
+    that fails holds the line by name.
+    """
+    if (item.get("channel") or "tracker") != "code_host":
+        return False
+    ask = getattr(getattr(governor, "code_host", None), "comment_edited", None)
+    if not callable(ask):
+        return False
+    try:
+        return bool(ask(int(item.get("number") or 0), comment.comment_id))
+    except Exception as exc:                   # noqa: BLE001 - held, named
+        raise ifc.InterfaceRefused(
+            INTERFACE, "grant_merge",
+            getattr(exc, "code", None) or ifc.ADAPTER_UNKNOWN,
+            "the host cannot say whether comment %s was edited (%s)"
+            % (comment.comment_id, str(exc)[:200])) from None
+
+
 def _apply(governor, act, item, comment, owner, at, *, revision=""):
     """One act, one record, with the act's own line as the source (J-3)."""
     channel = item.get("channel") or "tracker"
@@ -1705,9 +1732,10 @@ def _apply(governor, act, item, comment, owner, at, *, revision=""):
                       "scope_text": text}
     if act.kind in ("GRANT", "WITHDRAW_GRANT"):
         # AUT-1#2: the merge exception is issued on the pull request's own
-        # item. An edited comment is no act (the owner writes a new line), and
-        # the line is held to the PR's own head and base in `_merge_grant`.
-        if revision:
+        # item. An edited comment is no act (the owner writes a new line) --
+        # the edit this item saw, or the edit the host's own stamps state --
+        # and the line is held to the PR's own head and base in `_merge_grant`.
+        if revision or _host_edited(governor, item, comment):
             raise ifc.InterfaceRefused(
                 INTERFACE, "grant_merge", ifc.REQUEST_INVALID,
                 "an edited comment grants nothing; write the line again in a "
@@ -2012,7 +2040,8 @@ def stage(governor, at=None, report=None):
                 continue
             author = getattr(comment, "author_id", "") or ""
             acts = owner_lines.acts_in(comment, author_id=owner)
-            spent_state, keys = _spent_state(comment_id, acts, digest, spent)
+            spent_state, keys = _spent_state(comment_id, acts, digest, spent,
+                                              read.get(comment_id))
             if acts and spent_state == "spent":
                 read[comment_id] = digest
                 dirty = True
