@@ -173,14 +173,16 @@ def record_directives(governor, register, at, out, found=None):
                                                           str(exc)[:400])})
 
 
-def write_back(governor, register, at, out, fresh=()):
+def write_back(governor, register, at, out, fresh=(), skip=()):
     """Every unwritten directive **row**: one comment to its own ticket, then the mark.
 
     The rows decide, not the comments still visible: a directive the register
     holds is written back even after the owner's comment was deleted (a deleted
     comment neither undoes the row nor locks the ticket), and a row naming
     another ticket is written to that ticket. Rows that name no ticket cannot be
-    written back and are held by name.
+    written back and are held by name. A ticket the stage could not read this
+    tick (`skip`) writes nothing: the words the register holds for it may be
+    stale, and the tick that reads the comment will write the current ones.
 
     Directives recorded on **this** tick are left for the next one: the tick that
     first sees the owner's line refuses the start by name (`directive_unwritten`),
@@ -195,7 +197,10 @@ def write_back(governor, register, at, out, fresh=()):
     for directive in register.unwritten_directives():
         if directive["id"] in fresh:
             continue
-        if not str(directive.get("ticket_key") or ""):
+        ticket = str(directive.get("ticket_key") or "")
+        if ticket in skip:
+            continue
+        if not ticket:
             out["held"].append({"kind": "write",
                                 "directive": directive["id"],
                                 "code": "directive_ticket_unknown",
@@ -288,8 +293,11 @@ def stage(governor, report=None, at=None):
         if out["held"]:
             out["state"] = "held"
         return out
+    unread = {str(one.get("ticket")) for one in out["held"]
+              if one.get("kind") == "unread" and one.get("ticket")}
     try:
-        write_back(governor, register, at, out, fresh=tuple(out["recorded"]))
+        write_back(governor, register, at, out,
+                   fresh=tuple(out["recorded"]), skip=unread)
     except Exception as exc:                   # noqa: BLE001 - one named hold
         out["held"].append({"kind": "write",
                             "code": getattr(exc, "code", None)
