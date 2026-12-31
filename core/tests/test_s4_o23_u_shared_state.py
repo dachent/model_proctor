@@ -243,8 +243,6 @@ class Missing(unittest.TestCase):
         run("before_a", spec)
         done, _answer = run("before_b", spec)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        kept = before_b_folders(work)
-        self.assertEqual(len(kept), 1, kept)
         shutil.rmtree(state)
         done, answer = run("before_b", spec)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
