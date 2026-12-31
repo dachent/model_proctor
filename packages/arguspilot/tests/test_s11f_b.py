@@ -362,20 +362,30 @@ class Calibration(unittest.TestCase):
         (tree / "docs" / "controls" / "retired.json").write_text(
             json.dumps({"schema": "bvh.controls.retired/1", "controls": []}),
             encoding="utf-8", newline="")
-        (tree / "gate.txt").write_text("the demo gate\n", encoding="utf-8",
-                                       newline="")
+        # S4-O27 (L-2): the record is measured over the shipped corpus and the
+        # module the checker runs, so the tree carries both
+        shutil.copytree(str(ROOT / "docs" / "controls" / "calibration-corpus"),
+                        str(tree / "docs" / "controls" / "calibration-corpus"))
+        shutil.copyfile(str(CORE / "scan_engine.py"),
+                        str(tree / "core" / "scan_engine.py"))
         (tree / "docs" / "controls" / "calibration.json").write_text(
             json.dumps(record, indent=2) + "\n", encoding="utf-8", newline="")
         return tree
 
     def record(self, local):
-        return [{"gate": "demo", "blocking": True, "gate_file": "gate.txt",
-                 "gate_digest": hashlib.sha256(b"the demo gate\n").hexdigest(),
-                 "samples": [
-                     {"artifact_id": "a1", "platform": "accepted",
-                      "local": "accepted", "source": "recorded"},
-                     {"artifact_id": "a2", "platform": "rejected",
-                      "local": local, "source": "recorded"}]}]
+        """The shipped blocking record, its one rejected sample's `local` set.
+
+        S4-O27 (L-2): a record is measured over the shipped corpus, so the
+        fixture cannot invent a gate; it takes the shipped blocking record and
+        moves the column the early check reads.
+        """
+        records = gate_calibration.load(str(RECORD), base_dir=str(ROOT))
+        body = json.loads(json.dumps([one for one in records if one["blocking"]][0]))
+        for sample in body["samples"]:
+            if sample["platform"] == "rejected":
+                sample["local"] = local
+                break
+        return [body]
 
     def test_the_registry_check_refuses_an_empty_record(self):
         report = control_registry.check(root=str(self.tree([])), local=True)

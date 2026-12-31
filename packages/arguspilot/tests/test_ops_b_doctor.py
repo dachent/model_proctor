@@ -182,14 +182,18 @@ class CleanStore(GovCase):
                             "jira:comment:900",
                             [ifc.HoldPredicate("at_green", at_id="AT-999")])
         self.tick(governor)
+        scratch = self.roots.tmp / "scratch"
+        scratch.mkdir(parents=True, exist_ok=True)
         ops.probes(str(self.roots.state), roots={
             "state": str(self.roots.state), "custody": str(self.roots.custody),
-            "gov": str(self.roots.gov)}, out=str(self.roots.state / "probes.json"),
+            "gov": str(self.roots.gov), "scratch": str(scratch)},
+            out=str(self.roots.state / "probes.json"),
             stop="auto")
         body = self._doctor()
-        owed = [row["name"] for row in body["rows"]
-                if row["state"] not in (views.OK,) and row["name"]
-                not in ops.DOCTOR_EXEMPT]
+        # the doctor's own rule names what it owes (S4-O27 L-4: a place the
+        # harness never writes answers `not measured`, exempt by name and by
+        # that answer); a copy of the rule here counts it as a hole
+        owed = [one["name"] for one in body["not_clean"]]
         self.assertEqual(owed, [], body["not_clean"])
         self.assertTrue(body["clean"], body["not_clean"])
         # the two count rows a healthy install reads: 0, recorded with its time

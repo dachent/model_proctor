@@ -7,7 +7,9 @@ The door is `_calibration_problems` -> `gate_calibration.evaluate_all` ->
 `gate_uncalibrated` (`core/gate_calibration.py:146`). The tree is the one the
 registry's own tests plant: one module with a literal `CONTROLS`, one stub test,
 `docs/controls/{registry,exempt,retired.json}` — and, for this clause, a
-`docs/controls/calibration.json`.
+`docs/controls/calibration.json`. The calibrated twin also carries what L-2
+measures it over: the shipped `docs/controls/calibration-corpus` and a
+byte-equal `core/scan_engine.py` (the module the checker runs).
 
 Red first, by either cut of the door:
 
@@ -18,7 +20,6 @@ Red first, by either cut of the door:
 
 Run: python -m unittest discover -s core/tests -p "test_o3_registry_calibration_door.py" -v
 """
-import hashlib
 import json
 import shutil
 import subprocess
@@ -29,12 +30,13 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 MODULE = ROOT / "core" / "control_registry.py"
+if str(ROOT / "core") not in sys.path:
+    sys.path.insert(0, str(ROOT / "core"))
 
 MODULE_TEXT = ('CONTROLS = ("ctl-x-one",)\n\n\ndef main():\n    return 0\n\n\n'
                'if __name__ == "__main__":\n    raise SystemExit(main())\n')
 STUB_TEST = ('import unittest\n\n\nclass Stub(unittest.TestCase):\n'
              '    def test_ok(self):\n        pass\n')
-GATE_TEXT = "# the gate this record calibrates\ndef check(one):\n    return False\n"
 
 
 def entry():
@@ -80,18 +82,19 @@ class Base(unittest.TestCase):
                            "samples": []}])
 
     def calibrated(self):
-        gate = self.controls / "gate.py"
-        gate.write_text(GATE_TEXT, encoding="utf-8", newline="")
-        digest = hashlib.sha256(
-            gate.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
-        self.calibration([{
-            "gate": "the-conformance-gate", "blocking": True,
-            "gate_file": "docs/controls/gate.py", "gate_digest": digest,
-            "samples": [
-                {"artifact_id": "a-accepted", "platform": "accepted",
-                 "local": "accepted", "source": "s-1"},
-                {"artifact_id": "a-rejected", "platform": "rejected",
-                 "local": "rejected", "source": "s-2"}]}])
+        # S4-O27 (L-2): the record's local column is measured, so the planted
+        # tree carries the shipped corpus and a byte-equal `scan_engine.py`, and
+        # the record is the shipped blocking one over them
+        import gate_calibration
+        shutil.copytree(
+            str(ROOT / "docs" / "controls" / "calibration-corpus"),
+            str(self.controls / "calibration-corpus"))
+        shutil.copyfile(str(ROOT / "core" / "scan_engine.py"),
+                        str(self.tmp / "core" / "scan_engine.py"))
+        records = gate_calibration.load(
+            str(ROOT / "docs" / "controls" / "calibration.json"),
+            base_dir=str(ROOT))
+        self.calibration([one for one in records if one["blocking"]])
 
     def check(self):
         """The shipped command, as a child process, on the planted tree."""
