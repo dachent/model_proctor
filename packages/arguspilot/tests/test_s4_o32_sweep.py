@@ -435,6 +435,57 @@ class Q4Repos(SweepCase):
         self.assertIn("unpushed", self.held(report, bare), report)
 
 
+class Q5Cap(SweepCase):
+    """Q-5: what is kept is not counted as removed; the class is evicted or named."""
+
+    def test_an_expired_lease_is_not_counted_as_removed(self):
+        governor = self.world()
+        cache = Path(os.environ["BVH_PATH_CACHE"])
+        leased = file_entry(cache, "expired-still-held", 10240)
+        unleased = file_entry(cache, "unleased-victim", 10240)
+        stamp = time.time()
+        os.utime(leased, (stamp - 2000, stamp - 2000))
+        os.utime(unleased, (stamp - 1000, stamp - 1000))
+        lease = governor.leases().acquire("suite", "suite-expired", "agent",
+                                          ttl_seconds=1, tmp_dir=str(leased))
+        time.sleep(2.2)
+        self.assertLess(lease.ends_at, governor.now(), "the lease did not expire")
+        self.cap("cache", 12000)
+        report = self.classes_of(governor)
+        self.assertTrue(leased.exists(), report)
+        self.assertFalse(unleased.exists(), report)
+        self.assertIn(str(unleased), moved_paths(report), report)
+
+    def test_a_kept_dirty_worktree_does_not_stop_the_eviction(self):
+        governor = self.world()
+        wt = Path(os.environ["BVH_PATH_WT"])
+        dirty = make_repo(wt / "dirty-old")
+        (dirty / "precious.txt").write_text("kept\n", encoding="utf-8")
+        clean = make_repo(wt / "clean-new",
+                          remote=make_remote(self.base, "r-cap2"))
+        stamp = time.time()
+        os.utime(dirty, (stamp - 2000, stamp - 2000))
+        os.utime(clean, (stamp - 1000, stamp - 1000))
+        total, _failures = sweeper.usage_bytes(wt)
+        self.cap("wt", total - 1)
+        report = self.classes_of(governor)
+        self.assertTrue(dirty.is_dir(), report)
+        self.assertFalse(clean.exists(), report)
+        self.assertIn(str(clean), moved_paths(report), report)
+
+    def test_a_class_with_nothing_evictable_is_named_over_cap(self):
+        governor = self.world()
+        wt = Path(os.environ["BVH_PATH_WT"])
+        dirty = make_repo(wt / "only-dirty")
+        (dirty / "precious.txt").write_text("kept\n", encoding="utf-8")
+        total, _failures = sweeper.usage_bytes(wt)
+        self.cap("wt", total // 2)
+        report = self.classes_of(governor)
+        self.assertTrue(dirty.is_dir(), report)
+        self.assertTrue(any(row.get("code") == "over_cap"
+                            for row in report["named"]), report)
+
+
 class Q2Trash(SweepCase):
     """Q-2: `.trash` is no entry — not planned, not counted against the cap."""
 

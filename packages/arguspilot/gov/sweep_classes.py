@@ -260,11 +260,11 @@ def _worktree_keeps(entry):
             return "the worktree's git cannot be read within %ds" % (GIT_WALK_S,)
         kind, detail = lease_store.sweep_reason(repo)
         if kind == "uncommitted":
-            return "uncommitted work at %s: %s" % (repo, detail)
+            return "uncommitted work: %s" % (detail,)
         if kind == "unpushed":
-            return "unpushed work at %s: %s" % (repo, detail)
+            return "unpushed work: %s" % (detail,)
         if kind:
-            return "the worktree's git cannot be read at %s: %s" % (repo, detail)
+            return "the worktree's git cannot be read: %s" % (detail,)
     return None
 
 
@@ -332,21 +332,21 @@ def _prune(common):
     return None
 
 
-def _lease_end(lease):
-    """A held lease's end as seconds; an unreadable one never looks expired."""
-    moment = _epoch(getattr(lease, "ends_at", None))
-    return float("inf") if moment is None else moment
-
-
 def _plan_leases(leases, root):
-    """The held leases as `sweeper.plan` reads them: entry name -> end time."""
+    """The held leases as `sweeper.plan` reads them: entry name -> end time.
+
+    Every held lease is passed as one that never ends. A lease past its end is
+    still `held` in the store, and the store's own move refuses any held lease:
+    the sweep cannot move a leased entry, so a plan that counted it as removed
+    would evict nothing and leave the class over its cap (S4-O32 Q-5).
+    """
     named = {}
     for one in leases:
         for folder in _lease_paths((one,)):
             if _same(os.path.dirname(str(folder)), root):
                 name = Path(folder).name
-                named[name] = _lease_end(one)
-                named.setdefault(os.path.normcase(name), named[name])
+                named[name] = float("inf")
+                named.setdefault(os.path.normcase(name), float("inf"))
     return named
 
 
@@ -430,19 +430,20 @@ def _keep_reason(entry, name, leases, sessions, held_ids):
 
 
 def _process_plan(governor, name, plan, leases, sessions, held_ids, body, now,
-                  wt_root, row):
+                  wt_root, row, note_kept=True):
     """Keep what a plan spares, move what it names; returns the attempted set.
 
     One entry that cannot be judged never stops the others: a refusal is kept
     and named, and the next entry is read.
     """
     attempted = set()
-    for held_name in plan.get("kept") or ():
-        held_entry = Path(plan["root"]) / str(held_name)
-        why = _leased(held_entry, leases)
-        if why is not None:
-            body["kept"].append({"path": str(held_entry), "class": name,
-                                 "action": "kept", "detail": why})
+    if note_kept:
+        for held_name in plan.get("kept") or ():
+            held_entry = Path(plan["root"]) / str(held_name)
+            why = _leased(held_entry, leases)
+            if why is not None:
+                body["kept"].append({"path": str(held_entry), "class": name,
+                                     "action": "kept", "detail": why})
     for item in plan.get("removed") or ():
         entry = Path(item["path"])
         attempted.add(str(entry))
@@ -553,6 +554,43 @@ def _sweep_containers(governor, name, root, row, leases, sessions, held_ids,
                       now, wt_root, row)
 
 
+def _over_cap(governor, name, root, row, leases, sessions, held_ids, body,
+              now, wt_root, attempted):
+    """Evict until the class is under its cap, or name it (S4-O32 Q-5).
+
+    What was kept is not counted as removed: the plan is asked again with every
+    attempted entry protected, so the next unleased entry is the victim, until
+    the class is under its cap or nothing evictable is left -- and then the
+    class is named over its cap, never hidden.
+    """
+    cap = row["cap"]
+    while True:
+        try:
+            plan = sweeper.plan(root, ttl_s=None, cap=cap, now=now,
+                                leases=_plan_leases(leases, root),
+                                protect=sorted(attempted))
+        except Exception as exc:              # noqa: BLE001 - named
+            row["state"] = "held"
+            body["named"].append(
+                {"class": name, "root": str(root), "state": "held",
+                 "code": getattr(exc, "code", None) or type(exc).__name__,
+                 "detail": str(exc)[:200]})
+            return
+        if plan.get("cap_skipped"):
+            return
+        if not plan.get("removed"):
+            if plan.get("usage_after", 0) > cap:
+                body["named"].append(
+                    {"class": name, "root": str(root), "state": "held",
+                     "code": "over_cap",
+                     "detail": "the class stays over its cap and nothing "
+                               "evictable is left: %d bytes of %d"
+                               % (plan.get("usage_after") or 0, cap)})
+            return
+        attempted.update(_process_plan(
+            governor, name, plan, leases, sessions, held_ids, body, now,
+            wt_root, row, note_kept=False))
+
 
 def run(governor, *, now=None, keep_days=None):
     """Sweep the class roots this governor owns; never raises past a fault."""
@@ -645,8 +683,11 @@ def run(governor, *, now=None, keep_days=None):
             row["detail"] = str(exc)[:200]
             body["named"].append(dict(row))
             continue
-        _process_plan(governor, name, plan, leases, sessions, held_ids, body,
-                      now, wt_root, row)
+        attempted = _process_plan(governor, name, plan, leases, sessions,
+                                  held_ids, body, now, wt_root, row)
+        if row["cap"] is not None:
+            _over_cap(governor, name, root, row, leases, sessions, held_ids,
+                      body, now, wt_root, attempted)
     if body["named"] and body["state"] == "swept":
         body["state"] = "held"
     return body
