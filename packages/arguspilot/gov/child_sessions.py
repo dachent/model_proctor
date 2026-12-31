@@ -58,6 +58,11 @@ VERB = "child"
 ENTITY = "child_session"
 #: The link this module reads and writes: the sessions table's own column.
 LINK = "parent_sid"
+#: The states a child's row holds once it is closed: `_end_child` and the tick's
+#: session end write `closed`, the dispatcher's gone-session close writes
+#: `missing`, and a child's own outcome is `ended`. ONE list: every question of
+#: "is this child still open" (`open_children`, `upkeep`) reads it.
+END_STATES = ("closed", "missing", "ended")
 ORDER_LIMIT = 60_000
 NAME_PREFIX = ">> "
 
@@ -763,9 +768,15 @@ def _note(store, conn, key, body, at=None):
 
 
 def open_children(conn, parent_sid):
-    """The children of this session that are still open (the close names them)."""
-    rows = conn.execute("SELECT * FROM sessions WHERE %s=? AND state<>'ended'"
-                        % (LINK,), (str(parent_sid),)).fetchall()
+    """The children of this session that are still open (the close names them).
+
+    A child is closed in every state the shipped closers write (`END_STATES`):
+    one list, asked once here.
+    """
+    marks = ", ".join("?" for _one in END_STATES)
+    rows = conn.execute("SELECT * FROM sessions WHERE %s=? AND state NOT IN "
+                        "(%s)" % (LINK, marks),
+                        (str(parent_sid),) + END_STATES).fetchall()
     return [{"sid": row["sid"], "name": row["name"], "state": row["state"]}
             for row in rows]
 

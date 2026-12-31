@@ -29,6 +29,7 @@ for _path in (_HERE, _PKG, str(_PKG / "gov"), str(_REPO / "core"),
 import adapter_doubles  # noqa: E402
 import gov_kit  # noqa: E402
 import ops  # noqa: E402
+import reasons as reasons_module  # noqa: E402
 from gov_kit import GovCase  # noqa: E402
 
 LANE = "s7a/lane-a"
@@ -152,7 +153,9 @@ class Watched(Base):
                               ("dependency:", "watch:"))], [],
                          "the watched twin sleeps")
         # a watch already past its deadline in the ledger wakes the lane once
-        self.submit_watch(sid, "w-due", self.stamp(minutes=-1))
+        # (the verb refuses a past deadline now; the row is the shipped store's)
+        reasons_module.arm_watch(governor.store(), self.conn, LANE, "w-due",
+                                 self.stamp(minutes=-1))
         report = self.tick(governor)
         mine = [row for row in self.reasons("watch_due")
                 if row.get("reason_id") == "watch:w-due"]

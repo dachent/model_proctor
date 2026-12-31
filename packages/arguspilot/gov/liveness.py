@@ -72,7 +72,12 @@ class Turn:
 
 @dataclass(frozen=True)
 class Watch:
-    """A deadline on a row: it fires from the row, never from a live watcher."""
+    """A deadline on a row: it fires from the row, never from a live watcher.
+
+    `deadline` is None when the row's time cannot be read: that is still a
+    deadline the lane must be woken for, so it counts as passed and the caller
+    names the row (GOV-2 R24).
+    """
 
     lane: str
     deadline: float
@@ -142,14 +147,21 @@ def watch_due(watches, now):
 
     `watcher_alive` is reported, not required: a watcher that died silently is
     exactly the case this row exists for, and the deadline still wakes the lane.
+    A row whose deadline cannot be read counts as passed, and it says so: the
+    lane is woken and the row is named, never a fault in the tick (GOV-2 R24).
     """
     due = []
     for watch in watches or ():
         if watch.seen:
             continue
-        if float(now) < float(watch.deadline):
+        try:
+            late = float(now) >= float(watch.deadline)
+        except (TypeError, ValueError):
+            late = True
+        if not late:
             continue
         due.append({"page": "watch_deadline", "lane": watch.lane,
                     "deadline": watch.deadline,
+                    "unreadable": watch.deadline is None,
                     "watcher_alive": bool(watch.watcher_alive)})
     return due

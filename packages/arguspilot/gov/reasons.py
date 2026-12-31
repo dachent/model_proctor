@@ -166,17 +166,22 @@ def held(conn, lane):
     return [body for body in latest.values() if body.get("state") == HELD]
 
 
-def release(store, conn, lane, why, *, at=None, kind=None):
+def release(store, conn, lane, why, *, at=None, kind=None, only=None):
     """End every hold the lane has, with the reason (K2); returns the released ids.
 
     A hold is not for ever: a later turn of the session that ended well, or the
     owner's or tracker's new input, ends it. The release is another note on the
     same reason id, so the latest state is `released` and `held` no longer
-    answers with it — no fourth page type, no silent timeout.
+    answers with it — no fourth page type, no silent timeout. `only` narrows the
+    release to the reason ids named: a hold a turn just made is not released by
+    that same turn.
     """
+    wanted = set(only) if only is not None else None
     released = []
     for body in held(conn, lane):
         if kind is not None and body.get("kind") != kind:
+            continue
+        if wanted is not None and body.get("reason_id") not in wanted:
             continue
         reason_id = body.get("reason_id")
         if not reason_id:
@@ -230,6 +235,26 @@ def watches(conn, lane):
 
 
 WATCH_VERB = "watch"
+#: GOV-2 R24's watch horizon: no watch may look further ahead than the lane
+#: lives. Where the config states the session lease the governor takes
+#: (`host_ttl_seconds`, `gov/adapters.py`), that shorter bound is used; otherwise
+#: the plan's own lane cap is (GOV-6, row 141: "lane 2 h"). The refusal names
+#: which source bounded it.
+LANE_CAP_S = 2 * 60 * 60.0
+
+
+def _watch_horizon(governor):
+    """(seconds, where the bound comes from) for a watch's deadline."""
+    config = getattr(governor, "config", None)
+    configured = None
+    if isinstance(config, dict) and config.get("host_ttl_seconds") is not None:
+        try:
+            configured = float(config["host_ttl_seconds"])
+        except (TypeError, ValueError):
+            configured = None
+    if configured is not None and configured < LANE_CAP_S:
+        return configured, "the config's host_ttl_seconds"
+    return LANE_CAP_S, "the plan's GOV-6 lane cap"
 
 
 def watch_handler(governor, report=None, at=None):
@@ -238,6 +263,10 @@ def watch_handler(governor, report=None, at=None):
     The request's own session names the lane (`sessions.lane`); the payload names
     the watch and its deadline in the store's spelling. A relay-like pattern: the
     operator writes the request (`ops.submit`), the governor is the only applier.
+
+    The deadline is required, in the future, and no further ahead than the lane
+    lives (`_watch_horizon`); the watch is armed only for the lane of the
+    asking session, so a request naming another lane in its scope is refused.
     """
     def apply(conn, ledger, request):
         payload = request.payload if isinstance(request.payload, dict) else {}
@@ -254,15 +283,38 @@ def watch_handler(governor, report=None, at=None):
             raise ifc.InterfaceRefused(
                 INTERFACE, WATCH_VERB, ifc.ARGUMENT_MISSING,
                 "the request's session names no lane, so no watch is armed")
+        scope = str(payload.get("scope") or "").strip()
+        if scope and scope != lane:
+            raise ifc.InterfaceRefused(
+                INTERFACE, WATCH_VERB, ifc.REQUEST_INVALID,
+                "a watch is armed only for the lane of the asking session (%r), "
+                "not %r" % (lane, scope))
         watch_id = payload.get("watch_id") or "%s:%s" % (
             request.sid, request.request_id)
         deadline = payload.get("deadline")
+        if not isinstance(deadline, str) or not deadline.strip():
+            raise ifc.InterfaceRefused(
+                INTERFACE, WATCH_VERB, ifc.ARGUMENT_MISSING,
+                "a watch names its deadline, in the store's spelling")
         try:
-            clock.epoch(clock.now(deadline))
+            stamp = clock.now(deadline)
         except Exception:                      # noqa: BLE001 - not a time
             raise ifc.InterfaceRefused(
                 INTERFACE, WATCH_VERB, ifc.ARGUMENT_MISSING,
                 "a watch names its deadline, in the store's spelling") from None
+        due = clock.epoch(stamp)
+        now_s = clock.epoch(clock.now(at))
+        if due is None or now_s is None or due <= now_s:
+            raise ifc.InterfaceRefused(
+                INTERFACE, WATCH_VERB, ifc.REQUEST_INVALID,
+                "the deadline %r is not in the future (GOV-2 R24)"
+                % (deadline,))
+        horizon, source = _watch_horizon(governor)
+        if due - now_s > horizon:
+            raise ifc.InterfaceRefused(
+                INTERFACE, WATCH_VERB, ifc.REQUEST_INVALID,
+                "the deadline is %d s ahead; a watch looks at most %d s ahead "
+                "(%s)" % (due - now_s, horizon, source))
         armed = arm_watch(governor.store(), conn, lane, str(watch_id),
                           deadline, at=at, event=payload.get("event"))
         if armed is None:
@@ -400,31 +452,50 @@ def _provider_error(governor, lane, view, turn, failure, at=None, wait_base=None
             "why": answer.get("reason")}
 
 
+def _spend_watch(store, conn, lane, watch_id, *, at=None, why=""):
+    """A watch that has fired is spent: its row stops being armed (GOV-2 R24).
+
+    The note is another row on the same watch id, so `watches` (armed only) no
+    longer answers with it: it silences nothing that comes after it, and its own
+    reason — recorded before this call — is what wakes the lane once.
+    """
+    body = {"watch_id": str(watch_id), "state": "fired", "why": str(why or ""),
+            "at": clock.now(at)}
+    return _append(store, conn, WATCH, lane,
+                   "watch:%s:%s:fired" % (lane, watch_id), "note", body, at)
+
+
 def _watch_reasons(conn, lane, at):
     """(b) an armed watch whose deadline has passed — `liveness.watch_due` only.
 
     The row carries the deadline in the store's one spelling; the rule is the one
     function's (`liveness.watch_due`), read once per row: a watcher that died
-    silently is exactly the case the row exists for.
+    silently is exactly the case the row exists for. A row whose deadline cannot
+    be read counts as passed and names itself — it wakes its lane, and the tick
+    goes on for the others (GOV-2 R24).
     """
     import liveness
     now = clock.epoch(clock.now(at))
     out = []
     for body in watches(conn, lane):
         try:
-            watch = liveness.Watch(lane=lane,
-                                   deadline=clock.epoch(body.get("deadline")),
-                                   event=body.get("event"),
-                                   watcher_alive=False)
+            deadline = clock.epoch(body.get("deadline"))
         except Exception:                      # noqa: BLE001 - an unreadable row
-            continue
+            deadline = None
+        watch = liveness.Watch(lane=lane, deadline=deadline,
+                               event=body.get("event"), watcher_alive=False)
         if not liveness.watch_due([watch], now):
             continue
+        if deadline is None or body.get("deadline") is None:
+            detail = "the deadline %r cannot be read" % (body.get("deadline"),)
+        else:
+            detail = "deadline %s" % (body.get("deadline"),)
         out.append({"kind": "watch_due",
                     "reason_id": "watch:%s" % body.get("watch_id"),
+                    "watch_id": body.get("watch_id"),
                     "text": "The watch the lane armed has passed its "
                             "deadline; the governor wakes it.",
-                    "detail": "deadline %s" % (body.get("deadline"),)})
+                    "detail": detail})
     return out
 
 
@@ -505,11 +576,18 @@ def collect(governor, lane, view, ticket=None, at=None, wait_base=None):
     found.extend(_new_input(conn, lane, ticket, at))
     # K2: a hold ends when a later turn of this session ended well, or when the
     # owner's or the tracker's new input arrived. Both are reasons the tick can
-    # see, so the end is recorded here, once, with its reason.
+    # see, so the end is recorded here, once, with its reason. A hold this turn
+    # itself made is not released by the same turn (the child a turn names is
+    # still open when the turn is read).
     if held(conn, lane):
         if turn is not None and _ended_well(turn):
-            release(governor.store(), conn, lane,
-                    "a later turn of the session ended well", at=at)
+            just = _turn_id(turn)
+            ready = [one.get("reason_id") for one in held(conn, lane)
+                     if one.get("reason_id") and one.get("turn_id") != just]
+            if ready:
+                release(governor.store(), conn, lane,
+                        "a later turn of the session ended well", at=at,
+                        only=ready)
         if any(one.get("kind") == "new_input" for one in found):
             release(governor.store(), conn, lane,
                     "new input from the owner or the tracker arrived", at=at)
@@ -518,6 +596,11 @@ def collect(governor, lane, view, ticket=None, at=None, wait_base=None):
             continue
         record(governor.store(), conn, lane, body["kind"], body["reason_id"],
                body.get("text"), at=at, detail=body.get("detail"))
+        if body.get("kind") == "watch_due" and body.get("watch_id"):
+            # the reason is on the row first; then the watch is spent, so it
+            # silences nothing after it (GOV-2 R24)
+            _spend_watch(governor.store(), conn, lane, body["watch_id"],
+                         at=at, why=body.get("detail"))
     return due(conn, lane, at)
 
 
