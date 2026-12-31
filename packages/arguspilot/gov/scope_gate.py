@@ -59,6 +59,9 @@ CONTROLS = ()
 #: The scope documents the G0 pin approves, by the pin's own ids.
 SCOPE_PATH = "docs/g0/scopes/%s.md"
 SCOPE_CHANGED = "scope_changed"
+#: The store holds no G0 pin and the base holds the manifest: held, by the
+#: ruling's own code (a scope approval that is missing), never a new one.
+SCOPE_UNPINNED = "scope_ruling_missing"
 SCOPE_UNREAD = "scope_unread"
 
 
@@ -140,7 +143,7 @@ def _documents(host, ref, scope_ids, cache):
     return out
 
 
-def scope_drift(governor, target, register, cache=None):
+def scope_drift(governor, target, register, cache=None, report=None):
     """(code, subject, detail) for the first scope document that moved, or None.
 
     Only the pin's own repository is judged: the pin states nothing about another
@@ -148,6 +151,23 @@ def scope_drift(governor, target, register, cache=None):
     comparison is the pin's digest, through `scope_approved`.
     """
     pin = _pinned(register)
+    if pin is None:
+        import g0_pin
+        verdict, why = g0_pin.unpinned(
+            getattr(governor, "code_host", None),
+            str(getattr(target, "base_ref", "") or ""))
+        if verdict == "held":
+            return (SCOPE_UNPINNED, "manifest", why)
+        if report is not None:
+            facts = getattr(report, "dispatch", None)
+            if not isinstance(facts, dict):
+                facts = {}
+                report.dispatch = facts
+            named = facts.setdefault("named", [])
+            if isinstance(named, list):
+                named.append({"code": "g0_unpinned", "subject": "manifest",
+                              "detail": why})
+        return None
     if pin is None:
         return None
     scopes = pin.get("scopes") or {}
@@ -239,7 +259,7 @@ def check(governor, target, *, report=None, at=None, cache=None):
                      "owner resolves them" % (ruling, relay_a, relay_b),
                      report, at, ticket=ticket)
     # AUT-2: the scope text the pin approved, read where this target stands
-    drift = scope_drift(governor, target, register, cache=cache)
+    drift = scope_drift(governor, target, register, cache=cache, report=report)
     if drift is not None:
         code, subject, detail = drift
         return _page(governor, target, code, subject, detail, report, at,

@@ -1,0 +1,5 @@
+{
+  "schema": "bvh.controls.exempt/1",
+  "module": "scripts/pin_g0.py",
+  "reason": "AUT-2#2's operator command: it imports the owner's G0 manifest at one pinned commit and reports what it held; it gates nothing, and its refusals are pinned by packages/arguspilot/tests/test_g0_pin.py"
+}

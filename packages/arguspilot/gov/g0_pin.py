@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+"""g0_pin — the owner's G0 manifest at the repo, ref and SHA it was pushed to.
+
+AUT-2 (design/HARNESS_V3_PLAN.md:162, 4.3 row 18): "the 12 step scopes and the
+rulings of 7.1 are recorded by a manifest in the commit you push at G0 … the
+manifest that counts is the one blob at the repo, ref and commit SHA, with the
+pushing account, that the code host recorded for that push; it is pinned in the
+G0 probe and S2 reads it again from the host". The two importers that record it
+exist (`core/ledger.py`'s `Ledger.import_manifest`, `core/grant_register.py`'s
+`AuthorityRegister.import_rulings`) and had no caller: this module is that one
+caller, and `scripts/pin_g0.py` is the operator's command over it.
+
+**A project that has a manifest at its base and no pin is held, not free.** A
+base that holds no manifest goes on as today -- nothing to pin, the store's
+rulings alone judge -- and says so in the tick's own named facts.
+
+Stdlib only, Python 3.10.
+"""
+import json
+import os
+import sys
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_PKG = os.path.dirname(_HERE)
+_REPO = os.path.dirname(os.path.dirname(_PKG))
+for _path in (os.path.join(_REPO, "core"), _PKG, _HERE):
+    if _path not in sys.path:
+        sys.path.insert(0, _path)
+
+import interfaces as ifc  # noqa: E402
+
+INTERFACE = "G0Pin"
+#: This module owns no control of its own: it imports the pin (AUT-2) and the
+#: gate's held state reuses the ruling's own code.
+CONTROLS = ()
+#: The manifest's one path, as the ledger states it.
+MANIFEST = "docs/g0/manifest.json"
+
+
+class PinRefused(RuntimeError):
+    """A pin that cannot be made or read, named."""
+
+    def __init__(self, call, code, detail=None):
+        self.call = call
+        self.code = code
+        self.detail = detail or ""
+        super().__init__("%s.%s refused (%s): %s"
+                         % (INTERFACE, call, code, self.detail))
+
+
+def _text(call, name, value):
+    if not isinstance(value, str) or not value.strip():
+        raise PinRefused(call, ifc.ARGUMENT_MISSING, "%s is required" % name)
+    return value.strip()
+
+
+def pin(ledger, register, host, repo, ref, sha):
+    """Import the manifest blob at `sha` and its rulings; the record of both.
+
+    The ledger's importer reads the blob at the SHA (never a branch name) and
+    records each scope's own hash; the register's importer then stores the 7.1
+    rulings of the same blob. A second import of the same pin is a no-op.
+    """
+    repo = _text("pin", "repo", repo)
+    ref = _text("pin", "ref", ref)
+    sha = _text("pin", "sha", sha)
+    if host is None:
+        raise PinRefused("pin", ifc.ARGUMENT_MISSING,
+                         "no code host to read the manifest from")
+    try:
+        imported = ledger.import_manifest(ledger.connection(), host, repo, ref,
+                                          sha)
+    except Exception as exc:                   # noqa: BLE001 - one named refusal
+        raise PinRefused("pin", getattr(exc, "code", None)
+                         or ifc.SCHEMA_REFUSED,
+                         "%s: %s" % (type(exc).__name__,
+                                     getattr(exc, "detail", None) or exc)
+                         ) from None
+    try:
+        raw = host.read_blob(sha, MANIFEST)
+        manifest = json.loads(raw.decode("utf-8")
+                              if isinstance(raw, (bytes, bytearray)) else raw)
+        rulings = register.import_rulings(manifest)
+    except Exception as exc:                   # noqa: BLE001 - one named refusal
+        raise PinRefused("pin", getattr(exc, "code", None)
+                         or ifc.SCHEMA_REFUSED,
+                         "the rulings of %s were not imported: %s: %s"
+                         % (sha, type(exc).__name__,
+                            getattr(exc, "detail", None) or exc)) from None
+    row = register.connection().execute(
+        "SELECT id, repo, ref, sha FROM g0_manifest ORDER BY rowid LIMIT 1"
+    ).fetchone()
+    return {"revision": sha,
+            "manifest": imported if isinstance(imported, dict) else {},
+            "rulings": len(rulings or ()),
+            "pin": dict(row) if row is not None else None}
+
+
+def _not_found(exc):
+    return bool(getattr(exc, "not_found", False)) or \
+        getattr(exc, "status", None) == 404
+
+
+def unpinned(host, ref):
+    """("held"|"free", detail): the base's manifest, when the store holds no pin."""
+    if host is None or not str(ref or "").strip():
+        return ("free", "the store holds no G0 pin and the target names no base "
+                        "ref to look for a manifest at")
+    try:
+        host.read_blob(str(ref), MANIFEST)
+    except Exception as exc:                   # noqa: BLE001 - absence or doubt
+        if _not_found(exc):
+            return ("free", "the store holds no G0 pin and %s holds no %s: no "
+                            "scope text was approved, and the store's rulings "
+                            "alone judge" % (ref, MANIFEST))
+        return ("held", "%s at %r cannot be read (%s): a store with no G0 pin "
+                        "cannot tell whether the base holds the owner's "
+                        "manifest" % (MANIFEST, ref,
+                                      getattr(exc, "code", None) or
+                                      type(exc).__name__))
+    return ("held", "%s at %r holds the owner's G0 manifest and the store holds "
+                    "no pin: the scopes are not approved here until the pin is "
+                    "imported (scripts/pin_g0.py)" % (MANIFEST, ref))
