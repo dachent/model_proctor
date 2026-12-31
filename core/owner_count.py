@@ -1793,8 +1793,9 @@ def _control_prompts(control_conn, session):
 
     The session's `trace.db` is the agent's; the record of what the governor sent
     is here. Returns how many prompt events the record holds for the session and
-    the prompts they name: one entry per prompt id, from its newest event, and an
-    id whose event names no text hash attributes nothing (R24).
+    the prompts they name: one entry per prompt id, from the host's own answer
+    that it was taken, and an id whose event names no text hash attributes
+    nothing (R24).
     """
     try:
         rows = control_conn.execute(
@@ -1813,7 +1814,7 @@ def _control_prompts(control_conn, session):
         events += 1
         prompt_id = str(body.get("prompt_id") or "")
         digest = body.get("text_sha256")
-        if not prompt_id or not digest:
+        if not prompt_id or not digest or body.get("state") != "sent":
             continue
         out[prompt_id] = {"id": prompt_id, "text_sha256": str(digest),
                           "session": session, "at": body.get("at")}
