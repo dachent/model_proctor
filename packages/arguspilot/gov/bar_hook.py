@@ -988,14 +988,21 @@ class Hook:
             entry["grant_expired"] = {
                 "grants": list(held.get("grants") or ()), "live": live}
         if approved:
+            grant_now = getattr(verdict, "grant", None)
+            if grant_now:
+                # AUT-1#2: the reliance is written BEFORE the spend, so a crash
+                # between the spend and the send is a state that still names its
+                # grant on the next tick — the spend alone would leave nothing.
+                self.reliance[(number, head)] = {
+                    "grants": [str(grant_now["grant_id"])], "ended": False}
+                self._save()
             attempt = approval.approve_one(
                 self._gated(), read_for, verdict, writer=self.writer,
                 outcome_path=self._outcome_path(), settle=self.settle,
                 account=self.account,
-                grant_register=self._register() if getattr(verdict, "grant", None)
-                else None)
+                grant_register=self._register() if grant_now else None)
             entry["attempt"] = attempt.as_dict()
-            if getattr(verdict, "grant", None):
+            if grant_now:
                 entry["grant"] = verdict.grant
             if live:
                 self.reliance[(number, head)] = {"grants": list(live),

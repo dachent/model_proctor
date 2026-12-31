@@ -71,9 +71,16 @@ def _unsafe(reason: str):
 
 
 def _is_link(path: Path) -> bool:
-    """A symlink or a junction at this very path — never through it (r81)."""
+    """A symlink or a junction at this very path — never through it (r81).
+
+    A path that is not there is not a link (the snapshot does not exist before
+    before_a takes it); a path that is there and cannot be read refuses, because
+    it cannot be cleared.
+    """
     try:
         status = os.lstat(str(path))
+    except FileNotFoundError:
+        return False
     except OSError as exc:
         _unsafe("a step cannot be read, so it cannot be cleared: %s (%s)"
                 % (path, exc))
