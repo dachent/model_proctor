@@ -12,7 +12,9 @@
         "python",
         "{repo}/core/gate_calibration.py",
         "--record",
-        "{tree}/calibration.json"
+        "{tree}/calibration.json",
+        "--base-dir",
+        "{repo}"
       ],
       "seed": {
         "files": {
@@ -23,8 +25,7 @@
       },
       "twin": {
         "files": {
-          "calibration.json": "[\n  {\n    \"gate\": \"manifest-shape\",\n    \"blocking\": true,\n    \"gate_file\": \"gate.txt\",\n    \"gate_digest\": \"832af4d8772b4ffbba5f3375709ad80b2b68bd61d62cc66ceb6727e87263ed50\",\n    \"samples\": [\n      {\n        \"artifact_id\": \"a-good\",\n        \"platform\": \"accepted\",\n        \"local\": \"accepted\",\n        \"source\": \"platform run 1\"\n      },\n      {\n        \"artifact_id\": \"a-bad\",\n        \"platform\": \"rejected\",\n        \"local\": \"rejected\",\n        \"source\": \"platform run 1\"\n      }\n    ]\n  }\n]",
-          "gate.txt": "the gate\n"
+          "calibration.json": "[\n  {\n    \"blocking\": true,\n    \"corpus\": \"docs/controls/calibration-corpus/cases.json\",\n    \"corpus_sha256\": \"17cb0ccc802c83d9e9847c09e80cc21e40ca358ba8a7dd6f65f23a1f2965e272\",\n    \"gate\": \"outbound-scan\",\n    \"gate_digest\": \"eb44486c8e7121ee47bc72eedf205ae70004a0203c4cf2047319788b650e728b\",\n    \"gate_file\": \"core/scan_engine.py\",\n    \"samples\": [\n      {\n        \"artifact_id\": \"clean-report\",\n        \"local\": \"accepted\",\n        \"platform\": \"accepted\",\n        \"source\": \"recorded: a clean status note the host's content filter accepts (invented body)\"\n      },\n      {\n        \"artifact_id\": \"clean-citation\",\n        \"local\": \"accepted\",\n        \"platform\": \"accepted\",\n        \"source\": \"recorded: a note citing a ticket key and a commit digest, both whole-token allow rules on the host (invented body)\"\n      },\n      {\n        \"artifact_id\": \"secret-aws\",\n        \"local\": \"rejected\",\n        \"platform\": \"rejected\",\n        \"source\": \"recorded: the host's content filter rejects a provider key id in a note (invented key shape, no real credential)\"\n      },\n      {\n        \"artifact_id\": \"secret-bearer\",\n        \"local\": \"rejected\",\n        \"platform\": \"rejected\",\n        \"source\": \"recorded: the host's content filter rejects a bearer token in a note (invented token)\"\n      },\n      {\n        \"artifact_id\": \"secret-assignment\",\n        \"local\": \"rejected\",\n        \"platform\": \"rejected\",\n        \"source\": \"recorded: the host's content filter rejects a key assigned to client_secret (an invented, low-entropy value: the assignment shape is what both sides refuse, and no key-shaped text is committed)\"\n      }\n    ]\n  }\n]\n"
         },
         "expect_exit": 0
       },
@@ -41,7 +42,9 @@
         "python",
         "{repo}/core/gate_calibration.py",
         "--record",
-        "{tree}/calibration.json"
+        "{tree}/calibration.json",
+        "--base-dir",
+        "{repo}"
       ],
       "seed": {
         "files": {
@@ -53,8 +56,7 @@
       },
       "twin": {
         "files": {
-          "calibration.json": "[\n  {\n    \"gate\": \"manifest-shape\",\n    \"blocking\": true,\n    \"gate_file\": \"gate.txt\",\n    \"gate_digest\": \"832af4d8772b4ffbba5f3375709ad80b2b68bd61d62cc66ceb6727e87263ed50\",\n    \"samples\": [\n      {\n        \"artifact_id\": \"a-good\",\n        \"platform\": \"accepted\",\n        \"local\": \"accepted\",\n        \"source\": \"platform run 1\"\n      },\n      {\n        \"artifact_id\": \"a-bad\",\n        \"platform\": \"rejected\",\n        \"local\": \"rejected\",\n        \"source\": \"platform run 1\"\n      }\n    ]\n  }\n]",
-          "gate.txt": "the gate\n"
+          "calibration.json": "[\n  {\n    \"blocking\": true,\n    \"corpus\": \"docs/controls/calibration-corpus/cases.json\",\n    \"corpus_sha256\": \"17cb0ccc802c83d9e9847c09e80cc21e40ca358ba8a7dd6f65f23a1f2965e272\",\n    \"gate\": \"outbound-scan\",\n    \"gate_digest\": \"eb44486c8e7121ee47bc72eedf205ae70004a0203c4cf2047319788b650e728b\",\n    \"gate_file\": \"core/scan_engine.py\",\n    \"samples\": [\n      {\n        \"artifact_id\": \"clean-report\",\n        \"local\": \"accepted\",\n        \"platform\": \"accepted\",\n        \"source\": \"recorded: a clean status note the host's content filter accepts (invented body)\"\n      },\n      {\n        \"artifact_id\": \"clean-citation\",\n        \"local\": \"accepted\",\n        \"platform\": \"accepted\",\n        \"source\": \"recorded: a note citing a ticket key and a commit digest, both whole-token allow rules on the host (invented body)\"\n      },\n      {\n        \"artifact_id\": \"secret-aws\",\n        \"local\": \"rejected\",\n        \"platform\": \"rejected\",\n        \"source\": \"recorded: the host's content filter rejects a provider key id in a note (invented key shape, no real credential)\"\n      },\n      {\n        \"artifact_id\": \"secret-bearer\",\n        \"local\": \"rejected\",\n        \"platform\": \"rejected\",\n        \"source\": \"recorded: the host's content filter rejects a bearer token in a note (invented token)\"\n      },\n      {\n        \"artifact_id\": \"secret-assignment\",\n        \"local\": \"rejected\",\n        \"platform\": \"rejected\",\n        \"source\": \"recorded: the host's content filter rejects a key assigned to client_secret (an invented, low-entropy value: the assignment shape is what both sides refuse, and no key-shaped text is committed)\"\n      }\n    ]\n  }\n]\n"
         },
         "expect_exit": 0
       },
@@ -71,7 +73,9 @@
         "python",
         "{repo}/core/gate_calibration.py",
         "--record",
-        "{tree}/calibration.json"
+        "{tree}/calibration.json",
+        "--base-dir",
+        "{repo}"
       ],
       "seed": {
         "files": {
@@ -83,8 +87,7 @@
       },
       "twin": {
         "files": {
-          "calibration.json": "[\n  {\n    \"gate\": \"manifest-shape\",\n    \"blocking\": true,\n    \"gate_file\": \"gate.txt\",\n    \"gate_digest\": \"832af4d8772b4ffbba5f3375709ad80b2b68bd61d62cc66ceb6727e87263ed50\",\n    \"samples\": [\n      {\n        \"artifact_id\": \"a-good\",\n        \"platform\": \"accepted\",\n        \"local\": \"accepted\",\n        \"source\": \"platform run 1\"\n      },\n      {\n        \"artifact_id\": \"a-bad\",\n        \"platform\": \"rejected\",\n        \"local\": \"rejected\",\n        \"source\": \"platform run 1\"\n      }\n    ]\n  }\n]",
-          "gate.txt": "the gate\n"
+          "calibration.json": "[\n  {\n    \"blocking\": true,\n    \"corpus\": \"docs/controls/calibration-corpus/cases.json\",\n    \"corpus_sha256\": \"17cb0ccc802c83d9e9847c09e80cc21e40ca358ba8a7dd6f65f23a1f2965e272\",\n    \"gate\": \"outbound-scan\",\n    \"gate_digest\": \"eb44486c8e7121ee47bc72eedf205ae70004a0203c4cf2047319788b650e728b\",\n    \"gate_file\": \"core/scan_engine.py\",\n    \"samples\": [\n      {\n        \"artifact_id\": \"clean-report\",\n        \"local\": \"accepted\",\n        \"platform\": \"accepted\",\n        \"source\": \"recorded: a clean status note the host's content filter accepts (invented body)\"\n      },\n      {\n        \"artifact_id\": \"clean-citation\",\n        \"local\": \"accepted\",\n        \"platform\": \"accepted\",\n        \"source\": \"recorded: a note citing a ticket key and a commit digest, both whole-token allow rules on the host (invented body)\"\n      },\n      {\n        \"artifact_id\": \"secret-aws\",\n        \"local\": \"rejected\",\n        \"platform\": \"rejected\",\n        \"source\": \"recorded: the host's content filter rejects a provider key id in a note (invented key shape, no real credential)\"\n      },\n      {\n        \"artifact_id\": \"secret-bearer\",\n        \"local\": \"rejected\",\n        \"platform\": \"rejected\",\n        \"source\": \"recorded: the host's content filter rejects a bearer token in a note (invented token)\"\n      },\n      {\n        \"artifact_id\": \"secret-assignment\",\n        \"local\": \"rejected\",\n        \"platform\": \"rejected\",\n        \"source\": \"recorded: the host's content filter rejects a key assigned to client_secret (an invented, low-entropy value: the assignment shape is what both sides refuse, and no key-shaped text is committed)\"\n      }\n    ]\n  }\n]\n"
         },
         "expect_exit": 0
       },
@@ -101,7 +104,9 @@
         "python",
         "{repo}/core/gate_calibration.py",
         "--record",
-        "{tree}/calibration.json"
+        "{tree}/calibration.json",
+        "--base-dir",
+        "{repo}"
       ],
       "seed": {
         "files": {
@@ -113,8 +118,7 @@
       },
       "twin": {
         "files": {
-          "calibration.json": "[\n  {\n    \"gate\": \"manifest-shape\",\n    \"blocking\": true,\n    \"gate_file\": \"gate.txt\",\n    \"gate_digest\": \"832af4d8772b4ffbba5f3375709ad80b2b68bd61d62cc66ceb6727e87263ed50\",\n    \"samples\": [\n      {\n        \"artifact_id\": \"a-good\",\n        \"platform\": \"accepted\",\n        \"local\": \"accepted\",\n        \"source\": \"platform run 1\"\n      },\n      {\n        \"artifact_id\": \"a-bad\",\n        \"platform\": \"rejected\",\n        \"local\": \"rejected\",\n        \"source\": \"platform run 1\"\n      }\n    ]\n  }\n]",
-          "gate.txt": "the gate\n"
+          "calibration.json": "[\n  {\n    \"blocking\": true,\n    \"corpus\": \"docs/controls/calibration-corpus/cases.json\",\n    \"corpus_sha256\": \"17cb0ccc802c83d9e9847c09e80cc21e40ca358ba8a7dd6f65f23a1f2965e272\",\n    \"gate\": \"outbound-scan\",\n    \"gate_digest\": \"eb44486c8e7121ee47bc72eedf205ae70004a0203c4cf2047319788b650e728b\",\n    \"gate_file\": \"core/scan_engine.py\",\n    \"samples\": [\n      {\n        \"artifact_id\": \"clean-report\",\n        \"local\": \"accepted\",\n        \"platform\": \"accepted\",\n        \"source\": \"recorded: a clean status note the host's content filter accepts (invented body)\"\n      },\n      {\n        \"artifact_id\": \"clean-citation\",\n        \"local\": \"accepted\",\n        \"platform\": \"accepted\",\n        \"source\": \"recorded: a note citing a ticket key and a commit digest, both whole-token allow rules on the host (invented body)\"\n      },\n      {\n        \"artifact_id\": \"secret-aws\",\n        \"local\": \"rejected\",\n        \"platform\": \"rejected\",\n        \"source\": \"recorded: the host's content filter rejects a provider key id in a note (invented key shape, no real credential)\"\n      },\n      {\n        \"artifact_id\": \"secret-bearer\",\n        \"local\": \"rejected\",\n        \"platform\": \"rejected\",\n        \"source\": \"recorded: the host's content filter rejects a bearer token in a note (invented token)\"\n      },\n      {\n        \"artifact_id\": \"secret-assignment\",\n        \"local\": \"rejected\",\n        \"platform\": \"rejected\",\n        \"source\": \"recorded: the host's content filter rejects a key assigned to client_secret (an invented, low-entropy value: the assignment shape is what both sides refuse, and no key-shaped text is committed)\"\n      }\n    ]\n  }\n]\n"
         },
         "expect_exit": 0
       },
@@ -131,7 +135,9 @@
         "python",
         "{repo}/core/gate_calibration.py",
         "--record",
-        "{tree}/calibration.json"
+        "{tree}/calibration.json",
+        "--base-dir",
+        "{repo}"
       ],
       "seed": {
         "files": {
@@ -142,8 +148,7 @@
       },
       "twin": {
         "files": {
-          "calibration.json": "[\n  {\n    \"gate\": \"manifest-shape\",\n    \"blocking\": true,\n    \"gate_file\": \"gate.txt\",\n    \"gate_digest\": \"832af4d8772b4ffbba5f3375709ad80b2b68bd61d62cc66ceb6727e87263ed50\",\n    \"samples\": [\n      {\n        \"artifact_id\": \"a-good\",\n        \"platform\": \"accepted\",\n        \"local\": \"accepted\",\n        \"source\": \"platform run 1\"\n      },\n      {\n        \"artifact_id\": \"a-bad\",\n        \"platform\": \"rejected\",\n        \"local\": \"rejected\",\n        \"source\": \"platform run 1\"\n      }\n    ]\n  }\n]",
-          "gate.txt": "the gate\n"
+          "calibration.json": "[\n  {\n    \"blocking\": true,\n    \"corpus\": \"docs/controls/calibration-corpus/cases.json\",\n    \"corpus_sha256\": \"17cb0ccc802c83d9e9847c09e80cc21e40ca358ba8a7dd6f65f23a1f2965e272\",\n    \"gate\": \"outbound-scan\",\n    \"gate_digest\": \"eb44486c8e7121ee47bc72eedf205ae70004a0203c4cf2047319788b650e728b\",\n    \"gate_file\": \"core/scan_engine.py\",\n    \"samples\": [\n      {\n        \"artifact_id\": \"clean-report\",\n        \"local\": \"accepted\",\n        \"platform\": \"accepted\",\n        \"source\": \"recorded: a clean status note the host's content filter accepts (invented body)\"\n      },\n      {\n        \"artifact_id\": \"clean-citation\",\n        \"local\": \"accepted\",\n        \"platform\": \"accepted\",\n        \"source\": \"recorded: a note citing a ticket key and a commit digest, both whole-token allow rules on the host (invented body)\"\n      },\n      {\n        \"artifact_id\": \"secret-aws\",\n        \"local\": \"rejected\",\n        \"platform\": \"rejected\",\n        \"source\": \"recorded: the host's content filter rejects a provider key id in a note (invented key shape, no real credential)\"\n      },\n      {\n        \"artifact_id\": \"secret-bearer\",\n        \"local\": \"rejected\",\n        \"platform\": \"rejected\",\n        \"source\": \"recorded: the host's content filter rejects a bearer token in a note (invented token)\"\n      },\n      {\n        \"artifact_id\": \"secret-assignment\",\n        \"local\": \"rejected\",\n        \"platform\": \"rejected\",\n        \"source\": \"recorded: the host's content filter rejects a key assigned to client_secret (an invented, low-entropy value: the assignment shape is what both sides refuse, and no key-shaped text is committed)\"\n      }\n    ]\n  }\n]\n"
         },
         "expect_exit": 0
       },
@@ -160,7 +165,9 @@
         "python",
         "{repo}/core/gate_calibration.py",
         "--record",
-        "{tree}/calibration.json"
+        "{tree}/calibration.json",
+        "--base-dir",
+        "{repo}"
       ],
       "seed": {
         "files": {
@@ -172,8 +179,7 @@
       },
       "twin": {
         "files": {
-          "calibration.json": "[\n  {\n    \"gate\": \"manifest-shape\",\n    \"blocking\": true,\n    \"gate_file\": \"gate.txt\",\n    \"gate_digest\": \"832af4d8772b4ffbba5f3375709ad80b2b68bd61d62cc66ceb6727e87263ed50\",\n    \"samples\": [\n      {\n        \"artifact_id\": \"a-good\",\n        \"platform\": \"accepted\",\n        \"local\": \"accepted\",\n        \"source\": \"platform run 1\"\n      },\n      {\n        \"artifact_id\": \"a-bad\",\n        \"platform\": \"rejected\",\n        \"local\": \"rejected\",\n        \"source\": \"platform run 1\"\n      }\n    ]\n  }\n]",
-          "gate.txt": "the gate\n"
+          "calibration.json": "[\n  {\n    \"blocking\": true,\n    \"corpus\": \"docs/controls/calibration-corpus/cases.json\",\n    \"corpus_sha256\": \"17cb0ccc802c83d9e9847c09e80cc21e40ca358ba8a7dd6f65f23a1f2965e272\",\n    \"gate\": \"outbound-scan\",\n    \"gate_digest\": \"eb44486c8e7121ee47bc72eedf205ae70004a0203c4cf2047319788b650e728b\",\n    \"gate_file\": \"core/scan_engine.py\",\n    \"samples\": [\n      {\n        \"artifact_id\": \"clean-report\",\n        \"local\": \"accepted\",\n        \"platform\": \"accepted\",\n        \"source\": \"recorded: a clean status note the host's content filter accepts (invented body)\"\n      },\n      {\n        \"artifact_id\": \"clean-citation\",\n        \"local\": \"accepted\",\n        \"platform\": \"accepted\",\n        \"source\": \"recorded: a note citing a ticket key and a commit digest, both whole-token allow rules on the host (invented body)\"\n      },\n      {\n        \"artifact_id\": \"secret-aws\",\n        \"local\": \"rejected\",\n        \"platform\": \"rejected\",\n        \"source\": \"recorded: the host's content filter rejects a provider key id in a note (invented key shape, no real credential)\"\n      },\n      {\n        \"artifact_id\": \"secret-bearer\",\n        \"local\": \"rejected\",\n        \"platform\": \"rejected\",\n        \"source\": \"recorded: the host's content filter rejects a bearer token in a note (invented token)\"\n      },\n      {\n        \"artifact_id\": \"secret-assignment\",\n        \"local\": \"rejected\",\n        \"platform\": \"rejected\",\n        \"source\": \"recorded: the host's content filter rejects a key assigned to client_secret (an invented, low-entropy value: the assignment shape is what both sides refuse, and no key-shaped text is committed)\"\n      }\n    ]\n  }\n]\n"
         },
         "expect_exit": 0
       },
@@ -190,7 +196,9 @@
         "python",
         "{repo}/core/gate_calibration.py",
         "--record",
-        "{tree}/calibration.json"
+        "{tree}/calibration.json",
+        "--base-dir",
+        "{repo}"
       ],
       "seed": {
         "files": {
@@ -201,8 +209,7 @@
       },
       "twin": {
         "files": {
-          "calibration.json": "[\n  {\n    \"gate\": \"manifest-shape\",\n    \"blocking\": true,\n    \"gate_file\": \"gate.txt\",\n    \"gate_digest\": \"832af4d8772b4ffbba5f3375709ad80b2b68bd61d62cc66ceb6727e87263ed50\",\n    \"samples\": [\n      {\n        \"artifact_id\": \"a-good\",\n        \"platform\": \"accepted\",\n        \"local\": \"accepted\",\n        \"source\": \"platform run 1\"\n      },\n      {\n        \"artifact_id\": \"a-bad\",\n        \"platform\": \"rejected\",\n        \"local\": \"rejected\",\n        \"source\": \"platform run 1\"\n      }\n    ]\n  }\n]",
-          "gate.txt": "the gate\n"
+          "calibration.json": "[\n  {\n    \"blocking\": true,\n    \"corpus\": \"docs/controls/calibration-corpus/cases.json\",\n    \"corpus_sha256\": \"17cb0ccc802c83d9e9847c09e80cc21e40ca358ba8a7dd6f65f23a1f2965e272\",\n    \"gate\": \"outbound-scan\",\n    \"gate_digest\": \"eb44486c8e7121ee47bc72eedf205ae70004a0203c4cf2047319788b650e728b\",\n    \"gate_file\": \"core/scan_engine.py\",\n    \"samples\": [\n      {\n        \"artifact_id\": \"clean-report\",\n        \"local\": \"accepted\",\n        \"platform\": \"accepted\",\n        \"source\": \"recorded: a clean status note the host's content filter accepts (invented body)\"\n      },\n      {\n        \"artifact_id\": \"clean-citation\",\n        \"local\": \"accepted\",\n        \"platform\": \"accepted\",\n        \"source\": \"recorded: a note citing a ticket key and a commit digest, both whole-token allow rules on the host (invented body)\"\n      },\n      {\n        \"artifact_id\": \"secret-aws\",\n        \"local\": \"rejected\",\n        \"platform\": \"rejected\",\n        \"source\": \"recorded: the host's content filter rejects a provider key id in a note (invented key shape, no real credential)\"\n      },\n      {\n        \"artifact_id\": \"secret-bearer\",\n        \"local\": \"rejected\",\n        \"platform\": \"rejected\",\n        \"source\": \"recorded: the host's content filter rejects a bearer token in a note (invented token)\"\n      },\n      {\n        \"artifact_id\": \"secret-assignment\",\n        \"local\": \"rejected\",\n        \"platform\": \"rejected\",\n        \"source\": \"recorded: the host's content filter rejects a key assigned to client_secret (an invented, low-entropy value: the assignment shape is what both sides refuse, and no key-shaped text is committed)\"\n      }\n    ]\n  }\n]\n"
         },
         "expect_exit": 0
       },

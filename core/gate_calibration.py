@@ -62,6 +62,60 @@ CONTROLS = (
 VERDICTS = ("accepted", "rejected")
 RECORD_FIELDS = ("gate", "blocking", "samples")
 SAMPLE_FIELDS = ("artifact_id", "platform", "local", "source")
+#: The calibration corpus (r49, CTL-6#1/#2): the record names it and its digest,
+#: and the checker runs the gate over it. One corpus, like the count corpus — a
+#: record over a corpus of its own proves nothing.
+CORPUS_SCHEMA = "bvh.calibration.cases/1"
+CORPUS_CASE_FIELDS = ("id", "gate", "file", "platform", "local_expected", "source")
+
+
+def measured_verdict(gate, body, spec):
+    """The shipped check's answer on one corpus case, as a verdict word.
+
+    One implementation, used by the builder (`scripts/build_calibration.py`) and
+    by the checker: the record's `local` column is never believed, it is compared
+    with this answer. A gate with no shipped check is refused, not calibrated.
+    """
+    if gate == "outbound-scan":
+        import scan_engine
+        policy = spec.get("policy") or {}
+        engine = scan_engine.Engine(policy)
+        answer = engine.scan("write", "calibration-case", body=body,
+                             policy=policy)
+        return "accepted" if getattr(answer, "allowed", None) is True else "rejected"
+    raise GateRefused("calibration_gate_unmeasurable",
+                      f"no shipped check is wired for the gate {gate!r}")
+
+
+def read_corpus(path):
+    """`(gates, cases)` of one calibration corpus, its bodies beside it."""
+    source = gate_base.Source("corpus", os.path.abspath(str(path)),
+                              kind="json-object")
+    document = gate_base.read_required([source]).value("corpus")
+    if not isinstance(document, dict) or document.get("schema") != CORPUS_SCHEMA:
+        raise GateRefused("calibration_corpus_unreadable",
+                          f"{path}: not a {CORPUS_SCHEMA} document")
+    gates, cases = document.get("gates"), document.get("cases")
+    if not isinstance(gates, dict) or not isinstance(cases, list):
+        raise GateRefused("calibration_corpus_unreadable",
+                          f"{path}: gates and cases are the corpus")
+    for name, gate in gates.items():
+        if not isinstance(gate, dict) or not isinstance(gate.get("file"), str) \
+                or not gate["file"]:
+            raise GateRefused("calibration_corpus_unreadable",
+                              f"{path}: gate {name!r} names no file")
+    for case in cases:
+        if not isinstance(case, dict) or any(
+                not isinstance(case.get(name), str) or not case.get(name).strip()
+                for name in CORPUS_CASE_FIELDS):
+            raise GateRefused("calibration_corpus_unreadable",
+                              f"{path}: a case names none of {CORPUS_CASE_FIELDS}")
+        if case["platform"] not in VERDICTS or \
+                case["local_expected"] not in VERDICTS:
+            raise GateRefused("calibration_corpus_unreadable",
+                              f"{path}: {case['id']!r} carries a verdict outside "
+                              f"{list(VERDICTS)}")
+    return gates, cases
 
 
 class GateRefused(RuntimeError):
@@ -190,6 +244,77 @@ def evaluate(record, base_dir=None):
                 "code": "gate_changed_since_calibration",
                 "detail": f"{gate_file} is {actual}, the record names {gate_digest}",
                 "counts": counts}
+    # r49 (CTL-6#1/#2): the local column is measured, not believed. The gate is
+    # run over the corpus the record names and its digest is checked, and the
+    # platform's verdict must be the corpus's, with the corpus's stated source.
+    unbound = {"gate": gate, "blocking": True, "calibrated": False,
+               "counts": counts}
+    corpus_field = record.get("corpus")
+    corpus_digest = record.get("corpus_sha256")
+    if not isinstance(corpus_field, str) or not corpus_field.strip() or \
+            not isinstance(corpus_digest, str) or not corpus_digest.strip():
+        return dict(unbound, code="calibration_corpus_unbound",
+                    detail="the record names no corpus and no corpus digest: the "
+                           "local verdict would not be measured")
+    corpus_path = corpus_field if os.path.isabs(corpus_field) else os.path.join(
+        base, *corpus_field.split("/"))
+    try:
+        raw = gate_base.read_required([gate_base.Source(
+            "corpus", os.path.abspath(corpus_path), kind="bytes")]).value("corpus")
+    except gate_base.InputRefused as exc:
+        return dict(unbound, code="calibration_corpus_unreadable",
+                    detail=f"the corpus cannot be read: {exc.code}")
+    digest = hashlib.sha256(raw.replace(b"\r\n", b"\n")).hexdigest()
+    if digest != corpus_digest:
+        return dict(unbound, code="calibration_corpus_changed",
+                    detail=f"{corpus_field} is {digest}, the record names "
+                           f"{corpus_digest}")
+    try:
+        gates, cases = read_corpus(corpus_path)
+    except GateRefused as exc:
+        return dict(unbound, code=exc.code, detail=exc.detail)
+    spec = gates.get(gate)
+    if not isinstance(spec, dict) or spec.get("file") != gate_file:
+        return dict(unbound, code="calibration_gate_unbound",
+                    detail=f"the corpus states no gate {gate!r} over {gate_file}")
+    held = {one["artifact_id"]: one for one in samples}
+    folder = os.path.dirname(os.path.abspath(corpus_path))
+    for case in [one for one in cases if one["gate"] == gate]:
+        one = held.pop(case["id"], None)
+        if one is None:
+            return dict(unbound, code="calibration_unmeasured_sample",
+                        detail=f"the corpus states the case {case['id']!r} the "
+                               f"record does not")
+        if one["platform"] != case["platform"]:
+            return dict(unbound, code="calibration_platform_verdict",
+                        detail=f"{case['id']}: the platform's verdict is the "
+                               f"corpus's {case['platform']!r}, not "
+                               f"{one['platform']!r}")
+        if one["source"] != case["source"]:
+            return dict(unbound, code="calibration_platform_source",
+                        detail=f"{case['id']}: the source is not the corpus's "
+                               f"stated one")
+        try:
+            with open(os.path.join(folder, *case["file"].split("/")), "r",
+                      encoding="utf-8", newline="") as handle:
+                body = handle.read()
+        except (OSError, UnicodeDecodeError) as exc:
+            return dict(unbound, code="calibration_corpus_unreadable",
+                        detail=f"{case['file']} cannot be read: "
+                               f"{type(exc).__name__}")
+        try:
+            measured = measured_verdict(gate, body, spec)
+        except GateRefused as exc:
+            return dict(unbound, code=exc.code, detail=exc.detail)
+        if measured != case["local_expected"]:
+            return dict(unbound, code="calibration_input_drift",
+                        detail=f"{case['id']}: the corpus fixes "
+                               f"{case['local_expected']!r}; the gate answers "
+                               f"{measured!r}")
+    if held:
+        return dict(unbound, code="calibration_unmeasured_sample",
+                    detail="the record holds sample(s) the corpus does not state: "
+                           + ", ".join(sorted(held)))
     return {"gate": gate, "blocking": True, "calibrated": True, "code": None,
             "detail": "", "counts": counts}
 
