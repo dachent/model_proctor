@@ -222,7 +222,7 @@ class ParentLookup(Base):
         self.assertEqual(self.row("sid-gc0")["parent_sid"], "sid-c0",
                          self.rows())
 
-    def test_a_shared_name_is_not_guessed_and_the_id_resolves_it(self):
+    def test_a_shared_name_is_not_guessed(self):
         for sid, name in (("sid-p1", ">> s2/alpha"),
                           ("sid-ch1", ">> >> s2/alpha"),
                           ("sid-ch2", ">> >> s2/alpha"),
