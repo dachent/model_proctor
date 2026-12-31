@@ -822,9 +822,20 @@ def submit(state_root, verb, *, sid=DEFAULT_SID, scope=None, ticket=None,
     if verb not in SPOOL_VERBS:
         raise OpsRefused("submit", "request_invalid",
                          "%r is not a spool verb" % (verb,))
+    payload = dict(payload or ())
+    # A-4: the command refuses an empty argument itself, before the request is
+    # written: a caller that checks the exit code must not see success for a
+    # request the tick can only refuse later
+    needed = {"relay": ("ruling", "seq", "text"),
+              "resolve": ("conflict", "holds", "source", "reason"),
+              "watch": ("deadline",)}.get(verb, ())
+    missing = [name for name in needed
+               if payload.get(name) in (None, "") or not str(payload.get(name)).strip()]
+    if missing:
+        raise OpsRefused("submit", "argument_missing",
+                         "a %s request needs %s" % (verb, ", ".join(missing)))
     root = _state(state_root)
     spool = Path(spool_root) if spool_root else root / "spool"
-    payload = dict(payload or ())
     if scope:
         payload["scope"] = scope
     request = _request(verb, sid=sid, ticket=ticket, payload=payload,

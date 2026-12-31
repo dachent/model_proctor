@@ -691,6 +691,7 @@ def tick(governor, report, comparison, at=None):
         body["state"] = "paused"
         return body
     active_now = hold_eval.active(governor.register())
+    _page_unclaimed_conflicts(governor, report, stamp)
     ok, idle = _guarded("idle slots", _release_idle, governor, good, views)
     body["idle"] = idle if ok else idle.as_dict()
     if not ok:
@@ -750,6 +751,43 @@ def tick(governor, report, comparison, at=None):
         # "ok" beside a leaked lease is the fault the lead's run found once
         body["state"] = "named"
     return body
+
+
+def _page_unclaimed_conflicts(governor, report, at):
+    """AUT-2 R23: a conflict on a ruling no ticket names is paged once.
+
+    The brake reads a ticket's own ruling; a ruling that names no ticket (or is
+    of another kind) is no ticket's brake, so its conflict is named here, once
+    per (ruling, conflict) — never swallowed and never one page per tick.
+    """
+    import owner_lines
+    try:
+        register = governor.register()
+        conflicts = list(register.conflicts(open_only=True) or ())
+        if not conflicts:
+            return
+        rows = register.connection().execute(
+            "SELECT id, text FROM rulings").fetchall()
+    except Exception:                          # noqa: BLE001 - unreadable, named
+        return
+    named = set()
+    for row in rows:
+        acts = [one for one in owner_lines.acts_in_text(str(row["text"] or ""))
+                if one.kind == "SCOPE" and one.ticket]
+        if acts:
+            named.add(str(row["id"]))
+    for one in conflicts:
+        if not isinstance(one, dict):
+            continue
+        ruling = str(one.get("ruling_claimed") or "")
+        if ruling in named:
+            continue
+        page_condition(
+            governor, report, "relay_conflict_unclaimed",
+            [("ruling", ruling), ("conflict", str(one.get("id") or ""))],
+            "Ruling %r is passed on by two relays that differ, and no ticket "
+            "names it: the conflict is held and named once (AUT-2 R23)."
+            % (ruling,), at)
 
 
 def _said_something(body):

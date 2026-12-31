@@ -60,24 +60,95 @@ def handler(governor, report=None, at=None):
             session_name=str(payload.get("session_name") or request.sid),
             seq=seq, ruling_claimed=ruling.strip(), text=text,
             text_hash="")
-        stored = governor.register().record_relay(relay)
+        try:
+            stored = governor.register().record_relay(relay)
+        except ifc.InterfaceRefused as exc:
+            # A-5: a replay of the same relay (same session, sequence and words)
+            # answers success -- the row it already wrote is the answer
+            if getattr(exc, "code", None) != ifc.DUPLICATE_EVENT:
+                raise
+            replay = _same_relay(governor, request.sid, seq, text)
+            if replay is None:
+                raise
+            return {"verb": VERB, "request_id": request.request_id,
+                    "relay": replay, "session": request.sid, "seq": seq,
+                    "ruling": ruling.strip(), "replay": True}
         return {"verb": VERB, "request_id": request.request_id,
                 "relay": stored.relay_id, "session": stored.session_id,
                 "seq": stored.seq, "ruling": stored.ruling_claimed}
     return apply
 
 
+def _same_relay(governor, sid, seq, text):
+    """The stored relay id when it carries the same words, else None."""
+    try:
+        register = governor.register()
+        row = register.connection().execute(
+            "SELECT id, text_hash FROM relays WHERE session_id=? AND seq=?",
+            (sid, seq)).fetchone()
+        import ledger as ledger_module
+        digest = ledger_module.text_hash(text)
+    except Exception:                          # noqa: BLE001 - no row, no replay
+        return None
+    if row is None or row["text_hash"] != digest:
+        return None
+    return str(row["id"])
+
+
+def _ruling_ticket(register, ruling):
+    """The ticket the ruling's own SCOPE line names, or None."""
+    import owner_lines
+    try:
+        row = register.connection().execute(
+            "SELECT text FROM rulings WHERE id=?", (ruling,)).fetchone()
+    except Exception:                          # noqa: BLE001 - no reading, no name
+        return None
+    if row is None or not row["text"]:
+        return None
+    acts = [one for one in owner_lines.acts_in_text(str(row["text"]))
+            if one.kind == "SCOPE" and one.ticket]
+    return acts[0].ticket if acts else None
+
+
 def resolve(governor, report=None, at=None):
-    """The spool verb `resolve`: the owner's own word ends one relay conflict."""
+    """The spool verb `resolve`: the **owner's own comment** ends one conflict.
+
+    A-1: the source is read from the tracker at the moment of the act, through
+    the owner channel's one guard (`owner_channel.owner_source`): it exists, it
+    is on the ticket the ruling names (or the project's own page ticket), its
+    author is the project's owner account, and it names the conflict or the
+    ruling. A thread that cannot be read holds the conflict, named.
+    """
     def apply(conn, ledger, request):
+        import owner_channel
         payload = _payload(request)
-        body = governor.register().resolve_conflict(
-            conflict_id=str(payload.get("conflict") or ""),
-            holding_relay_id=str(payload.get("holds") or ""),
-            source_id=str(payload.get("source") or ""),
-            reason=str(payload.get("reason") or ""))
+        conflict_id = str(payload.get("conflict") or "")
+        holds = str(payload.get("holds") or "")
+        source = str(payload.get("source") or "")
+        reason = str(payload.get("reason") or "")
+        register = governor.register()
+        row = conn.execute("SELECT ruling_claimed FROM relay_conflicts WHERE id=?",
+                           (conflict_id,)).fetchone()
+        if row is None:
+            raise ifc.InterfaceRefused(
+                CALL, RESOLVE, ifc.ARGUMENT_MISSING,
+                "no relay conflict %r is on the ledger" % conflict_id)
+        ruling = str(row["ruling_claimed"] or "")
+        ticket = (_ruling_ticket(register, ruling)
+                  or str(getattr(governor, "config", {}).get("page_ticket") or ""))
+        comment = owner_channel.owner_source(governor, source, ticket=ticket,
+                                             names=(conflict_id, ruling))
+        if comment is None:
+            raise ifc.InterfaceRefused(
+                CALL, RESOLVE, ifc.ADAPTER_UNKNOWN,
+                "the owner's comments on %s cannot be read, so %s stays open"
+                % (ticket or "the project", conflict_id))
+        body = register.resolve_conflict(
+            conflict_id=conflict_id, holding_relay_id=holds,
+            source_id=source, reason=reason)
         return {"verb": RESOLVE, "request_id": request.request_id,
                 "conflict": body.get("id") if isinstance(body, dict) else None,
                 "state": body.get("state") if isinstance(body, dict) else None,
-                "holds": body.get("holds_relay") if isinstance(body, dict) else None}
+                "holds": body.get("holds_relay") if isinstance(body, dict) else None,
+                "comment": str(getattr(comment, "comment_id", ""))}
     return apply

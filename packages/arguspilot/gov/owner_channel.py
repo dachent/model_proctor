@@ -65,7 +65,10 @@ STATED = "stated, not proven, under one login"
 ACTS = {
     "GO": ("hold", "ask", "pr"),
     "LAND": ("hold", "ask", "pr"),
-    "SCOPE": ("ask", "pr"),
+    # AUT-4/AUT-2: the owner's scope word (and its withdrawal) is about the
+    # TICKET, so it can answer any item that stands on it -- a hold included
+    "SCOPE": ("hold", "ask", "pr"),
+    "WITHDRAW": ("hold", "ask", "pr"),
     "WAIVE": ("ask", "pr"),
     "DONE": ("ask", "pr"),
     "CLOSE": ("incident",),
@@ -334,6 +337,73 @@ def owner_comments(governor, ticket):
             continue
         out.append(comment)
     return out
+
+
+def owner_source(governor, source_id, *, ticket, names=()):
+    """The owner's own comment `source_id` names, read from the tracker **now**.
+
+    ONE guard for every act that rests on an owner source (AUT-2, J-b's operator
+    acts call it next): the comment exists on `ticket`, its author is the
+    account the project config names as the tracker's owner (and the channel is
+    not shared with the governor), it is never the governor's own words, and its
+    text names one of `names` — the conflict, the ruling. A deterministic fault
+    is refused by name; a thread that cannot be read returns `None` and the act
+    is held (unreadable is never "not there", and never a pass).
+
+    Signature: `owner_source(governor, source_id, *, ticket, names=())`.
+    """
+    _text = str(source_id or "")
+    wanted = _text.rsplit(":", 1)[-1] if ":" in _text else ""
+    if not COMMENT_ID.fullmatch(wanted or ""):
+        raise ifc.InterfaceRefused(
+            INTERFACE, "owner_source", ifc.ARGUMENT_MISSING,
+            "%r is not a platform comment id (`<host>:comment:<positive id>`)"
+            % (source_id,))
+    ticket = str(ticket or "").strip()
+    if not ticket:
+        raise ifc.InterfaceRefused(
+            INTERFACE, "owner_source", ifc.ARGUMENT_MISSING,
+            "an owner source is read on the ticket the act names")
+    tracker_owner = accounts(governor)[0]
+    if not tracker_owner:
+        raise ifc.InterfaceRefused(
+            INTERFACE, "owner_source", ifc.ADAPTER_REFUSED,
+            "the project names no tracker owner account, so no comment can be "
+            "the owner's")
+    if channel_state(governor, "tracker") != "ok":
+        raise ifc.InterfaceRefused(
+            INTERFACE, "owner_source", ifc.ADAPTER_REFUSED,
+            "the tracker channel is not a separate owner login, so a comment "
+            "cannot be shown to be the owner's")
+    own = _own_comments(governor)
+    try:
+        comments = list(governor.tracker.read_comments(ticket) or ())
+    except Exception:                          # noqa: BLE001 - unreadable: held
+        return None
+    found = [one for one in comments
+             if str(getattr(one, "comment_id", "")) == wanted]
+    if not found:
+        raise ifc.InterfaceRefused(
+            INTERFACE, "owner_source", ifc.KEY_LOOKUP_MISSING,
+            "there is no comment %s on %s" % (wanted, ticket))
+    comment = found[0]
+    if _is_ours(comment, own):
+        raise ifc.InterfaceRefused(
+            INTERFACE, "owner_source", ifc.TRANSCRIPT_NOT_APPROVAL,
+            "comment %s is the governor's own words, not the owner's" % wanted)
+    if str(getattr(comment, "author_id", "") or "") != tracker_owner:
+        raise ifc.InterfaceRefused(
+            INTERFACE, "owner_source", ifc.TRANSCRIPT_NOT_APPROVAL,
+            "comment %s was written by %r, not by the project's owner account"
+            % (wanted, getattr(comment, "author_id", "")))
+    body = str(getattr(comment, "body", "") or "")
+    wanted_names = [str(one) for one in names if one]
+    if wanted_names and not any(name in body for name in wanted_names):
+        raise ifc.InterfaceRefused(
+            INTERFACE, "owner_source", ifc.REQUEST_INVALID,
+            "comment %s names none of %s"
+            % (wanted, ", ".join(sorted(wanted_names))))
+    return comment
 
 
 def source_of(governor, comment_id, channel="tracker"):
@@ -905,6 +975,14 @@ def _answers(act, item):
     return True
 
 
+def _scope_line(act):
+    """The owner's SCOPE/WITHDRAW act as the line `closure_scope` reads."""
+    key = str(getattr(act, "ticket", "") or "")
+    if str(getattr(act, "kind", "")) == "WITHDRAW":
+        return "WITHDRAW SCOPE %s" % key
+    return "SCOPE %s: %s" % (key, str(getattr(act, "value", "") or ""))
+
+
 def _expiry(at):
     stamp = at if isinstance(at, datetime) else None
     if stamp is None:
@@ -920,15 +998,32 @@ def _expiry(at):
 def _apply(governor, act, item, comment, owner, at):
     """One act, one record, with the comment id as the source."""
     channel = item.get("channel") or "tracker"
+    # AUT-4/AUT-2: the owner's SCOPE (or WITHDRAW SCOPE) act is the ticket's
+    # scope ruling whatever item carried it -- a hold it answered is released
+    # AND the ruling is written, in the wording `closure_scope` reads
+    scope_done = None
+    if act.kind in ("SCOPE", "WITHDRAW"):
+        source = source_of(governor, comment.comment_id, channel)
+        register = grant_register.AuthorityRegister(governor.store())
+        text = _scope_line(act)
+        ruling = register.record_ruling(ifc.Ruling(
+            ruling_id="ruling-" + str(comment.comment_id), kind="scope",
+            text=text, text_hash=_hash(text), source_id=source,
+            author_kind="owner"))
+        scope_done = {"scope_ruling": ruling.ruling_id,
+                      "scope_text": text}
     if item["kind"] == "hold":
         source = source_of(governor, comment.comment_id, channel)
         register = grant_register.AuthorityRegister(governor.store())
         released = register.release_hold(
             item["hold"].hold_id,
             "the owner's %s line, %s" % (act.kind, STATED), source)
-        return {"done": "hold_released", "hold": item["hold"].hold_id,
+        done = {"done": "hold_released", "hold": item["hold"].hold_id,
                 "state": getattr(released, "state", "released"),
                 "source": source}
+        if scope_done:
+            done.update(scope_done)
+        return done
     if item["kind"] == "incident":
         import incident_close
         closed = incident_close.close_one(
@@ -949,7 +1044,9 @@ def _apply(governor, act, item, comment, owner, at):
         action = "done:%s:%s" % (act.ticket, record[:12])
     done = {"scope": scope, "source": source, "via": item["kind"],
             "item": item["id"], "action": action}
-    if item["kind"] in ("ask", "pr") or act.kind in GRANTS:
+    if scope_done:
+        done.update(done="ruling", state="scope", **scope_done)
+    elif item["kind"] in ("ask", "pr") or act.kind in GRANTS:
         grant = register.record_grant(ifc.Grant(
             grant_id="grant-" + str(comment.comment_id), scope=scope,
             state="pending", source_id=source, source_kind="owner_comment",
