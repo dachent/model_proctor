@@ -66,6 +66,15 @@ SHORT_SHA = re.compile(r"^[0-9a-f]{12,39}$")
 #: a commit's own name and one path segment is all it needs (r47). Any other
 #: revision is a branch or tag and is resolved to its commit before the read.
 COMMIT_NAME = re.compile(r"^[0-9a-f]{7,40}$")
+#: One branch spelling, the one both platforms key their branches by: a ref
+#: written `refs/heads/main` is the branch `main` (M-8).
+HEADS = "refs/heads/"
+
+
+def _plain(ref):
+    """`refs/heads/<name>` -> `<name>`; anything else unchanged."""
+    text = str(ref)
+    return text[len(HEADS):] if text.startswith(HEADS) else text
 #: The bar's findings key: an approval's key and its grammar live in
 #: `approval.KEY_SHAPE` (one shape, minted there and parsed here).
 #: A findings list's key: the pull request, the head, and -- since r20 (7d) --
@@ -320,9 +329,8 @@ def iso_at(value):
 
 
 def _branch(ref):
-
     """One path segment for a branch: `integration/s1` is one ref, not two."""
-    return quote(str(ref), safe="")
+    return quote(_plain(ref), safe="")
 
 
 def _link_next(answer):
@@ -816,7 +824,7 @@ class GitHubHost(RestHost):
         rev = _text(rev, "read_blob", "rev")
         path = _text(path, "read_blob", "path")
         answer = self.call("GET", self._path("/contents/%s?ref=%s"
-                                             % (quote(path), quote(rev))),
+                                             % (quote(path), quote(_plain(rev)))),
                            accept="application/vnd.github.raw",
                            call="read_blob")
         return getattr(answer, "body", b"") or b""
@@ -826,7 +834,7 @@ class GitHubHost(RestHost):
         ref = _text(ref, "first_commit_with_path", "ref")
         path = _text(path, "first_commit_with_path", "path")
         rows = self.pages(self._path("/commits?sha=%s&path=%s&per_page=100"
-                                     % (quote(ref), quote(path))),
+                                     % (quote(_plain(ref)), quote(path))),
                           call="first_commit_with_path")
         return self._first_of(rows, ref, path)
 
@@ -1846,7 +1854,33 @@ class BitbucketHost(RestHost):
         rows = self.pages("%s/commits/%s?path=%s&pagelen=100"
                           % (self.api, quote(commit), quote(path)),
                           call="first_commit_with_path")
-        return self._first_of(rows, ref, path)
+        return self._first_holding(rows, ref, path)
+
+    def _first_holding(self, rows, ref, path):
+        """The oldest row whose own tree holds `path` (M-8).
+
+        Bitbucket's `/commits/{rev}?path=` follows a rename: its last row can be
+        the commit *before* the path got its name, whose tree does not carry it.
+        The commit the pin needs is the oldest row whose tree holds the path
+        now. A 404 moves to the next row; any other failure is doubt and
+        travels (never a guessed commit).
+        """
+        rows = [one for one in rows if isinstance(one, dict)]
+        for row in reversed(rows):
+            sha = str(row.get("hash") or row.get("sha") or "")
+            if re.fullmatch(r"[0-9a-f]{40}", sha) is None:
+                _refuse("first_commit_with_path", ifc.ADAPTER_UNKNOWN,
+                        "the host states no full commit for %r" % (ref,))
+            try:
+                self.read_blob(sha, path)
+            except Exception as exc:           # noqa: BLE001 - a 404 moves on
+                if getattr(exc, "not_found", False) or \
+                        getattr(exc, "status", None) == 404:
+                    continue
+                raise
+            return FirstCommit(sha, _stated_pusher(row))
+        raise NotThere("first_commit_with_path",
+                       "%r holds no commit with %s" % (ref, path))
 
     def compare(self, base_ref, head_ref):
         base_ref = _text(base_ref, "compare", "base_ref")

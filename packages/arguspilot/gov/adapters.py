@@ -170,6 +170,13 @@ def build(family, *, conn=None, leases=None, config=None, wait=None):
                       wait=wait, options=options)
 
 
+def _platform_repo(transport):
+    """The repository slug a recorded platform states (its own, never a constant)."""
+    state = getattr(transport, "state", None)
+    slug = str(getattr(state, "repo", "") or "").strip()
+    return slug or "example/repo"
+
+
 def code_host(config, options=None):
     """The family's code host alone: the G0 pin's reader (AUT-2 R21, R24).
 
@@ -195,7 +202,8 @@ def code_host(config, options=None):
             from bar import hosts as hosts_module
             transport = platform_double.github_in_file(
                 os.path.abspath(str(code_path)))
-            host = hosts_module.GitHubHost(transport, platform_double.REPO,
+            # M-8: the recorded platform's own repository slug, never a constant
+            host = hosts_module.GitHubHost(transport, _platform_repo(transport),
                                            principal=platform_double.APP)
         return host
     if not isinstance(family, str) or family not in TABLE:
@@ -322,7 +330,8 @@ def _fake(*, conn=None, leases=None, config=None, wait=None):
         import hosts as hosts_module
         transport = platform_double.github_in_file(
             os.path.abspath(str(code_path)))
-        host = hosts_module.GitHubHost(transport, platform_double.REPO,
+        # M-8: the recorded platform's own repository slug, never a constant
+        host = hosts_module.GitHubHost(transport, _platform_repo(transport),
                                        principal=platform_double.APP)
     return Adapters("fake", tracker, host, adapter)
 

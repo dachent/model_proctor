@@ -403,5 +403,74 @@ class M7Restore(CommandBase):
         self.assertEqual(imports, 0)
 
 
+class RenamedBitbucket:
+    """Bitbucket's path history follows a rename: the oldest row predates it."""
+
+    def __init__(self, rows, blobs, branch="main"):
+        self.rows = list(rows)
+        self.blobs = dict(blobs)
+        self.branch = branch
+
+    def __call__(self, method, url, headers, payload):
+        import hosts
+        parsed = __import__("urllib.parse", fromlist=["urlparse"]).urlparse(url)
+        path = parsed.path
+        if "/refs/branches/" in path:
+            name = path.split("/refs/branches/", 1)[1]
+            if name == self.branch:
+                return hosts.Reply(200, json.dumps(
+                    {"target": {"hash": self.rows[0]}}).encode("utf-8"))
+            return hosts.Reply(404, b"{}")
+        if "/commits/" in path and "path=" in parsed.query:
+            body = {"values": [{"hash": one, "message": "a commit"}
+                               for one in self.rows]}
+            return hosts.Reply(200, json.dumps(body).encode("utf-8"))
+        if "/src/" in path:
+            rest = path.split("/src/", 1)[1]
+            sha, _, rel = rest.partition("/")
+            body = self.blobs.get((sha, rel))
+            if body is None:
+                return hosts.Reply(404, b"{}")
+            return hosts.Reply(200, body)
+        return hosts.Reply(404, b"{}")
+
+
+class M8Hosts(CommandBase):
+    """M-8: a renamed history, `refs/heads/`, and the adapter's own repository."""
+
+    C1 = adapter_doubles.sha_of("the commit that added the draft")
+    C2 = adapter_doubles.sha_of("the commit that renamed the draft")
+
+    def test_bitbuckets_renamed_history_names_the_commit_holding_the_manifest(self):
+        import hosts
+        raw = b'{"schema": "bvh.g0/1"}'
+        transport = RenamedBitbucket([self.C2, self.C1],
+                                     {(self.C2, MANIFEST): raw,
+                                      (self.C1, "draft.json"): raw})
+        host = hosts.BitbucketHost(transport, REPO, principal="gov-bot")
+        first = host.first_commit_with_path("main", MANIFEST)
+        self.assertEqual(first.sha, self.C2)
+
+    def test_the_refs_heads_spelling_is_the_branch_on_both_hosts(self):
+        import hosts
+        github = hosts.GitHubHost(platform_double.github(self.state_doc), REPO)
+        self.assertEqual(github.first_commit_with_path("refs/heads/main",
+                                                       MANIFEST).sha, G0)
+        raw = b'{"schema": "bvh.g0/1"}'
+        transport = RenamedBitbucket([G0], {(G0, MANIFEST): raw})
+        bitbucket = hosts.BitbucketHost(transport, REPO, principal="gov-bot")
+        self.assertEqual(
+            bitbucket.first_commit_with_path("refs/heads/main", MANIFEST).sha,
+            G0)
+
+    def test_the_fake_code_host_reads_the_platforms_own_repository(self):
+        self.state_doc.repo = "acme/other"
+        platform_double.save(self.state_doc, self.platform)
+        code, record = self.run_pin("--repo", "acme/other")
+        self.assertEqual(code, 0, record)
+        self.assertEqual(record["pin"]["repo"], "acme/other", record)
+        self.assertEqual(self.rows()[0], [("acme/other", "main", G0)])
+
+
 if __name__ == "__main__":
     unittest.main()
