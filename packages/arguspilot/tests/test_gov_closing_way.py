@@ -750,7 +750,11 @@ class AskedAgain(ClosingBase):
         third = self.tick(governor)
         row = self.row(third)
         self.assertEqual(row["state"], "asked", third.closing)
-        self.assertEqual(row["record"], record, row)
+        # S4-O10 (r28): the text changed after the first record was issued, so
+        # that record was cleared (plan 143) and it stays cleared; the question
+        # is asked again with a **new** record, and the old line does not count
+        self.assertNotEqual(row["record"], record, row)
+        self.assertNotEqual(row["record"], "", row)
         self.assertNotEqual(row["ask"], "already", row)
         # a second question: two distinct governor questions, the first not resent
         questions = [one for one in self.comments(governor, MINE)
@@ -765,17 +769,19 @@ class AskedAgain(ClosingBase):
         withdrawn = [body for body in bodies
                      if body.get("state") == "withdrawn"]
         self.assertEqual([body.get("occurrence") for body in asked_rows],
-                         [1, 2], bodies)
+                         [1, 1], bodies)
         self.assertEqual([body.get("state") for body in asked_rows],
                          ["open", "open"], bodies)
         self.assertEqual([body.get("occurrence") for body in withdrawn],
                          [1], bodies)
-        # the line written before the withdrawal does not count for this question
+        # the line written before the withdrawal does not count for this
+        # question: it names the record that was cleared
         fourth = self.tick(governor)
         self.assertEqual(self.row(fourth)["state"], "asked", fourth.closing)
         self.assertEqual(self.ticket_state(), "INTEGRATE")
-        # the owner answers the second question: it closes
-        self.answer(governor, done_ask.done_line(TICKET, record), comment_id=6002)
+        # the owner answers the second question -- its own record -- and it closes
+        self.answer(governor, done_ask.done_line(TICKET, row["record"]),
+                    comment_id=6002)
         fifth = self.tick(governor)
         self.assertEqual(self.row(fifth)["state"], "done", fifth.closing)
         self.assertEqual(self.ticket_state(), "DONE")
