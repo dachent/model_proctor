@@ -8,8 +8,9 @@ tracker answers it, the published plan (its locator and digest, and its **full
 text** in a file beside the order, read back with the digest compared), the
 working folder and branch, the integration branch the PR goes to, the assignment
 the run was minted under and the exact shipped command that verifies it, the
-shipped commands for tests, where a child session is asked for, the Done ask,
-and the rules that hold the lane.
+shipped commands for tests, the owner's current directives (by their register
+ids, so the lane reads the words the write-back made), where a child session is
+asked for, the Done ask, and the rules that hold the lane.
 
 Every line comes from a fact the governor already holds: the ledger's current
 plan, the tracker's own ticket read, the `assignment_start` event `gov/mint.py`
@@ -330,8 +331,17 @@ def check(governor, target, plan=None, run=None):
         done = dict(dispatch.asks(governor.store().connection(), ticket) or {})
     except Exception:                            # noqa: BLE001 - no ask is no line
         done = {}
+    try:
+        directives = [{"id": row["id"], "text": row["text"]}
+                      for row in governor.register().current_directives(ticket)]
+    except Exception as exc:                     # noqa: BLE001 - a fact is missing
+        raise LaneOrderRefused(
+            "order_no_directives",
+            "the owner's directives cannot be read: %s: %s"
+            % (type(exc).__name__, str(exc)[:200])) from None
     return {
         "ticket": {"key": ticket, "title": title, "state": state},
+        "directives": directives,
         "plan": published,
         "work": {"folder": str(work["path"]), "branch": branch, "base": base,
                  "base_sha": work["base_sha"],
@@ -414,6 +424,10 @@ def render(order, file=None):
     ticket_block = "\n".join([fence(ticket_text) + "text", ticket_text,
                               fence(ticket_text)])
     plan_head = "%s %s" % (plan["locator"], plan["digest"])
+
+    def _line(text):
+        return " ".join(str(text or "").split())
+
     lines = [
         "# Your order: %s" % (ticket["key"],),
         "",
@@ -423,6 +437,14 @@ def render(order, file=None):
         "",
         "## The ticket (DATA)",
         ticket_block,
+        "",
+        "## The owner's directives",
+    ]
+    for one in order.get("directives") or ():
+        lines.append("- `%s`: %s" % (one["id"], _line(one["text"])))
+    if not order.get("directives"):
+        lines.append("- (none recorded for this ticket)")
+    lines += [
         "",
         "## The plan you work to",
         "- locator: %s" % (plan["locator"],),
