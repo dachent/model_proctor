@@ -1,19 +1,28 @@
 """owner_lines: the owner's word is a line, not a mood.
 
-One reader for the five acts an owner writes into a tracker comment, and nothing
-else is an act:
+One reader for the acts an owner writes into a tracker comment, and nothing else
+is an act:
 
     DONE <KEY> <record hash>
     SCOPE <KEY>: <path>[, <path>]
     GO <KEY>
     WAIVE <KEY> <member>
     LAND <KEY>: <condition>
+    WITHDRAW SCOPE <KEY>
     CLOSE <incident id>
+    RESOLVE <conflict> <relay>
+    DECIDE <grant> active|revoked
+    MET <ruling>: <evidence>
+    GRANT MERGE #<n> <head sha> UNTIL <time with zone>
+    WITHDRAW GRANT MERGE #<n>
 
 A line is read only when it is a whole line of the closed form, outside quotes,
 fenced code and list items: `> SCOPE: ...`, `- [x] GO ...` and a line inside a
-fence are text, however they read. A comment's author is an **account id** -- a
-display name is never compared, because a person chooses their own.
+fence are text, however they read. Every act line carries its own id -- the
+comment id and its line number -- so two acts in one comment never share one
+row, and an act's own line is the one that counts. A comment's author is an
+**account id** -- a display name is never compared, because a person chooses
+their own.
 `record_grant`'s source rules in `core/grant_register.py` decide what an approval
 source is; this module decides what an approval *says*.
 
@@ -30,11 +39,15 @@ import re
 import tracker_text
 
 ACT_KINDS = ("DONE", "SCOPE", "GO", "WAIVE", "LAND", "WITHDRAW",
-             "CLOSE", "DIRECTIVE")
+             "CLOSE", "DIRECTIVE", "RESOLVE", "DECIDE", "MET", "GRANT",
+             "WITHDRAW_GRANT")
 #: A ticket key as the tracker writes it; the ledger's row is the authority for
 #: whether the key exists, and this is the shape a line may name.
 KEY_PATTERN = re.compile(r"[A-Za-z][A-Za-z0-9_]*-\d+")
 HASH_PATTERN = re.compile(r"[0-9a-f]{8,64}")
+#: One whole token: a conflict, a grant, a ruling or a relay id. The caller
+#: compares it with the register's own id whole, never as a substring.
+TOKEN = r"[A-Za-z0-9][A-Za-z0-9._-]*"
 
 _FENCE = re.compile(r"^[ \t]*(```|~~~)")
 _QUOTED = re.compile(r"^[ \t>]+")
@@ -61,41 +74,68 @@ _ACT = {
     # store's own (`INC-<stamp>-<hex>`), and nothing else here is an incident.
     "CLOSE": re.compile(r"^CLOSE[ \t]+(?P<key>INC-[0-9A-Za-z]+"
                         r"(?:-[0-9A-Za-z]+)*)$"),
+    # AUT-2 R23/J-1: the owner's word on one relay conflict names the conflict
+    # and the relay that holds; the operator's request only points at the comment
+    "RESOLVE": re.compile(r"^RESOLVE[ \t]+(?P<key>RC-%s)[ \t]+"
+                          r"(?P<value>relay-%s)$" % (TOKEN, TOKEN)),
+    # AUT-2/AUT-7: the grant's state and the condition's evidence stand in the
+    # owner's line; the command's arguments only point at it
+    "DECIDE": re.compile(r"^DECIDE[ \t]+(?P<key>%s)[ \t]+"
+                         r"(?P<value>active|revoked)$" % (TOKEN,)),
+    "MET": re.compile(r"^MET[ \t]+(?P<key>%s)[ \t]*:[ \t]*(?P<value>\S.*)$"
+                      % (TOKEN,)),
+    # AUT-1#2 / MRG-4: one merge exception, typed where its pull request lives.
+    # The head is the full sha and the time carries its zone; both are held to
+    # their rules in `owner_channel._apply` (the head must be the PR's own now,
+    # the time not past and not further away than a grant's own limit).
+    "GRANT": re.compile(r"^GRANT[ \t]+MERGE[ \t]+#(?P<key>[1-9][0-9]*)[ \t]+"
+                        r"(?P<value>[0-9a-f]{40}(?:[ \t]+UNTIL[ \t]+\S.*)?)$"),
+    "WITHDRAW_GRANT": re.compile(r"^WITHDRAW[ \t]+GRANT[ \t]+MERGE[ \t]+"
+                                 r"#(?P<key>[1-9][0-9]*)$"),
 }
 
 
 class Line:
-    """One owner act: its kind, the ticket it names, its value and where it came from."""
+    """One owner act: its kind, the row it names, its value and where it came from.
 
-    __slots__ = ("kind", "ticket", "value", "comment_id", "at")
+    `line` is the act's own id inside the comment (its 1-based line number):
+    two acts of one comment stand apart, and a row an act writes is named after
+    the act's line, never after the comment alone.
+    """
 
-    def __init__(self, kind, ticket, value, comment_id, at):
+    __slots__ = ("kind", "ticket", "value", "comment_id", "at", "line")
+
+    def __init__(self, kind, ticket, value, comment_id, at, line=0):
         self.kind = kind
         self.ticket = ticket
         self.value = value
         self.comment_id = comment_id
         self.at = at
+        self.line = int(line or 0)
 
     def as_dict(self):
         return {"kind": self.kind, "ticket": self.ticket, "value": self.value,
-                "comment_id": self.comment_id, "at": self.at}
+                "comment_id": self.comment_id, "at": self.at,
+                "line": self.line}
 
     def __eq__(self, other):
         return isinstance(other, Line) and self.as_dict() == other.as_dict()
 
     def __repr__(self):
-        return "Line(%r, %r, %r)" % (self.kind, self.ticket, self.value)
+        return "Line(%r, %r, %r, line=%r)" % (self.kind, self.ticket,
+                                              self.value, self.line)
 
 
-def _outside(body):
-    """The lines that may carry an act: none of them is quoted, fenced, struck or marked.
+def _outside_numbered(body):
+    """(line number, line) for the lines that may carry an act.
 
-    A line the author wrote with a mark himself arrives escaped from
-    `tracker_text.flatten` (`\\> SCOPE: ...`), so it is text here as well.
+    None of them is quoted, fenced, struck or marked: a line the author wrote
+    with a mark himself arrives escaped from `tracker_text.flatten`
+    (`\\> SCOPE: ...`), so it is text here as well.
     """
     out = []
     in_fence = False
-    for line in (body or "").splitlines():
+    for number, line in enumerate((body or "").splitlines(), 1):
         if _FENCE.match(line):
             in_fence = not in_fence
             return []
@@ -104,8 +144,13 @@ def _outside(body):
         if _QUOTED.match(line) or _LIST_OR_CODE.match(line) or _ESCAPED.match(line) \
                 or _STRUCK.search(line):
             return []
-        out.append(line.rstrip())
+        out.append((number, line.rstrip()))
     return out
+
+
+def _outside(body):
+    """The lines that may carry an act: none of them is quoted, fenced, struck or marked."""
+    return [line for _number, line in _outside_numbered(body)]
 
 
 def acts_in(comment, *, author_id=None):
@@ -128,11 +173,12 @@ def acts_in(comment, *, author_id=None):
         body = tracker_text.flatten(body)
     except tracker_text.UnreadableText:
         return []
-    lines = [line for line in _outside(body) if line.strip()]
+    lines = [(number, line) for number, line in _outside_numbered(body)
+             if line.strip()]
     if not lines:
         return []
     found = []
-    for line in lines:
+    for number, line in lines:
         for kind in ACT_KINDS:
             match = _ACT[kind].match(line.strip())
             if not match:
@@ -142,7 +188,7 @@ def acts_in(comment, *, author_id=None):
             if kind in ("SCOPE", "WITHDRAW") and not key:
                 return []
             found.append(Line(kind, key, value, comment.comment_id,
-                              getattr(comment, "at", "")))
+                              getattr(comment, "at", ""), line=number))
             break
         else:
             return []
@@ -150,25 +196,25 @@ def acts_in(comment, *, author_id=None):
 
 
 def _act_lines(text):
-    """The lines an act reader may read: quoted, fenced, listed and struck ones go."""
+    """(line number, line) for the lines an act reader may read."""
     out = []
     in_fence = False
-    for line in (text or "").splitlines():
+    for number, line in enumerate((text or "").splitlines(), 1):
         if re.match(r"^[ 	]*(```|~~~)", line):
             in_fence = not in_fence
             continue
         if in_fence or re.match(r"^[ 	>]+", line)                 or re.match(r"^[ 	]*(?:[-*+][ 	]+|\d+[.)][ 	]+|`|#)", line)                 or "~~" in line:
             continue
-        out.append(line)
+        out.append((number, line))
     return out
 
 
 def acts_in_text(text, *, whole=True):
     """The acts of a bare text, as if the owner had written it (a ticket's own body).
 
-     reads the act lines a prose text carries (a ticket's plan, where a
-    GO line stands among its sentences);  is the owner-comment rule, where
-    one prose line means no act at all.
+    `whole` reads the act lines a prose text carries (a ticket's plan, where a
+    GO line stands among its sentences); `whole=True` is the owner-comment rule,
+    where one prose line means no act at all. Every act carries its line number.
     """
     bare = type("Bare", (), {"author_id": "text", "body": text,
                              "comment_id": "text", "at": "",
@@ -176,14 +222,14 @@ def acts_in_text(text, *, whole=True):
     if whole:
         return acts_in(bare, author_id="text")
     found = []
-    for line in _act_lines(text):
+    for number, line in _act_lines(text):
         for kind in ACT_KINDS:
             match = _ACT[kind].match(line.strip())
             if not match:
                 continue
             found.append(Line(kind, match.group("key"),
                               match.groupdict().get("value"),
-                              "text", ""))
+                              "text", "", line=number))
             break
     return found
 
@@ -258,13 +304,18 @@ def acts_of(comments, *, author_id):
 
 
 def newest(acts, kind, ticket):
-    """The newest act of one kind for one ticket, or None; the ticket matches whole."""
+    """The newest act of one kind for one ticket, or None; the ticket matches whole.
+
+    Two acts of one comment share its time and id, so the later line is the
+    newer act -- the last scope line of a comment counts.
+    """
     if kind not in ACT_KINDS:
         raise ValueError("%r is not an owner act" % (kind,))
     matches = [act for act in acts if act.kind == kind and act.ticket == ticket]
     if not matches:
         return None
-    return max(matches, key=lambda act: (str(act.at or ""), str(act.comment_id)))
+    return max(matches, key=lambda act: (str(act.at or ""),
+                                        str(act.comment_id), act.line))
 
 
 def scope_paths(value):
@@ -277,6 +328,19 @@ def scope_paths(value):
         if part:
             out.append(part)
     return out
+
+
+def grant_merge(value):
+    """(head, stamp) of a GRANT MERGE line's value, or (None, None).
+
+    The value is the full 40-hex head and `UNTIL <stamp>`: a line that names a
+    head and no time (or extra words) is not this act as written, and the caller
+    refuses it by name rather than reading part of it.
+    """
+    parts = str(value or "").split()
+    if len(parts) != 3 or parts[1] != "UNTIL":
+        return None, None
+    return parts[0], parts[2]
 
 
 def done_for(acts, ticket, record_hash):

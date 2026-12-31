@@ -324,7 +324,8 @@ class Definitional:
                                results, True, None)
 
     @no_raw("record_condition_met")
-    def record_condition_met(self, ruling_id, at, evidence):
+    def record_condition_met(self, ruling_id, at, evidence, source="",
+                             actor=""):
         call = "record_condition_met"
         _text(ruling_id, call, "ruling_id")
         _text(at, call, "at")
@@ -354,11 +355,15 @@ class Definitional:
                          "condition_evidence=? WHERE id=? AND condition_met_at "
                          "IS NULL", (at, evidence, ruling_id))
             revision = self.ledger.current_revision(conn, "definitional", ruling_id)
+            payload = {"condition_met_at": at, "evidence": evidence}
+            if source:
+                payload["source"] = str(source)
+            if actor:
+                payload["actor"] = str(actor)
             self.ledger.append(conn, ifc.Event(
                 event_id="definitional:%s:condition:%d" % (ruling_id, revision + 1),
                 kind="ruling", entity_type="definitional", entity_id=ruling_id,
-                at=self.now(), payload={"condition_met_at": at,
-                                        "evidence": evidence}), revision)
+                at=self.now(), payload=payload), revision)
             return self._ruling(conn, ruling_id, call)
 
     @no_raw("decide_definitional")

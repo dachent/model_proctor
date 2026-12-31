@@ -72,17 +72,9 @@
    "group": "KNOWN",
    "why": "Known already (`require_blocking`, CTL-6#1)"
   },
-  "core/grant_register.py::decide_grant": {
-   "group": "A",
-   "why": ""
-  },
   "core/grant_register.py::incident_close_channel": {
    "group": "B",
    "why": "informational capability helper (CARRY S1b)"
-  },
-  "core/grant_register.py::pinned_rulings": {
-   "group": "B",
-   "why": "this scan's own hit; the reader's pass does not name it"
   },
   "core/grant_register.py::pinned_scopes": {
    "group": "A",
@@ -91,10 +83,6 @@
   "core/grant_register.py::relays": {
    "group": "KNOWN",
    "why": "Known already (`RUN-2#4`: relays / relay_conflict)"
-  },
-  "core/grant_register.py::revoke_grant": {
-   "group": "B",
-   "why": "library API for explicit owner grant revocation (no standalone ops verb; expiry runs via expire_grants)"
   },
   "core/half_line.py::usable_bytes": {
    "group": "B",

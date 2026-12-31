@@ -192,8 +192,7 @@ class WayOut(Base):
 
     def test_the_owners_own_source_resolves_it_and_the_ticket_starts(self):
         governor, register, conflict = self.hold_and_conflict()
-        source = self.owner_comment(
-            "Resolve %s in favour of relay-a." % conflict)
+        source = self.owner_comment("RESOLVE %s relay-a" % conflict)
         self.submit("resolve", conflict=conflict, holds="relay-a",
                     source=source,
                     reason="the owner's own words say which side holds")
@@ -203,9 +202,10 @@ class WayOut(Base):
 
     def test_an_agents_word_resolves_nothing(self):
         governor, register, conflict = self.hold_and_conflict()
-        # the agent's own comment names the conflict, and its author is not the owner
+        # the agent's own comment carries the owner's line, and its author is
+        # not the owner: a line is not an account
         source = self.owner_comment(
-            "Resolve %s in favour of relay-a." % conflict, author=self.MINE,
+            "RESOLVE %s relay-a" % conflict, author=self.MINE,
             comment_id="9002")
         self.submit("resolve", conflict=conflict, holds="relay-a",
                     source=source,

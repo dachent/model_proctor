@@ -658,8 +658,11 @@ class Governor:
         return entry.get("entity", "")
 
     def _spool(self, report=None):
-        """The spool's requests; `cancel` ends a lane, `child` opens a child session."""
+        """The spool's requests; `cancel` ends a lane, `child` opens a child
+        session, and the operator's `decide-grant` / `condition-met` are the
+        register's own acts."""
         import child_sessions
+        import operator_verbs
         import reasons as reasons_module
         import relay_verb
         import upkeep
@@ -673,6 +676,10 @@ class Governor:
                       relay_verb.RESOLVE: relay_verb.resolve(
                           self, report, at=self.now()),
                       reasons_module.WATCH_VERB: reasons_module.watch_handler(
+                          self, report, at=self.now()),
+                      operator_verbs.VERB: operator_verbs.decide_grant(
+                          self, report, at=self.now()),
+                      operator_verbs.CONDITION: operator_verbs.condition_met(
                           self, report, at=self.now()),
                       child_sessions.VERB: child_sessions.handler(
                           self, report, at=self.now())})

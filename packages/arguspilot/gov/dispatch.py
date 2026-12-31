@@ -775,7 +775,7 @@ def _page_unclaimed_conflicts(governor, report, at):
     named = set()
     for row in rows:
         acts = [one for one in owner_lines.acts_in_text(str(row["text"] or ""))
-                if one.kind == "SCOPE" and one.ticket]
+                if one.kind in ("SCOPE", "WITHDRAW") and one.ticket]
         if acts:
             named.add(str(row["id"]))
     for one in conflicts:

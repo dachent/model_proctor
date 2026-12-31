@@ -329,7 +329,8 @@ def check(governor, target, *, report=None, at=None, cache=None):
     # pass the owner's words on differently, holds the work that depends on it --
     # one page per (target, ruling); "resolved" lifts it on the next tick
     try:
-        disputed = closure_scope.disputed_ruling(register, ticket)
+        disputed = closure_scope.disputed_ruling(register, ticket,
+                                                 ticket_text=text)
     except closure_scope.ScopeRefused as exc:
         code = getattr(exc, "code", None) or ifc.SCHEMA_REFUSED
         return _page(governor, target, code, ticket,

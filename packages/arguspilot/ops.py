@@ -12,6 +12,8 @@ is a thin name over code that exists:
 | `next` | `StateCommands.next_action` — the governor's own decision order, no second table |
 | `reconcile` | `StateCommands.reconcile` — the board deviations, one per divergent ticket |
 | `pause`, `resume`, `cancel` | `state_service.write_request` into the spool (the governor is the only applier) |
+| `relay`, `resolve` | the spool verbs of `gov/relay_verb.py`: a session's words, and the owner's comment that settles a conflict |
+| `decide-grant`, `condition-met` | the spool acts of `gov/operator_verbs.py`: the owner's comment that settles a restore-held grant or meets a ruling's condition; a revocation too is the owner's later line (the operator's name is recorded as the asker) |
 | `export-evidence` | the snapshot's own meta, the status answer and a sha256 of the bundle |
 | `backup` | `gov/backups.hour` — the tick's own backup, taken now |
 | `restore` | `state_service.init_lock` + `core/backup.restore` (its drill, its verify-after) |
@@ -78,7 +80,8 @@ INTERFACE = "Ops"
 CONTROLS = ("ctl-s9-init-config",)
 SCHEMA = "bvh.ops/1"
 VERBS = ("init", "status", "reconcile", "next", "doctor", "pause", "resume",
-         "cancel", "watch", "relay", "resolve", "export-evidence", "backup",
+         "cancel", "watch", "relay", "resolve", "decide-grant",
+         "condition-met", "export-evidence", "backup",
          "restore", "accept-restore", "adopt", "settle", "probes", "revision",
          "close-finding")
 READER_ROLE = "reader"
@@ -988,7 +991,8 @@ def revision(state_root, *, ticket=None, db_path=None):
             "register_revision": value, "door": "reader"}
 
 
-SPOOL_VERBS = ("pause", "resume", "cancel", "relay", "resolve", "watch")
+SPOOL_VERBS = ("pause", "resume", "cancel", "relay", "resolve", "watch",
+               "decide-grant", "condition-met")
 
 
 def submit(state_root, verb, *, sid=DEFAULT_SID, scope=None, ticket=None,
@@ -1006,19 +1010,50 @@ def submit(state_root, verb, *, sid=DEFAULT_SID, scope=None, ticket=None,
                          "%r is not a spool verb" % (verb,))
     payload = dict(payload or ())
     # A-4: the command refuses an empty argument itself, before the request is
-    # written: a caller that checks the exit code must not see success for a
-    # request the tick can only refuse later
-    # A-4: the relay and the resolution are refused before the request is
-    # written. `watch`'s deadline is GOV-2's own check (the handler refuses
-    # an unarmed watch), and its node proves that one (E-4); an entry here
-    # duplicated it unproven, so it is gone.
+    # written; `watch`'s deadline is GOV-2's own check (the handler refuses an
+    # unarmed watch), and its node proves that one (E-4), so no entry here.
     needed = {"relay": ("ruling", "seq", "text"),
-              "resolve": ("conflict", "holds", "source", "reason")}.get(verb, ())
+              "resolve": ("conflict", "holds", "source", "reason"),
+              "decide-grant": ("grant", "decision"),
+              "condition-met": ("ruling", "source", "evidence")}.get(verb, ())
     missing = [name for name in needed
                if payload.get(name) in (None, "") or not str(payload.get(name)).strip()]
     if missing:
         raise OpsRefused("submit", "argument_missing",
                          "a %s request needs %s" % (verb, ", ".join(missing)))
+    if verb == "relay":
+        # J-7(b): a sequence that is not a positive whole number is refused
+        # here, before a request exists for the tick to refuse later
+        seq = payload.get("seq")
+        if isinstance(seq, bool) or not isinstance(seq, int) or seq < 1:
+            raise OpsRefused(
+                "submit", "argument_missing",
+                "a relay sequence is a positive whole number, not %r" % (seq,))
+    if verb == "resolve":
+        # J-7(b): the source is a platform comment id, not free text
+        source = str(payload.get("source") or "")
+        if re.fullmatch(r"[a-z]+:comment:[1-9][0-9]{0,19}", source) is None:
+            raise OpsRefused(
+                "submit", "request_invalid",
+                "%r is not a platform comment id (`<host>:comment:<id>`)"
+                % (source,))
+    if verb == "decide-grant":
+        decision = str(payload.get("decision") or "")
+        if decision not in ("active", "revoked"):
+            raise OpsRefused("submit", "request_invalid",
+                             "a decide-grant decision is active or revoked, "
+                             "not %r" % (decision,))
+        # both decisions are read from the owner's comment where the act runs;
+        # the operator's name on a revocation is the asker's, and the ledger
+        # keeps it beside the owner's line (R-1, R-5)
+        with_source = "source" if decision == "active" else "actor"
+        if not str(payload.get(with_source) or "").strip() or \
+                not str(payload.get("reason") or "").strip():
+            raise OpsRefused(
+                "submit", "argument_missing",
+                "a %s decision needs %s and reason"
+                % (decision, "the owner's comment" if decision == "active"
+                   else "the operator's name"))
     root = _state(state_root)
     spool = Path(spool_root) if spool_root else root / "spool"
     if scope:
@@ -1187,6 +1222,9 @@ def main(argv=None):
     parser.add_argument("--watch-id", dest="watch_id")
     parser.add_argument("--deadline")
     parser.add_argument("--event")
+    parser.add_argument("--grant")
+    parser.add_argument("--grant-state", dest="grant_state")
+    parser.add_argument("--evidence")
     args = parser.parse_args(argv)
     try:
         if args.verb == "init":
@@ -1258,12 +1296,17 @@ def main(argv=None):
                                    db_path=args.db)
         else:
             payload = None
-            if args.verb in ("relay", "resolve"):
+            if args.verb in ("relay", "resolve", "decide-grant",
+                             "condition-met"):
                 payload = {name: value for name, value in
                            (("ruling", args.ruling), ("seq", args.seq),
                             ("text", args.text), ("session_name", args.session_name),
                             ("conflict", args.conflict), ("holds", args.holds),
-                            ("source", args.source), ("reason", args.reason))
+                            ("source", args.source), ("reason", args.reason),
+                            ("actor", args.actor),
+                            ("grant", args.grant),
+                            ("decision", args.grant_state),
+                            ("evidence", args.evidence))
                            if value not in (None, "")}
             if args.verb == "watch":
                 payload = {name: value for name, value in
