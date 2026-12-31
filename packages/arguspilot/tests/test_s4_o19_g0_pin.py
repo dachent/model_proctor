@@ -325,6 +325,10 @@ class OtherRepo(GovCase):
         if self._gov is None:
             self._gov = GovCase.governor(self)
             for path, text in self.blobs.items():
+                # the target holds no manifest of its own (M-3: one that did
+                # would be held, not started); its scope texts are its own
+                if path == MANIFEST:
+                    continue
                 self._gov._raw_code_host.blobs[(BASE, path)] = text
         return self._gov
 

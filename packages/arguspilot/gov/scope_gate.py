@@ -191,6 +191,13 @@ def scope_drift(governor, target, register, cache=None, report=None):
     target_repo = str(getattr(target, "repo", "") or "").strip()
     pin_repo = str(pin.get("repo") or "").strip()
     if target_repo.casefold() != pin_repo.casefold():
+        # AUT-2 R20: a target repository that holds a G0 manifest of its own
+        # and has no pin FOR ITSELF is held, whatever other pin the store
+        # carries -- another repository's approval says nothing about its
+        # scopes, and the unpinned question is asked of the target's base.
+        verdict, why = _unpinned(governor, target, cache)
+        if verdict == "held":
+            return (SCOPE_UNPINNED, "manifest", why)
         # a pin of ANOTHER repository is named, not silently free: the tick's
         # own facts say which pin judged nothing here, and the start is not
         # refused (the pinned node: another repository's pin is not judged)
