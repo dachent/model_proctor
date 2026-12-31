@@ -100,7 +100,8 @@ ACCEPTING = re.compile(r"\b(PROVEN|HOLDS|AGREE|ACCEPTED)\b")
 REFUSING = re.compile(r"\b(PARTLY|PARTIAL|HOLLOW|CITATION|DISAGREE|REFUSE)\b"
                       r"|\bNOT PROVEN\b")
 #: A row that records a change -- a cut, a plant, a mutation, an arrow.
-CUT = re.compile(r"\b(cut|cuts|plant|plants|mutation|mutations)\b|->|\u2192")
+CUT = re.compile(r"\b(cut|cuts|plant|plants|mutation|mutations|made|dropped|"
+                 r"removed|disabled)\b|->|\u2192")
 #: The cells of a table header; a row made only of these names no part.
 HEADER_CELL = re.compile(r"^(part|parts|text|node|nodes|cut|plant|red|line|"
                          r"verdict|result|why|carrier|record|id|label)(\(s\))?$",
@@ -709,7 +710,8 @@ def _quote_block(held: str, words: str):
 
 ID_TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _-]*#\d+")
 #: "no cut", "names no cut", "not cut" say the opposite of a cut.
-NEGATED_CUT = re.compile(r"\b(?:names?\s+)?(?:no|not)\s+cut\b", re.I)
+NEGATED_CUT = re.compile(r"\b(?:names?\s+)?(?:no|not)\s+cut(?:\s+was)?"
+                         r"(?:\s+made)?\b", re.I)
 OWN_NUMBERING = re.compile(r"registry's own", re.I)
 
 
