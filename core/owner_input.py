@@ -297,14 +297,26 @@ def _rollback(conn):
         pass
 
 
-def record_prompt(conn, prompt_id, session_id, text, kind, *, at=None):
-    """The governor's record of a prompt or steer it is about to send."""
+def record_prompt(conn, prompt_id, session_id, text, kind, *, at=None,
+                  digest=None):
+    """The governor's record of a prompt or steer it is about to send.
+
+    `digest` states the prompt's own text hash for a caller that holds it and not
+    the text — the session's close reads it from the host's own log, where the
+    message's identity **is** this hash for a text-only prompt. One of the two
+    must be given; both never.
+    """
     prompt = _text(prompt_id, "record_prompt", "prompt_id")
     session = _text(session_id, "record_prompt", "session_id")
     if kind not in PROMPT_KINDS:
         raise CaptureRefused(ifc.REQUEST_INVALID, "record_prompt",
                              f"kind is one of {PROMPT_KINDS}")
-    digest = text_hash(_text(text, "record_prompt", "text"))
+    if digest is not None and text is not None:
+        raise CaptureRefused(ifc.REQUEST_INVALID, "record_prompt",
+                             "a prompt is named by its text or by its digest, "
+                             "not both")
+    digest = _text(digest, "record_prompt", "digest") if digest is not None \
+        else text_hash(_text(text, "record_prompt", "text"))
     stamp = _now(at, "record_prompt")
     already = conflict = False
     try:

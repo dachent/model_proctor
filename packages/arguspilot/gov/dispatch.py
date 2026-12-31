@@ -1544,16 +1544,16 @@ def _first_prompt(governor, lane, sid, at=None):
             or lane_order.text(governor, target, sid=sid)
     except lane_order.LaneOrderRefused as exc:
         return {"state": "refused", "code": exc.code, "detail": exc.detail}
+    # LED-6: the governor's own prompt stands in its record **before** the send,
+    # so a steer that arrives mid-turn finds the prompt it answers and a lost
+    # reply leaves the row the retry will use (the id is the prompt's identity).
+    _note_prompt(governor, lane, sid, prompt_id, "start", at,
+                 order_digest=order["digest"], order_file=order["file"])
     ok, sent = _guarded("prompt %s" % sid, governor.host.prompt, sid,
                         order["text"], prompt_id)
     if not ok:
         return {"state": "refused", "code": sent.code, "detail": sent.detail}
     state = getattr(sent, "state", "unknown")
-    if state in ("done", "unknown"):
-        # an unknown reply is recorded too: the id makes the retry the same
-        # prompt, and "never prompted" must not read true after it went
-        _note_prompt(governor, lane, sid, prompt_id, "start", at,
-                     order_digest=order["digest"], order_file=order["file"])
     return {"state": state, "prompt_id": prompt_id,
             "order_digest": order["digest"], "order_file": order["file"],
             "detail": getattr(sent, "detail", "")}
@@ -1569,6 +1569,48 @@ def _target_for_lane(governor, lane):
         if str(one.lane) == str(lane):
             return one
     return None
+
+
+def note_prompts_into(trace, conn, sid, log_path, at=None):
+    """LED-6: the governor's own prompts, copied into the session's trace store.
+
+    `_note_prompt` writes each prompt into `control.db` **before** its send; the
+    trace store belongs to the host and its path arrives with the session's end
+    marker, so the copy is made at the close, before `owner_input.capture`
+    counts. The row's hash is the host log's own identity for the message with
+    that id (for a text-only prompt the identity *is* the text's hash), so the
+    trace row says what the host's log says, never a second reading of the text.
+    Returns the prompt ids written.
+    """
+    import host_log
+    import owner_input
+    import json
+    try:
+        log = host_log.read(log_path, final=True, half_ok=True)
+    except Exception:                          # noqa: BLE001 - no log, no rows
+        return []
+    by_id = {}
+    for message in log.messages:
+        for one in message.ids or ():
+            by_id[one] = message.hash
+    written = []
+    rows = conn.execute("SELECT payload FROM events WHERE "
+                        "entity_type='prompt' ORDER BY seq").fetchall()
+    for row in rows:
+        try:
+            body = json.loads(row["payload"] or "{}")
+        except ValueError:
+            continue
+        if not isinstance(body, dict) or str(body.get("sid")) != str(sid):
+            continue
+        prompt_id = body.get("prompt_id")
+        digest = by_id.get(str(prompt_id))
+        if not prompt_id or not digest:
+            continue
+        owner_input.record_prompt(trace, str(prompt_id), str(sid), None,
+                                  "prompt", at=body.get("at"), digest=digest)
+        written.append(str(prompt_id))
+    return written
 
 
 def _note_prompt(governor, lane, sid, prompt_id, kind, at=None, *,
@@ -1724,6 +1766,10 @@ def _wake(governor, target, view, reason, stamp, model=None):
     except lane_order.LaneOrderRefused as exc:
         record.update(state="refused", code=exc.code, detail=exc.detail)
         return record
+    # LED-6: the wake's prompt is in its record before the send (as the start's).
+    _note_prompt(governor, target.lane, view.session_id, prompt_id, "wake",
+                 stamp, order_digest=record.get("order_digest"),
+                 order_file=record.get("order_file"))
     ok, sent = _guarded("wake %s" % target.lane, governor.host.wake,
                         view.session_id, text,
                         prompt_id, lane=target.lane, slot_key=slot_key,
@@ -1744,9 +1790,6 @@ def _wake(governor, target, view, reason, stamp, model=None):
     if state == "done":
         _note_wake(governor, target.lane, reason, prompt_id, view.session_id,
                    stamp)
-        _note_prompt(governor, target.lane, view.session_id, prompt_id,
-                     "wake", stamp, order_digest=record.get("order_digest"),
-                     order_file=record.get("order_file"))
         reasons.consume(governor.store(), conn, target.lane,
                         reason["reason_id"], prompt_id, at=stamp)
         record["delivery"] = getattr(sent, "detail", "")
