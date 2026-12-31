@@ -87,12 +87,13 @@ class KnownMiss(unittest.TestCase):
     def record(self):
         gate_digest = hashlib.sha256(folded(
             (self.base / "core" / "scan_engine.py").read_bytes())).hexdigest()
+        document = json.loads(self.corpus.read_text(encoding="utf-8"))
         return {
             "gate": "outbound-scan", "blocking": True,
             "gate_file": "core/scan_engine.py", "gate_digest": gate_digest,
             "corpus": CORPUS_REL,
-            "corpus_sha256": hashlib.sha256(
-                folded(self.corpus.read_bytes())).hexdigest(),
+            "corpus_sha256": self.mod.corpus_digest(
+                self.corpus.read_bytes(), document["cases"], self.corpus.parent),
             "samples": [
                 {"artifact_id": "clean-note", "platform": "accepted",
                  "local": "accepted", "source": "recorded: accepted"},

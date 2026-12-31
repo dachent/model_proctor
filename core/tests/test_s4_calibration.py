@@ -45,8 +45,9 @@ class Measured(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp(prefix="ctl6-r49-"))
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
 
-    def verdict(self, record, base_dir=ROOT):
-        return self.mod.evaluate(record, base_dir=str(base_dir))
+    def verdict(self, record, base_dir=ROOT, corpus_path=None):
+        return self.mod.evaluate(record, base_dir=str(base_dir),
+                                 corpus_path=corpus_path)
 
     def test_a_typed_record_is_not_calibrated(self):
         """The reader's record: two typed samples, no corpus, a real gate."""
@@ -85,8 +86,9 @@ class Measured(unittest.TestCase):
         path = self.tmp / "cases.json"
         path.write_text(json.dumps(corpus), encoding="utf-8", newline="\n")
         record["corpus"] = str(path)
-        record["corpus_sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
-        verdict = self.verdict(record)
+        record["corpus_sha256"] = self.mod.corpus_digest(
+            path.read_bytes(), corpus["cases"], self.tmp)
+        verdict = self.verdict(record, corpus_path=str(path))
         self.assertEqual(verdict["code"], "calibration_input_drift", verdict)
 
     def test_a_platform_verdict_outside_the_corpus_is_refused(self):

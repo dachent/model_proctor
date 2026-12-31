@@ -78,7 +78,7 @@ def setUpModule():
                  "local_expected": secret, "source": "platform run 1"}]}
     CORPUS = folder / "cases.json"
     CORPUS.write_text(json.dumps(body), encoding="utf-8", newline="\n")
-    CORPUS_DIGEST = hashlib.sha256(CORPUS.read_bytes()).hexdigest()
+    CORPUS_DIGEST = mod.corpus_digest(CORPUS.read_bytes(), body["cases"], folder)
 
 
 def tearDownModule():
@@ -96,7 +96,8 @@ class Base(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def evaluate(self, **over):
-        return self.mod.evaluate(record(**over), base_dir=str(ROOT))
+        return self.mod.evaluate(record(**over), base_dir=str(ROOT),
+                                 corpus_path=str(CORPUS))
 
 
 class Blocking(Base):
@@ -111,7 +112,8 @@ class Blocking(Base):
         self.assertEqual(ctx.exception.code, "gate_uncalibrated")
 
     def test_require_blocking_passes_a_calibrated_gate(self):
-        self.assertTrue(self.mod.require_blocking(record(), base_dir=str(ROOT)))
+        self.assertTrue(self.mod.require_blocking(record(), base_dir=str(ROOT),
+                                                  corpus_path=str(CORPUS)))
 
     def test_a_record_that_claims_calibration_without_samples_is_refused(self):
         verdict = self.evaluate(samples=[], calibrated=True)
@@ -212,7 +214,10 @@ class Cli(Base):
                          "calibration_missed_rejection")
 
     def test_the_cli_passes_a_calibrated_gate(self):
-        run = self.go([record()])
+        run = subprocess.run([sys.executable, str(MODULE), "--record",
+                              str(ROOT / "docs" / "controls" / "calibration.json"),
+                              "--base-dir", str(ROOT)],
+                             capture_output=True, text=True, timeout=120)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
 
     def test_the_cli_refuses_an_empty_file_with_counts(self):

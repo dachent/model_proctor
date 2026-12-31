@@ -169,9 +169,9 @@ class SampleIds(Base):
     def test_one_artifact_appears_in_the_record_once(self):
         record = self.record()
         record["samples"].append(dict(record["samples"][0]))
-        verdict = self.verdict(record)
-        self.assertFalse(verdict["calibrated"], verdict)
-        self.assertEqual(verdict["code"], "calibration_sample_duplicate", verdict)
+        with self.assertRaises(self.mod.GateRefused) as caught:
+            self.verdict(record)
+        self.assertEqual(caught.exception.code, "calibration_sample_duplicate")
 
 
 class GateModule(Base):

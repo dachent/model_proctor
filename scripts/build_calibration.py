@@ -127,13 +127,20 @@ def measure(gates, cases, root):
     """The record's samples, with the local verdict measured and compared."""
     samples = {name: [] for name in gates}
     cases_path = os.path.join(root, *CASES_PATH.split("/"))
+    folder = os.path.dirname(cases_path)
     with open(cases_path, "rb") as handle:
-        corpus_digest = hashlib.sha256(
-            handle.read().replace(b"\r\n", b"\n")).hexdigest()
+        raw = handle.read()
+    try:
+        # L-2: the one digest, over the corpus's text and every case body
+        corpus_digest = gate_calibration.corpus_digest(raw, cases, folder)
+    except gate_calibration.GateRefused as exc:
+        raise Refused(exc.code, exc.detail) from None
     for case in cases:
         gate = gates[case["gate"]]
-        path = os.path.join(root, *CASES_PATH.split("/"))
-        body_path = os.path.join(os.path.dirname(path), *case["file"].split("/"))
+        try:
+            body_path = gate_calibration.case_path(folder, case["file"])
+        except gate_calibration.GateRefused as exc:
+            raise Refused(exc.code, exc.detail) from None
         try:
             with open(body_path, "r", encoding="utf-8", newline="") as handle:
                 body = handle.read()

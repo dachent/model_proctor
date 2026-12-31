@@ -2,7 +2,7 @@
   {
     "blocking": false,
     "corpus": "docs/controls/calibration-corpus/cases.json",
-    "corpus_sha256": "17cb0ccc802c83d9e9847c09e80cc21e40ca358ba8a7dd6f65f23a1f2965e272",
+    "corpus_sha256": "1376bf6f77c55e4bb366e72fbed37a50d233c951205caccfd9943e2a279c0c56",
     "gate": "council-review",
     "gate_digest": "df742021b5465014691a1369339ee4863d402b290af2d8a7404c43507550affb",
     "gate_file": "packages/arguspilot/council.py",
@@ -12,7 +12,7 @@
   {
     "blocking": true,
     "corpus": "docs/controls/calibration-corpus/cases.json",
-    "corpus_sha256": "17cb0ccc802c83d9e9847c09e80cc21e40ca358ba8a7dd6f65f23a1f2965e272",
+    "corpus_sha256": "1376bf6f77c55e4bb366e72fbed37a50d233c951205caccfd9943e2a279c0c56",
     "gate": "outbound-scan",
     "gate_digest": "eb44486c8e7121ee47bc72eedf205ae70004a0203c4cf2047319788b650e728b",
     "gate_file": "core/scan_engine.py",
