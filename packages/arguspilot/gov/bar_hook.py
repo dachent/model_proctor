@@ -813,6 +813,11 @@ class Hook:
         if ticket is None and pr is not None:
             ticket = self.lanes.get(str(getattr(pr, "head_ref", "") or ""))
         if ticket is None:
+            if not self.tickets and not self.lanes:
+                # this bar was given no ticket and no lane at all: there is no
+                # set to judge the head against, so nothing is refused (the
+                # finding's refusal is for a bar that knows the project's work)
+                return None, None
             return refusal.make(
                 "scope_ticket_missing", str(getattr(pr, "number", "") or ""),
                 "the head's texts name none of the project's tickets and its "
