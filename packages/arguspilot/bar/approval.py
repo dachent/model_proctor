@@ -613,10 +613,12 @@ def _standing_approval(writer, host, number, head):
     A Bitbucket approval belongs to the request, so a DELETE ends whatever we
     approved there. It is made only when no approval of ours stands at the head
     the request *now* carries (S3-N7): the ledger -- never the host -- is the
-    evidence that one does, a `CONFIRMED` approval row whose key names that head.
-    The act this withdrawal ends (the same head) is not "later". A request or a
-    ledger that cannot be read is not "no approval": the act refuses by name and
-    is retried.
+    evidence that one does, a `CONFIRMED` approval row whose key names that head
+    and whose occasion a withdrawal at that head does not supersede (the acts at
+    a head are A1, W1, A2 ...; otherwise a revert to a withdrawn head would keep
+    the request-level approval of the head it left). The act this withdrawal
+    ends (the same head) is not "later". A request or a ledger that cannot be
+    read is not "no approval": the act refuses by name and is retried.
     """
     listing = getattr(writer, "intents", None) if writer is not None else None
     if not callable(listing):
@@ -636,18 +638,23 @@ def _standing_approval(writer, host, number, head):
             "the intent store could not be read (%s: %s)"
             % (getattr(exc, "code", None) or type(exc).__name__,
                str(exc)[:200])) from None
+    approved, withdrawn = {}, {}
     for one in rows:
         if str(getattr(one, "kind", "")) != "approval":
             continue
         if str(getattr(one, "state", "")).upper() != "CONFIRMED":
             continue
         bar = parse_key(str(getattr(one, "key", "")))
-        if bar is None or bar.number != int(number) or bar.state != APPROVED:
+        if bar is None or bar.number != int(number):
             continue
-        if head_of(bar.head) == head_of(head):
+        book = approved if bar.state == APPROVED else withdrawn
+        at = head_of(bar.head)
+        book[at] = max(book.get(at, 0), bar.occasion)
+    for at, occasion in approved.items():
+        if at == head_of(head):
             continue                               # the act this withdrawal ends
-        if head_of(bar.head) == current:
-            return bar.head
+        if at == current and occasion > withdrawn.get(at, 0):
+            return at
     return None
 
 

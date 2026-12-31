@@ -81,6 +81,20 @@ def issue_tree_receipt(bed, receipt_id, tree):
         issued_at=bed.T0 + "Z"))
 
 
+def standing_heads(bed):
+    """Our confirmed approvals no later withdrawal at that head supersedes."""
+    import approval
+    approved, withdrawn = {}, {}
+    for one in bed.governor_.writer().intents("CONFIRMED"):
+        bar = approval.parse_key(str(getattr(one, "key", "")))
+        if bar is None or bar.number != bed.number:
+            continue
+        book = approved if bar.state == approval.APPROVED else withdrawn
+        book[bar.head] = max(book.get(bar.head, 0), bar.occasion)
+    return sorted(head for head, occasion in approved.items()
+                  if occasion > withdrawn.get(head, 0))
+
+
 def clean_head(bed):
     """H2 as an ordinary clean push: `src.py` only, Tier T1, green run."""
     state = bed.state
@@ -115,6 +129,7 @@ class AnOlderHeadsApprovalGoes(unittest.TestCase):
                 first = bed.entry(bed.tick())
                 self.assertTrue(first["approved"], first)
                 self.assertEqual(bed.approvals(HEAD), [bed.account()], first)
+                self.assertEqual(standing_heads(bed), [HEAD], first)
                 clean_head(bed)
                 issue_tree_receipt(bed, "R-clean", CLEAN_TREE)
                 second = bed.entry(bed.tick())
@@ -122,15 +137,22 @@ class AnOlderHeadsApprovalGoes(unittest.TestCase):
                 self.assertEqual([one["state"] for one in
                                   second["stale_revoked"]], ["revoked"],
                                  second)
+                self.assertEqual(standing_heads(bed), [CLEAN],
+                                 "the older head's approval still stands")
                 self.assertEqual(bed.approvals(HEAD), [],
                                  "the older head's approval still stands")
                 bed.revert_head()
                 third = bed.entry(bed.tick())
                 self.assertFalse(third["approved"], third)
+                self.assertEqual([one["state"] for one in
+                                  third["stale_revoked"]], ["revoked"], third)
+                self.assertEqual(standing_heads(bed), [],
+                                 "an approval at the head just left still stands")
                 self.assertEqual(bed.approvals(HEAD), [],
                                  "the withdrawn approval came back on the spent "
                                  "grant")
-                self.assertEqual(third["stale_revoked"], [], third)
+                self.assertEqual(bed.approvals(CLEAN), [],
+                                 "the head just left kept its approval")
 
     def test_h2_on_its_own_grant_withdraws_h1_and_the_revert_is_refused(self):
         for dialect in ("github", "bitbucket"):
@@ -147,16 +169,26 @@ class AnOlderHeadsApprovalGoes(unittest.TestCase):
                 self.assertEqual([one["state"] for one in
                                   second["stale_revoked"]], ["revoked"],
                                  second)
-                self.assertEqual(bed.approvals(HEAD), [],
+                self.assertEqual(standing_heads(bed), [MOVE],
                                  "the older head's approval still stands")
+                if dialect == "github":
+                    self.assertEqual(bed.approvals(HEAD), [],
+                                     "the older head's approval still stands")
                 self.assertIsNotNone(bed.grant_row("G-h2").consumed_at,
                                      "H2's own grant was not spent")
                 bed.revert_head()
                 third = bed.entry(bed.tick())
                 self.assertFalse(third["approved"], third)
+                self.assertEqual([one["state"] for one in
+                                  third["stale_revoked"]], ["revoked"], third)
+                self.assertEqual(standing_heads(bed), [],
+                                 "an approval at the head just left still stands")
                 self.assertEqual(bed.approvals(HEAD), [],
                                  "the withdrawn approval came back on the spent "
                                  "grant")
+                if dialect == "github":
+                    self.assertEqual(bed.approvals(MOVE), [],
+                                     "the head just left kept its approval")
 
 
 if __name__ == "__main__":
