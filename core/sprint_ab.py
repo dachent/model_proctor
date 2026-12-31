@@ -32,7 +32,7 @@ if _HERE not in sys.path:
 
 import ab_git  # noqa: E402
 from ab_files import (_load, files_under, outputs_folder, plant,  # noqa: E402
-                      sha256_file)
+                      restore_state, restored_record, sha256_file, take_state)
 from ab_host import attempt_state, results_short  # noqa: E402
 import ab_table  # noqa: E402
 import quarantine  # noqa: E402
@@ -115,6 +115,30 @@ def answer_sha(data) -> str:
 
 # ---------------------------------------------------------------------------
 # collect
+
+
+def _shared_restored(shared: Dict[str, Any]) -> Dict[str, Any]:
+    """The restore of AB-1#9, read from the two acts' own records.
+
+    `ab_spec --stage before_a` takes the state and leaves a marker inside the
+    snapshot; `--stage before_b` puts it back and leaves the restore's record.
+    The answer here is those two records against the snapshot's own bytes: a
+    spec that claims a restore, a snapshot whose bytes no longer match its
+    marker, or a restore that put back something else is not restored.
+    """
+    path = shared.get("path")
+    snapshot = shared.get("snapshot")
+    if not (isinstance(path, str) and path
+            and isinstance(snapshot, str) and snapshot):
+        return {"ok": False,
+                "detail": "no shared state named (path, snapshot); a claim is no "
+                          "restore"}
+    try:
+        record = restored_record(snapshot, path)
+    except AbRefused as exc:
+        return {"ok": False, "detail": "%s: %s" % (exc.code, exc.detail)}
+    return {"ok": True, "detail": "%d file(s) restored from the snapshot"
+                                  % len(record["files"])}
 
 
 def load_report(path, arm: str) -> Dict[str, Any]:
@@ -222,8 +246,8 @@ def collect(spec_source) -> Dict[str, Any]:
             or not (admission.get("main_ref") or admission.get("main_tree_sha")):
         raise AbRefused("spec_invalid", "admission.main_ref")
     shared = spec.get("shared_state")
-    if not isinstance(shared, dict) or "ok" not in shared:
-        raise AbRefused("spec_invalid", "shared_state.ok")
+    if not isinstance(shared, dict):
+        raise AbRefused("spec_invalid", "shared_state")
 
     inputs: Dict[str, Dict[str, str]] = {}
 
@@ -361,8 +385,7 @@ def collect(spec_source) -> Dict[str, Any]:
             "admission": {"main_tree_sha": facts["main_tree_sha"],
                           "main_ref": facts.get("main_ref"),
                           "main_source": source_sha},
-            "shared_state": {"ok": bool(shared.get("ok")),
-                             "detail": shared.get("detail")},
+            "shared_state": _shared_restored(shared),
             "manifest": manifest,
             "baseline": facts["baseline"],
             "test_files": facts["test_files"],

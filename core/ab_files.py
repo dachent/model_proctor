@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 from pathlib import Path
 from typing import Any, Dict, List, Sequence, Tuple
@@ -59,6 +60,145 @@ def outputs_folder(named: str, report_path) -> Path:
         if candidate.is_dir():
             return candidate
     return direct
+
+
+SHARED_MARKER = ".bvh-shared-state.json"
+SHARED_RESTORED = ".bvh-restored.json"
+
+
+def _unsafe(reason: str):
+    raise AbRefused("state_unsafe", reason)
+
+
+def _guarded(path: Path, snapshot: Path, repo=None) -> None:
+    """Every guard the shared state's folder needs, before anything is touched (AB-1#9).
+
+    The state is a folder the run declares: absolute, a real directory, no link
+    or junction in it or on the way, not a drive root, not a home folder or a
+    parent of one, not the repository or a parent of it, and the snapshot
+    outside it both ways.
+    """
+    for name, one in (("the state", path), ("the snapshot", snapshot)):
+        if not one.is_absolute():
+            _unsafe("%s is not an absolute path: %s" % (name, one))
+        raw = Path(os.path.abspath(str(one)))
+        if raw == Path(raw.anchor):
+            _unsafe("%s is a drive root: %s" % (name, raw))
+        home = Path.home()
+        if raw == home or raw in home.parents:
+            _unsafe("%s is a home folder or a parent of one: %s" % (name, raw))
+        for step in (raw, *raw.parents):
+            try:
+                link = os.path.islink(step) or bool(
+                    getattr(os.lstat(step), "st_reparse_tag", 0))
+            except OSError:
+                link = False
+            if link:
+                _unsafe("%s has a link or a junction on the way: %s" % (name, step))
+    if not path.is_dir():
+        _unsafe("the state is not a directory: %s" % path)
+    if repo is not None:
+        repo = Path(os.path.abspath(str(repo)))
+        if path == repo or path in repo.parents:
+            _unsafe("the state is the repository or a parent of it: %s" % path)
+    if path in snapshot.parents or snapshot in path.parents or path == snapshot:
+        _unsafe("the snapshot and the state hold one another: %s, %s"
+                % (path, snapshot))
+
+
+def take_state(folder, snapshot, repo=None) -> Dict[str, Any]:
+    """before_a: take the declared state, with a marker saying what was taken."""
+    path, target = Path(os.path.abspath(str(folder))), \
+        Path(os.path.abspath(str(snapshot)))
+    _guarded(path, target, repo)
+    if target.exists():
+        _unsafe("the snapshot is already there: %s" % target)
+    shutil.copytree(path, target)
+    marker = {"path": str(path), "files": files_under(target)}
+    (target / SHARED_MARKER).write_text(json.dumps(marker, indent=1),
+                                        encoding="utf-8")
+    return marker
+
+
+def _marker(snapshot: Path) -> Dict[str, Any]:
+    """The marker before_a left inside the snapshot, or a refusal by name."""
+    named = snapshot / SHARED_MARKER
+    if not named.is_file():
+        raise AbRefused("restore_unproven",
+                        "no snapshot taken by before_a is here: %s" % snapshot)
+    try:
+        data = json.loads(named.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        raise AbRefused("restore_unproven",
+                        "the snapshot's marker cannot be read: %s" % named)
+    if not isinstance(data, dict) or not isinstance(data.get("files"), dict):
+        raise AbRefused("restore_unproven", "the snapshot's marker is not a list")
+    return data
+
+
+def restore_state(folder, snapshot, repo=None) -> Dict[str, Any]:
+    """before_b: put the taken state back, whole, and answer what was put back.
+
+    The snapshot is checked against its own marker BEFORE anything in the state
+    is removed, so a snapshot that broke off refuses the restore and is left
+    whole. A restore that breaks off leaves the snapshot and refuses B.
+    """
+    path, source = Path(os.path.abspath(str(folder))), \
+        Path(os.path.abspath(str(snapshot)))
+    _guarded(path, source, repo)
+    marker = _marker(source)
+    if marker.get("path") != str(path):
+        raise AbRefused("restore_unproven",
+                        "the snapshot was taken of another folder: %s" % marker.get("path"))
+    wanted = dict(marker["files"])
+    here = files_under(source)
+    here.pop(SHARED_MARKER, None)
+    if here != wanted:
+        apart = sorted(rel for rel in set(here) | set(wanted)
+                       if here.get(rel) != wanted.get(rel))
+        raise AbRefused("snapshot_changed",
+                        "the snapshot no longer holds what it took: %s"
+                        % ", ".join(apart[:3]))
+    try:
+        for old in sorted(path.rglob("*"), reverse=True):
+            if old.is_file() and old.relative_to(path).as_posix() not in wanted:
+                old.unlink()
+        for rel in sorted(wanted):
+            destination = path / rel
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source / rel, destination)
+    except OSError as exc:
+        raise AbRefused("restore_failed",
+                        "the restore broke off: %s" % exc) from None
+    put_back = files_under(path)
+    if put_back != wanted:
+        apart = sorted(rel for rel in set(put_back) | set(wanted)
+                       if put_back.get(rel) != wanted.get(rel))
+        raise AbRefused("restore_failed",
+                        "the state put back differs at %s" % ", ".join(apart[:3]))
+    record = {"path": str(path), "files": put_back}
+    (source.parent / SHARED_RESTORED).write_text(json.dumps(record, indent=1),
+                                                 encoding="utf-8")
+    return record
+
+
+def restored_record(snapshot, path) -> Dict[str, Any]:
+    """What before_b put back for this snapshot, or a refusal by name (collect)."""
+    source = Path(os.path.abspath(str(snapshot)))
+    named = source.parent / SHARED_RESTORED
+    if not named.is_file():
+        raise AbRefused("restore_failed", "no restore was recorded for %s" % source)
+    try:
+        record = json.loads(named.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        raise AbRefused("restore_failed", "the restore's record cannot be read")
+    if not isinstance(record, dict) or record.get("path") != str(path) \
+            or not isinstance(record.get("files"), dict):
+        raise AbRefused("restore_failed", "the restore's record names another folder")
+    marker = _marker(source)
+    if record["files"] != marker["files"]:
+        raise AbRefused("restore_failed", "the restore put back another state")
+    return record
 
 
 def files_under(folder) -> Dict[str, str]:

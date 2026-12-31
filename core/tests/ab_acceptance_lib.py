@@ -36,6 +36,9 @@ def _core():
 
 CORE = _core()
 TOOL = CORE / "sprint_ab.py"
+if str(CORE) not in sys.path:
+    sys.path.insert(0, str(CORE))
+import sprint_ab as _sprint_ab  # noqa: E402 - the helpers AB-1#9 asks for
 JOBS = int(os.environ.get("AB_JOBS") or 4)
 TIMEOUT = 300
 ENV = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
@@ -366,8 +369,27 @@ class Evidence:
         self.spec = {"sprint": sprint,
                      "repo": {"path": str(self.shop.repo), "base_ref": line.base,
                               "head_ref": line.head},
-                     "admission": {"main_ref": line.base}, "shared_state": {"ok": True}}
+                     "admission": {"main_ref": line.base},
+                     "shared_state": self.shared_state()}
         self.dir = self.shop.folder()
+
+    def shared_state(self):
+        """The state the arms share, taken by before_a and put back by before_b.
+
+        The product's own acts (AB-1#9): the take writes the marker inside the
+        snapshot, a change the way A leaves one, the restore writes its record,
+        and the spec names only the folder and the snapshot.
+        """
+        folder = self.shop.folder()
+        state = folder / "shared-state"
+        state.mkdir()
+        (state / "ledger.txt").write_text("before A\n", encoding="utf-8")
+        snapshot = folder / "shared-snapshot"
+        _sprint_ab.take_state(state, snapshot, self.shop.repo)
+        (state / "ledger.txt").write_text("A wrote here\n", encoding="utf-8")
+        (state / "cache.bin").write_bytes(b"a run's leftovers")
+        _sprint_ab.restore_state(state, snapshot, self.shop.repo)
+        return {"path": str(state), "snapshot": str(snapshot)}
 
     @staticmethod
     def sha256(data):
