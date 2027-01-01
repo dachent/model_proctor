@@ -667,8 +667,8 @@ def _outside(register, ticket, names):
             continue
         if example is not None:
             return ((closure_scope.SCOPE_OUTSIDE,
-                     "%s is outside the ruled scope of %s: no ruled path names "
-                     "it" % (example, ticket)), contained, undecided)
+                     "%s is outside the ruled scope of %s, so %s does not start"
+                     % (example, ticket, one)), contained, undecided)
         beyond, met, walked = _outside_example(machine, protected)
         if not walked:
             undecided.append(one)
