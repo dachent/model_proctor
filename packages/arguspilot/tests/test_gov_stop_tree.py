@@ -349,6 +349,63 @@ class PageBody(Base):
                              % len(page))
 
 
+class Identity(Base):
+    """A recorded number that is now another process is not ended (R24).
+
+    The store's rows are identities: a pid **and** the creation time it had. A
+    number whose creation time no longer matches is somebody else's process —
+    never this lane's — and the read-back neither ends it nor names it. The
+    lease is the other half: a row on another lane's lease is not this tree.
+    """
+
+    def test_a_recorded_number_that_is_now_another_process_is_not_ended(self):
+        governor = self.governor()
+        _sid, lease_id = self.lane_with_a_queue(governor)
+        sleeper = subprocess.Popen([sys.executable, "-c", SLEEP])
+        self.addCleanup(lambda: (sleeper.kill(), sleeper.wait(10)))
+        now = ifc.process_creation_time(sleeper.pid)
+        self.assertIsNotNone(now, "the sleeper's creation time cannot be read")
+        # one 100-ns tick earlier: the same number, another creation time
+        stale = str(int(now) - 1)
+        self.conn.execute(
+            "INSERT INTO lease_processes(lease_id, pid, created_at, role) "
+            "VALUES(?, ?, ?, 'helper')", (lease_id, sleeper.pid, stale))
+        self.conn.commit()
+        self.cancel(governor)
+        body = self.tick_until(governor, passes=2)
+        self.assertEqual(body.get("state"), "closed", body)
+        self.assertTrue(stop.alive(ifc.ProcessIdentity(sleeper.pid, now)),
+                        "a process whose recorded creation time is another's "
+                        "was ended: %s" % (body,))
+        self.assertEqual(body.get("failures") or [], [], body)
+
+    def test_a_process_recorded_on_another_lane_s_lease_is_not_ended(self):
+        governor = self.governor()
+        _sid, _lease = self.lane_with_a_queue(governor)
+        _other, other_lease = self.lane_with_a_queue(
+            governor, lane="s7a/lane-b", sid="session_other")
+        helper = subprocess.Popen([sys.executable, "-c", SLEEP])
+        self.addCleanup(lambda: (helper.kill(), helper.wait(10)))
+        helper_now = ifc.ProcessIdentity(helper.pid,
+                                         ifc.process_creation_time(helper.pid))
+        self.assertTrue(stop.alive(helper_now), "the helper never started")
+        self.conn.execute(
+            "INSERT INTO lease_processes(lease_id, pid, created_at, role) "
+            "VALUES(?, ?, ?, 'helper')",
+            (other_lease, helper_now.pid, helper_now.created_at))
+        self.conn.commit()
+        self.cancel(governor)
+        body = self.tick_until(governor, passes=2)
+        self.assertEqual(body.get("state"), "closed", body)
+        self.assertTrue(stop.alive(helper_now),
+                        "a process recorded on another lane's lease was ended "
+                        "by this lane's stop: %s" % (body,))
+        self.assertEqual([int(one.get("pid")) for one in
+                          body.get("processes_recorded") or ()], [],
+                         "the stop read another lane's lease as its own tree: "
+                         "%s" % (body,))
+
+
 class Held(Base):
     """The identity check and the termination are one window (`stop.end`).
 
