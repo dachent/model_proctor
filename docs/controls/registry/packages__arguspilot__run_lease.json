@@ -22,17 +22,15 @@
         "{tree}/control.db",
         "--tree",
         "{tree}",
-        "--observed",
-        "{tree}/observed.json",
         "--json"
       ],
       "seed": {
         "files": {
           "launch.json": "{\n  \"schema\": \"bvh.launch/1\",\n  \"lock\": \"versions.lock.json\",\n  \"credentials\": {},\n  \"surfaces\": {}\n}\n",
           "versions.lock.json": "{\n  \"schema\": \"bvh.versions/v1\",\n  \"components\": {\n    \"kimi_code\": {\n      \"version\": \"2.10.1\",\n      \"licence\": \"proprietary\"\n    },\n    \"superpowers\": {\n      \"version\": \"7.0.1\",\n      \"licence\": \"MIT\"\n    },\n    \"gitleaks\": {\n      \"version\": \"8.28.0\",\n      \"licence\": \"MIT\",\n      \"sha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n    },\n    \"python\": {\n      \"version\": \"3.10\",\n      \"licence\": \"PSF-2.0\"\n    }\n  },\n  \"pins\": {\n    \"roles\": {\n      \"worker\": [\n        \"seed-skill\"\n      ]\n    },\n    \"skills\": {\n      \"seed-skill\": {\n        \"sha256\": \"a8364a09c50f4de02a1963b5a7f329b33f4a07b3bfd48fb9d371e11adf662d37\",\n        \"tree_sha256\": \"0d011a15e32c4a4c0b299b4e81983f7fc77f6fddd993b3189864a5c833887db0\"\n      }\n    }\n  }\n}\n",
-          "observed.json": "{\n  \"kimi_code\": {\"version\": \"2.10.1\", \"sha256\": null},\n  \"superpowers\": {\"version\": \"7.0.1\", \"sha256\": null},\n  \"gitleaks\": {\"version\": \"8.28.0\", \"sha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\n  \"python\": {\"version\": \"3.10.7\", \"sha256\": null}\n}\n",
           "kimi/plugins/managed/superpowers/skills/seed-skill/SKILL.md": "An invented skill for a control seed.",
-          ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n"
+          ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n",
+          "kimi/plugins/managed/superpowers/package.json": "{\"version\": \"7.0.1\"}"
         },
         "args": [
           "--lock",
@@ -50,7 +48,9 @@
         "expect_exit": 4,
         "expect_code": "ttl_required",
         "paths": {
-          "skills": "kimi/skills"
+          "kimi_home": "kimi",
+          "skills": "kimi/skills",
+          "tools": "machine/tools"
         },
         "git_init": true,
         "files_from": {
@@ -67,10 +67,10 @@
       "twin": {
         "files": {
           "launch.json": "{\n  \"schema\": \"bvh.launch/1\",\n  \"lock\": \"versions.lock.json\",\n  \"credentials\": {},\n  \"surfaces\": {}\n}\n",
-          "versions.lock.json": "{\n  \"schema\": \"bvh.versions/v1\",\n  \"components\": {\n    \"kimi_code\": {\n      \"version\": \"2.10.1\",\n      \"licence\": \"proprietary\"\n    },\n    \"superpowers\": {\n      \"version\": \"7.0.1\",\n      \"licence\": \"MIT\"\n    },\n    \"gitleaks\": {\n      \"version\": \"8.28.0\",\n      \"licence\": \"MIT\",\n      \"sha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n    },\n    \"python\": {\n      \"version\": \"3.10\",\n      \"licence\": \"PSF-2.0\"\n    }\n  },\n  \"pins\": {\n    \"roles\": {\n      \"worker\": [\n        \"seed-skill\"\n      ]\n    },\n    \"skills\": {\n      \"seed-skill\": {\n        \"sha256\": \"a8364a09c50f4de02a1963b5a7f329b33f4a07b3bfd48fb9d371e11adf662d37\",\n        \"tree_sha256\": \"0d011a15e32c4a4c0b299b4e81983f7fc77f6fddd993b3189864a5c833887db0\"\n      }\n    }\n  }\n}\n",
-          "observed.json": "{\n  \"kimi_code\": {\"version\": \"2.10.1\", \"sha256\": null},\n  \"superpowers\": {\"version\": \"7.0.1\", \"sha256\": null},\n  \"gitleaks\": {\"version\": \"8.28.0\", \"sha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\n  \"python\": {\"version\": \"3.10.7\", \"sha256\": null}\n}\n",
           "kimi/plugins/managed/superpowers/skills/seed-skill/SKILL.md": "An invented skill for a control seed.",
-          ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n"
+          ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n",
+          "kimi/plugins/managed/superpowers/package.json": "{\"version\": \"7.0.1\"}",
+          "versions.lock.json": "{\n  \"schema\": \"bvh.versions/v1\",\n  \"components\": {\n    \"kimi_code\": {\n      \"version\": \"2.10.1\",\n      \"licence\": \"proprietary\"\n    },\n    \"superpowers\": {\n      \"version\": \"7.0.1\",\n      \"licence\": \"MIT\"\n    },\n    \"gitleaks\": {\n      \"version\": \"8.28.0\",\n      \"licence\": \"MIT\",\n      \"sha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n    },\n    \"python\": {\n      \"version\": \"3.10\",\n      \"licence\": \"PSF-2.0\"\n    }\n  },\n  \"pins\": {\n    \"roles\": {\n      \"worker\": [\n        \"seed-skill\"\n      ]\n    },\n    \"skills\": {\n      \"seed-skill\": {\n        \"sha256\": \"a8364a09c50f4de02a1963b5a7f329b33f4a07b3bfd48fb9d371e11adf662d37\",\n        \"tree_sha256\": \"0d011a15e32c4a4c0b299b4e81983f7fc77f6fddd993b3189864a5c833887db0\"\n      }\n    }\n  }\n}\n"
         },
         "args": [
           "--lock",
@@ -89,7 +89,9 @@
         ],
         "expect_exit": 0,
         "paths": {
-          "skills": "kimi/skills"
+          "kimi_home": "kimi",
+          "skills": "kimi/skills",
+          "tools": "machine/tools"
         },
         "git_init": true,
         "files_from": {
@@ -101,6 +103,9 @@
           ".githooks/pre-push": "38674985a78049f38b0f97c68e0dcfeede4838da7c07e307d1b5e195e4bc4379",
           "core/hooks_check.py": "5709bb287aa3cb48025fd0598fc986510c9e87d2d8a297a444184bdb3a226684",
           "core/scan_engine.py": "eb44486c8e7121ee47bc72eedf205ae70004a0203c4cf2047319788b650e728b"
+        },
+        "measured": {
+          "versions.lock.json": "observed_lock"
         }
       },
       "acceptance_test": "packages/arguspilot/tests/test_run_lease.py::Refusals::test_a_run_without_a_ttl_is_refused",
@@ -128,17 +133,15 @@
         "{tree}/control.db",
         "--tree",
         "{tree}",
-        "--observed",
-        "{tree}/observed.json",
         "--json"
       ],
       "seed": {
         "files": {
           "launch.json": "{\n  \"schema\": \"bvh.launch/1\",\n  \"lock\": \"versions.lock.json\",\n  \"credentials\": {},\n  \"surfaces\": {}\n}\n",
-          "versions.lock.json": "{\n  \"schema\": \"bvh.versions/v1\",\n  \"components\": {\n    \"kimi_code\": {\n      \"version\": \"2.10.1\",\n      \"licence\": \"proprietary\"\n    },\n    \"superpowers\": {\n      \"version\": \"7.0.1\",\n      \"licence\": \"MIT\"\n    },\n    \"gitleaks\": {\n      \"version\": \"8.28.0\",\n      \"licence\": \"MIT\",\n      \"sha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n    },\n    \"python\": {\n      \"version\": \"3.10\",\n      \"licence\": \"PSF-2.0\"\n    }\n  },\n  \"pins\": {\n    \"roles\": {\n      \"worker\": [\n        \"seed-skill\"\n      ]\n    },\n    \"skills\": {\n      \"seed-skill\": {\n        \"sha256\": \"a8364a09c50f4de02a1963b5a7f329b33f4a07b3bfd48fb9d371e11adf662d37\",\n        \"tree_sha256\": \"0d011a15e32c4a4c0b299b4e81983f7fc77f6fddd993b3189864a5c833887db0\"\n      }\n    }\n  }\n}\n",
-          "observed.json": "{\n  \"kimi_code\": {\"version\": \"2.10.1\", \"sha256\": null},\n  \"superpowers\": {\"version\": \"7.0.1\", \"sha256\": null},\n  \"gitleaks\": {\"version\": \"8.28.0\", \"sha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\n  \"python\": {\"version\": \"3.10.7\", \"sha256\": null}\n}\n",
           "kimi/plugins/managed/superpowers/skills/seed-skill/SKILL.md": "An invented skill for a control seed.",
-          ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n"
+          ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n",
+          "kimi/plugins/managed/superpowers/package.json": "{\"version\": \"7.0.1\"}",
+          "versions.lock.json": "{\n  \"schema\": \"bvh.versions/v1\",\n  \"components\": {\n    \"kimi_code\": {\n      \"version\": \"2.10.1\",\n      \"licence\": \"proprietary\"\n    },\n    \"superpowers\": {\n      \"version\": \"7.0.1\",\n      \"licence\": \"MIT\"\n    },\n    \"gitleaks\": {\n      \"version\": \"8.28.0\",\n      \"licence\": \"MIT\",\n      \"sha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n    },\n    \"python\": {\n      \"version\": \"3.10\",\n      \"licence\": \"PSF-2.0\"\n    }\n  },\n  \"pins\": {\n    \"roles\": {\n      \"worker\": [\n        \"seed-skill\"\n      ]\n    },\n    \"skills\": {\n      \"seed-skill\": {\n        \"sha256\": \"a8364a09c50f4de02a1963b5a7f329b33f4a07b3bfd48fb9d371e11adf662d37\",\n        \"tree_sha256\": \"0d011a15e32c4a4c0b299b4e81983f7fc77f6fddd993b3189864a5c833887db0\"\n      }\n    }\n  }\n}\n"
         },
         "args": [
           "--lock",
@@ -158,7 +161,9 @@
         "expect_exit": 5,
         "expect_code": "child_failed",
         "paths": {
-          "skills": "kimi/skills"
+          "kimi_home": "kimi",
+          "skills": "kimi/skills",
+          "tools": "machine/tools"
         },
         "git_init": true,
         "files_from": {
@@ -170,15 +175,18 @@
           ".githooks/pre-push": "38674985a78049f38b0f97c68e0dcfeede4838da7c07e307d1b5e195e4bc4379",
           "core/hooks_check.py": "5709bb287aa3cb48025fd0598fc986510c9e87d2d8a297a444184bdb3a226684",
           "core/scan_engine.py": "eb44486c8e7121ee47bc72eedf205ae70004a0203c4cf2047319788b650e728b"
+        },
+        "measured": {
+          "versions.lock.json": "observed_lock"
         }
       },
       "twin": {
         "files": {
           "launch.json": "{\n  \"schema\": \"bvh.launch/1\",\n  \"lock\": \"versions.lock.json\",\n  \"credentials\": {},\n  \"surfaces\": {}\n}\n",
-          "versions.lock.json": "{\n  \"schema\": \"bvh.versions/v1\",\n  \"components\": {\n    \"kimi_code\": {\n      \"version\": \"2.10.1\",\n      \"licence\": \"proprietary\"\n    },\n    \"superpowers\": {\n      \"version\": \"7.0.1\",\n      \"licence\": \"MIT\"\n    },\n    \"gitleaks\": {\n      \"version\": \"8.28.0\",\n      \"licence\": \"MIT\",\n      \"sha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n    },\n    \"python\": {\n      \"version\": \"3.10\",\n      \"licence\": \"PSF-2.0\"\n    }\n  },\n  \"pins\": {\n    \"roles\": {\n      \"worker\": [\n        \"seed-skill\"\n      ]\n    },\n    \"skills\": {\n      \"seed-skill\": {\n        \"sha256\": \"a8364a09c50f4de02a1963b5a7f329b33f4a07b3bfd48fb9d371e11adf662d37\",\n        \"tree_sha256\": \"0d011a15e32c4a4c0b299b4e81983f7fc77f6fddd993b3189864a5c833887db0\"\n      }\n    }\n  }\n}\n",
-          "observed.json": "{\n  \"kimi_code\": {\"version\": \"2.10.1\", \"sha256\": null},\n  \"superpowers\": {\"version\": \"7.0.1\", \"sha256\": null},\n  \"gitleaks\": {\"version\": \"8.28.0\", \"sha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\n  \"python\": {\"version\": \"3.10.7\", \"sha256\": null}\n}\n",
           "kimi/plugins/managed/superpowers/skills/seed-skill/SKILL.md": "An invented skill for a control seed.",
-          ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n"
+          ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n",
+          "kimi/plugins/managed/superpowers/package.json": "{\"version\": \"7.0.1\"}",
+          "versions.lock.json": "{\n  \"schema\": \"bvh.versions/v1\",\n  \"components\": {\n    \"kimi_code\": {\n      \"version\": \"2.10.1\",\n      \"licence\": \"proprietary\"\n    },\n    \"superpowers\": {\n      \"version\": \"7.0.1\",\n      \"licence\": \"MIT\"\n    },\n    \"gitleaks\": {\n      \"version\": \"8.28.0\",\n      \"licence\": \"MIT\",\n      \"sha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n    },\n    \"python\": {\n      \"version\": \"3.10\",\n      \"licence\": \"PSF-2.0\"\n    }\n  },\n  \"pins\": {\n    \"roles\": {\n      \"worker\": [\n        \"seed-skill\"\n      ]\n    },\n    \"skills\": {\n      \"seed-skill\": {\n        \"sha256\": \"a8364a09c50f4de02a1963b5a7f329b33f4a07b3bfd48fb9d371e11adf662d37\",\n        \"tree_sha256\": \"0d011a15e32c4a4c0b299b4e81983f7fc77f6fddd993b3189864a5c833887db0\"\n      }\n    }\n  }\n}\n"
         },
         "args": [
           "--lock",
@@ -197,7 +205,9 @@
         ],
         "expect_exit": 0,
         "paths": {
-          "skills": "kimi/skills"
+          "kimi_home": "kimi",
+          "skills": "kimi/skills",
+          "tools": "machine/tools"
         },
         "git_init": true,
         "files_from": {
@@ -209,6 +219,9 @@
           ".githooks/pre-push": "38674985a78049f38b0f97c68e0dcfeede4838da7c07e307d1b5e195e4bc4379",
           "core/hooks_check.py": "5709bb287aa3cb48025fd0598fc986510c9e87d2d8a297a444184bdb3a226684",
           "core/scan_engine.py": "eb44486c8e7121ee47bc72eedf205ae70004a0203c4cf2047319788b650e728b"
+        },
+        "measured": {
+          "versions.lock.json": "observed_lock"
         }
       },
       "acceptance_test": "packages/arguspilot/tests/test_run_lease.py::Exit::test_a_failing_child_is_a_launcher_failure",

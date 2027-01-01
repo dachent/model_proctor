@@ -45,6 +45,7 @@ for _path in (str(_REPO / "core"), str(Path(__file__).resolve().parent)):
         sys.path.insert(0, _path)
 
 import state_service  # noqa: E402
+import interfaces as ifc  # noqa: E402
 
 INTERFACE = "Views"
 CONTROLS = ("ctl-s9-tracker-unreadable",)
@@ -361,7 +362,7 @@ def _status_rows(root, db, now, spool_root=None, published=None):
     else:
         rows.append(_row("spool_oldest", "oldest spool request", UNREADABLE,
                          why="the spool folder is not there"))
-    wal = Path(root) / "control.db-wal"
+    wal = Path(str(db) + "-wal")
     try:
         if wal.exists():
             rows.append(_row("wal_bytes", "WAL bytes", OK,
@@ -557,7 +558,7 @@ def status(state_root, now=None, db_path=None, spool_root=None):
     """Every figure from the store or the file that holds it."""
     reference = _now(now)
     root = Path(state_root)
-    db = Path(db_path) if db_path else root / "control.db"
+    db = Path(db_path) if db_path else state_service.store_path(root)
     snapshot = state_service.read_snapshot(
         root, now=reference.replace(tzinfo=None).strftime("%Y-%m-%dT%H:%M:%S"))
     reread = None
@@ -592,8 +593,12 @@ def probe_rows(state_root, path=None):
     one `UNREADABLE` row: a probe nobody can read is not a green channel.
     """
     target = Path(path) if path else Path(state_root) / "probes.json"
-    channels = ("state", "custody", "gov", "governor_stop", "push",
-                "tracker_transition", "spool_write", "mutating_verb",
+    # L-7: the eight reachable transports are channels of the same record; a
+    # record nobody wrote is NOT_RECORDED for them too, not silent.
+    channels = ("state", "custody", "gov", "governor_stop",
+                "python-c", "claude", "kimi", "global-claude-md",
+                "global-agents-md", "tools", "pip-user-site", "npm-prefix",
+                "push", "tracker_transition", "spool_write", "mutating_verb",
                 "session_prompt")
     if not target.is_file():
         return [_row(name, "channel %s (3.1)" % (name,), NOT_RECORDED,
@@ -684,7 +689,7 @@ def eta(state_root, remaining, now=None, db_path=None):
     if isinstance(remaining, bool) or not isinstance(remaining, int) or remaining < 0:
         raise ViewRefused("eta", "view_shape",
                           "remaining is a whole number of steps")
-    db = Path(db_path) if db_path else Path(state_root) / "control.db"
+    db = Path(db_path) if db_path else state_service.store_path(state_root)
     good, named = _runs(db)
     if not good:
         return {"schema": SCHEMA, "shown": False,
@@ -819,7 +824,7 @@ def render_tracker(answer):
 
 def evidence(state_root, db_path=None):
     """The ledger's own evidence rows, by id and hash."""
-    db = Path(db_path) if db_path else Path(state_root) / "control.db"
+    db = Path(db_path) if db_path else state_service.store_path(state_root)
 
     def read(conn):
         receipts = [dict(one) for one in conn.execute(
@@ -896,6 +901,12 @@ def main(argv=None):
         print(json.dumps({"ok": False, "code": "view_unreadable",
                           "detail": "%s: %s" % (type(exc).__name__, exc)},
                          sort_keys=True))
+        return 1
+    except ifc.InterfaceRefused as exc:
+        # the note in the S4 review: a broken release record is a named refusal,
+        # never an unhandled traceback out of `store_path`
+        print(json.dumps({"ok": False, "code": exc.code,
+                          "detail": exc.detail}, sort_keys=True))
         return 1
     except ViewRefused as exc:
         print(json.dumps({"ok": False, "code": exc.code,

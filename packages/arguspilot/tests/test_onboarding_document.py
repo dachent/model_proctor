@@ -263,15 +263,17 @@ class Onboarding(unittest.TestCase):
         self.assertEqual(record["state"], "installed", record.get("state"))
         first = record.get("first_tick") or {}
         self.assertTrue(first.get("completed"), first)
-        # the config: beside the releases, the owner's file
-        root_config = self.world.gov / "config.json"
+        # the config: the file the record names, the owner's, outside the locked
+        # release (S4-O38's LED-1 R24: a state root of its own keeps its own
+        # configuration, and the release record names the one in force)
+        root_config = Path(record["config"])
         self.assertTrue(root_config.is_file(), sorted(
             one.name for one in self.world.gov.iterdir()))
         body = json.loads(root_config.read_text(encoding="utf-8"))
         release = Path(record["folder"])
         self.assertFalse((release / "config.json").is_file(),
                          "the config lies inside the locked release")
-        self.assertNotIn("config.json",
+        self.assertNotIn(root_config.name,
                          json.loads((release / "release-manifest.json")
                                     .read_text(encoding="utf-8"))["files"],
                          "the release manifest hashes the owner's config")

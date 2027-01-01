@@ -58,6 +58,11 @@ VERB = "child"
 ENTITY = "child_session"
 #: The link this module reads and writes: the sessions table's own column.
 LINK = "parent_sid"
+#: The states a child's row holds once it is closed: `_end_child` and the tick's
+#: session end write `closed`, the dispatcher's gone-session close writes
+#: `missing`, and a child's own outcome is `ended`. ONE list: every question of
+#: "is this child still open" (`open_children`, `upkeep`) reads it.
+END_STATES = ("closed", "missing", "ended")
 ORDER_LIMIT = 60_000
 NAME_PREFIX = ">> "
 
@@ -398,6 +403,10 @@ def _end_child(governor, key, body, at=None, *, code="child_closed",
                 governor.leases().release_slot(slot_id, child_sid)
             except ifc.InterfaceRefused:
                 pass
+    # the close of the child the lane waited for spends the lane's watch: the
+    # sleep it armed is over (GOV-2 R23, AG-6)
+    _spend_parent_watches(governor, str(body.get("parent_sid") or ""), at,
+                          "the child %s closed" % (child_sid or "(unknown)",))
     lease_id = str(body.get("lease_id") or "")
     if lease_id:
         _abandon(governor, lease_id, str(body.get("lane") or ""))
@@ -405,6 +414,22 @@ def _end_child(governor, key, body, at=None, *, code="child_closed",
                  at=clock.now(at))
     _note(governor.store(), conn, key, ended, at)
     return ended
+
+
+def _spend_parent_watches(governor, parent_sid, at, why):
+    """The parent's own armed watches, spent by its child's close (AG-6)."""
+    if not parent_sid:
+        return []
+    import reasons
+    try:
+        row = governor.store().connection().execute(
+            "SELECT lane FROM sessions WHERE sid=?", (parent_sid,)).fetchone()
+        if row is None:
+            return []
+        return reasons.spend_watches(governor, str(row["lane"]), parent_sid,
+                                     at=at, why=why)
+    except Exception:                            # noqa: BLE001 - the close stands
+        return []
 
 
 def _notify_done(governor, key, body, at=None, report=None):
@@ -466,6 +491,18 @@ def _finish_step(governor, key, body, at=None, report=None):
     except ChildRefused as exc:
         # the turns could not be read: the child is not ended on a refusal
         return dict(body, state="opened", unreadable=exc.code)
+    import turns
+    still_open, _why = turns._open_dependencies(governor, child_sid)
+    if still_open is None:
+        # unreadable is held, never ended: the child stays open and is named
+        return dict(body, state="opened", unreadable="adapter_unknown",
+                    detail="the child's dependencies cannot be read")
+    if still_open:
+        # a child whose own child — or the live process on its own lease — still
+        # runs is not done: its row stays open, its parent is not told, and its
+        # slot and lease stay (GOV-2 R23). One function answers it for the
+        # closer and for the turn (AG-5)
+        return dict(body, state="opened", children=list(still_open))
     where = _write_message(governor, body, text)
     parent = governor.store().connection().execute(
         "SELECT * FROM sessions WHERE sid=?", (body["parent_sid"],)).fetchone()
@@ -578,7 +615,9 @@ def _send_order(governor, child_sid, order, policy):
     """The child's own prompt: its order, scanned, under its own id, read back."""
     _scanned("child order to %s" % (child_sid,), order, policy)
     prompt_id = "child-order-%s" % (child_sid,)
-    ok, sent = _guarded(governor.host.prompt, child_sid, order, prompt_id)
+    import dispatch
+    ok, sent = dispatch.touched(governor, child_sid, prompt_id, "child_order",
+                                order, governor.host.prompt)
     if not ok:
         raise ChildRefused("child_order_unsent",
                            "the child cannot be told its order: %s"
@@ -763,9 +802,24 @@ def _note(store, conn, key, body, at=None):
 
 
 def open_children(conn, parent_sid):
-    """The children of this session that are still open (the close names them)."""
-    rows = conn.execute("SELECT * FROM sessions WHERE %s=? AND state<>'ended'"
-                        % (LINK,), (str(parent_sid),)).fetchall()
+    """The children of this session that are still open, of **any depth**.
+
+    A child is closed in every state the shipped closers write (`END_STATES`):
+    one list, asked once here. The walk is by `parent_sid`, not by the
+    intermediate's state: a grandchild whose own parent was closed is still a
+    child of this session (GOV-2 R23: the wrapper's exit is not completion).
+    """
+    marks = ", ".join("?" for _one in END_STATES)
+    rows = conn.execute(
+        "WITH RECURSIVE tree(sid) AS ("
+        " SELECT sid FROM sessions WHERE %s = ?"
+        " UNION"
+        " SELECT one.sid FROM sessions one JOIN tree"
+        "   ON one.%s = tree.sid"
+        ") SELECT s.* FROM sessions s JOIN tree ON s.sid = tree.sid"
+        " WHERE s.state NOT IN (%s)"
+        % (LINK, LINK, marks),
+        (str(parent_sid),) + END_STATES).fetchall()
     return [{"sid": row["sid"], "name": row["name"], "state": row["state"]}
             for row in rows]
 
@@ -831,7 +885,10 @@ def _tell_parent(governor, parent, body, at=None, policy=None, done=False):
                            % (exc.reason,)) from None
     prompt_id = ("child-done-%s" if done else "child-%s") \
         % (body.get("child_sid"),)
-    ok, sent = _guarded(governor.host.prompt, parent["sid"], text, prompt_id)
+    import dispatch
+    ok, sent = dispatch.touched(
+        governor, parent["sid"], prompt_id,
+        "child_done" if done else "child_notice", text, governor.host.prompt)
     if not ok:
         raise ChildRefused("child_parent_uninformed",
                            "the parent cannot be told: %s" % (sent.code,))

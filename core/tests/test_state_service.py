@@ -607,13 +607,17 @@ class InitLockTest(_Base):
 
     def test_a_lock_of_the_wrong_shape_names_the_manual_step(self):
         self.state.mkdir(parents=True, exist_ok=True)
-        for body in ("[]", "", '"text"', '{"holder": 5}'):
+        # an empty file is a half-written init: held, not an unreadable record
+        cases = {"[]": ifc.SPOOL_UNREADABLE, "": ifc.LOCK_HELD,
+                 '"text"': ifc.SPOOL_UNREADABLE,
+                 '{"holder": 5}': ifc.SPOOL_UNREADABLE}
+        for body, code in cases.items():
             with self.subTest(body=body):
                 svc.lock_path(self.state).write_text(body, encoding="utf-8")
                 with self.assertRaises(ifc.InterfaceRefused) as caught:
                     with svc.init_lock(self.state, "lead"):
                         pass
-                self.assertEqual(caught.exception.code, ifc.SPOOL_UNREADABLE)
+                self.assertEqual(caught.exception.code, code)
                 self.assertIn("remove", caught.exception.detail.lower())
         svc.lock_path(self.state).unlink()
 

@@ -31,7 +31,6 @@ from gov_kit import GovCase  # noqa: E402
 import adapter_doubles  # noqa: E402
 import interfaces as ifc  # noqa: E402
 import platform_double  # noqa: E402
-import standing_rules  # noqa: E402
 from bar import hosts as bar_hosts  # noqa: E402
 
 TICKET = adapter_doubles.TICKET
@@ -59,7 +58,7 @@ def _target(key, lane, base):
 
 
 class _Host:
-    """The platform answers the register path at these bases; the kit the rest."""
+    """The platform answers every path at these bases; the kit the rest."""
 
     def __init__(self, state, fake, bases, down=()):
         transport = platform_double.github(state)
@@ -82,7 +81,12 @@ class _Host:
         return self._fake.read_head(ref)
 
     def read_blob(self, rev, path):
-        if path == standing_rules.REGISTER_PATH and rev in self._bases:
+        """Every path at these bases is the platform's own answer.
+
+        The platform states the base's tree; a path its tree does not hold is
+        the platform's 404 (the G0 gate's manifest read, AUT-2 R24, included).
+        """
+        if rev in self._bases:
             return self._platform.read_blob(rev, path)
         return self._fake.read_blob(rev, path)
 

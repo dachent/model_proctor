@@ -228,6 +228,7 @@ class Verdict(NamedTuple):
     checks: tuple = ()
     notes: tuple = ()
     override: tuple = ()
+    grant: object = None          # AUT-1#2: the grant an exception rests on, if any
 
     @property
     def codes(self):
@@ -239,6 +240,7 @@ class Verdict(NamedTuple):
                 "notes": [one.as_dict() for one in self.notes],
                 "necessity": self.necessity,
                 "override": list(self.override),
+                "grant": self.grant,
                 "checks": list(self.checks),
                 "read": None if self.read is None else self.read.as_dict()}
 
@@ -361,6 +363,159 @@ def _ruled(paths, rulings, digest=None):
             continue
         out.append(str(path))
     return out
+
+
+GRANT_EXCEPTABLE = ("paths_unruled", "scope_outside")
+
+
+def merge_scope(repo, pr):
+    """The one merge a grant names: its repository, its pull request, its full head."""
+    return "merge:%s#%s@%s" % (repo, getattr(pr, "number", ""),
+                               getattr(pr, "head_sha", ""))
+
+
+def moment(value):
+    """A stored moment in the register's one spelling, or None when unreadable."""
+    import ledger as ledger_module
+    text = str(value or "").strip()
+    if text.endswith("Z"):
+        text = text[:-1]
+    try:
+        return ledger_module.utc_text(INTERFACE, "carrying_grant", "at", text)
+    except Exception:                          # noqa: BLE001 - no time, no answer
+        return None
+
+
+def carrying_grant(register, *, repository, number, head, base, act_key="",
+                   at=None, bases=("main",)):
+    """The one grant that carries this act now, or None (AUT-1#2).
+
+    The one question the evaluator, the hook and the approval write all ask:
+    does this grant carry this act now? It carries only when it is **active**
+    (not revoked, not held after a restore), its expiry is read and not past (a
+    grant typed with no expiry carries nothing), its scope is **literally**
+    ``merge:<repository>#<number>@<head>``, it is spent by nobody or by exactly
+    this act's key, the pull request's own base is not ``main`` by
+    ``refs.declared``, and the store is not held by an unaccepted restore or by
+    one newer than the spend. None of those, an ambiguity (two candidates), and
+    any read that fails each answer None: a grant that cannot be proved carries
+    nothing.
+
+    S-1: an act that was approved is carried by **the grant it was spent on**,
+    never by a second grant of the scope -- a live grant is spent only by a new
+    act, and only once the old act's grant has run out (then the old act itself
+    carries nothing and a later act -- another occasion -- may spend the live
+    one). A base is required (S-2): an empty one answers nothing, and a word the
+    caller supplies is never a default for one the pull request does not state.
+    """
+    if register is None:
+        return None
+    repo = str(repository or "")
+    if not repo:
+        return None
+    try:
+        number = int(number)
+    except (TypeError, ValueError):
+        return None
+    if number <= 0:
+        return None
+    head = str(head or "")
+    if not head:
+        return None
+    base = str(base or "").strip()
+    if not base:
+        return None                            # no base, no answer (S-2)
+    # the pull request's own base, through the one ref reader: `main` in any
+    # spelling refuses, and a base the project does not declare refuses too
+    import refs
+    try:
+        named = refs.declared(base, names=tuple(bases or ("main",)),
+                              call="carrying_grant")
+    except Exception:                          # noqa: BLE001 - unreadable base
+        return None
+    if named == "main":
+        return None
+    scope = "merge:%s#%s@%s" % (repo, number, head)
+    acted = str(act_key or "")
+    try:
+        when = moment(at) if at else register.now()
+        if not when:
+            return None
+        if register.unaccepted_restore() is not None:
+            return None
+        rows = list(register.named_grants(scope))
+    except Exception:                          # noqa: BLE001 - nothing proved
+        return None
+    # S-1: the act's own grant first. A grant spent by this act carries it while
+    # its expiry is read and not past; a revoked, expired or doubled one answers
+    # None -- and a second grant of the scope is never this act's.
+    spent = [] if not acted else [
+        one for one in rows
+        if getattr(one, "consumed_at", None) is not None
+        and str(getattr(one, "action_id", "") or "") == acted]
+    if spent:
+        if len(spent) != 1 or str(getattr(spent[0], "state", "")) != "active":
+            return None
+        held = spent[0]
+        if not isinstance(getattr(held, "expires_at", None), str) \
+                or not str(held.expires_at).strip() \
+                or str(held.expires_at) <= when:
+            return None                        # the act's grant has run out
+        try:
+            if not register.spent_after_restore(held):
+                return None                    # the spend predates a restore
+        except Exception:                      # noqa: BLE001 - nothing proved
+            return None
+        return held
+    live = [one for one in rows
+            if str(getattr(one, "state", "")) == "active"
+            and getattr(one, "consumed_at", None) is None
+            and isinstance(getattr(one, "expires_at", None), str)
+            and str(one.expires_at).strip()
+            and str(one.expires_at) > when]
+    if len(live) == 1:
+        return live[0]
+    return None                                # none, or two live: no one answer
+
+
+def grant_exception(read, cfg, reasons):
+    """The grant that excepts exactly these refusals — read, never spent (AUT-1#2).
+
+    `evaluate` runs every tick, so this only reads. It answers at all only when
+    every remaining refusal is on the closed list above (a code the list does
+    not carry, a new code included, refuses), the register is handed in and
+    readable, and exactly one grant carries this act (see `carrying_grant`).
+    The base it judges is the pull request's own, never a word the caller
+    supplies. A pull request into main takes no exception.
+    """
+    codes = sorted({one.code for one in reasons})
+    if not codes or any(code not in GRANT_EXCEPTABLE for code in codes):
+        return None
+    register = cfg.get("grant_register")
+    if register is None:
+        return None           # no register handed in is no exception
+    pr = getattr(read, "pr", None)
+    if pr is None:
+        return None
+    repo = cfg.get("repository")
+    if not isinstance(repo, str) or not repo:
+        return None           # a run that names no repository takes no exception
+    base = getattr(pr, "base_ref", None)
+    if not isinstance(base, str) or not base.strip():
+        return None           # no base, no exception: never a caller's word for it
+    try:
+        grant = carrying_grant(
+            register, repository=repo, number=getattr(pr, "number", 0),
+            head=getattr(pr, "head_sha", ""), base=base,
+            act_key=str(cfg.get("merge_key") or ""), at=cfg.get("at"),
+            bases=tuple(cfg.get("bases") or ("main",)))
+    except Exception:         # noqa: BLE001 - an unreadable register is no exception
+        return None
+    if grant is None:
+        return None
+    return {"grant_id": str(grant.grant_id), "scope": str(grant.scope),
+            "excepted": codes, "expires_at": grant.expires_at,
+            "spent": grant.consumed_at is not None}
 
 
 def evaluate(read, cfg=None):
@@ -673,9 +828,10 @@ def evaluate(read, cfg=None):
                     "posted by %r, not the governor" % (author,))
     checks.append("check")
 
-    approved = not log.reasons
+    excepted = grant_exception(read, cfg, log.reasons) if log.reasons else None
+    approved = not log.reasons or excepted is not None
     return Verdict(approved, tuple(log.reasons), necessity, read, tuple(checks),
-                   tuple(notes), tuple(override))
+                   tuple(notes), tuple(override), excepted)
 
 
 if __name__ == "__main__":

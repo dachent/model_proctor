@@ -253,14 +253,18 @@ def write(text, folder, *, session_id, output_file, limits, name=None):
 
 
 def digest_of(path):
-    """The brief's digest through the frozen rule: BOM stripped, CRLF is LF."""
+    """The kept brief's digest: its exact bytes (`receipt_store.file_hash`).
+
+    A generated, kept file is hashed as it stands (R24: one changed byte is
+    found); the CRLF/LF folding `interface_freeze` applies belongs to tracked
+    source files, not to this one.
+    """
+    import receipt_store
     try:
-        return interface_freeze.canonical_hash(path)
-    except interface_freeze.FreezeRefused as exc:
-        raise BriefRefused("brief_unreadable", f"{path}: {exc}") from None
-    except (OSError, ValueError) as exc:
+        return receipt_store.file_hash(path)
+    except Exception as exc:                   # noqa: BLE001 - one refusal
         raise BriefRefused("brief_unreadable",
-                           f"{path}: {type(exc).__name__}: {exc}") from None
+                           f"{path}: {getattr(exc, 'detail', None) or exc}") from None
 
 
 def verify(path, expected):

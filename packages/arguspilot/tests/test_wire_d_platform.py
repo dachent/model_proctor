@@ -171,7 +171,7 @@ class TheFrozenSuite(unittest.TestCase):
         state = platform.platform()
         transport = platform.github(state)
         with self.assertRaises(platform.Unrecorded):
-            transport("GET", "https://api.github.com/user", (), None)
+            transport("GET", "https://api.github.com/not-recorded", (), None)
 
 
 if __name__ == "__main__":

@@ -750,7 +750,11 @@ class AskedAgain(ClosingBase):
         third = self.tick(governor)
         row = self.row(third)
         self.assertEqual(row["state"], "asked", third.closing)
-        self.assertEqual(row["record"], record, row)
+        # S4-O10 (r28): the text changed after the first record was issued, so
+        # that record was cleared (plan 143) and it stays cleared; the question
+        # is asked again with a **new** record, and the old line does not count
+        self.assertNotEqual(row["record"], record, row)
+        self.assertNotEqual(row["record"], "", row)
         self.assertNotEqual(row["ask"], "already", row)
         # a second question: two distinct governor questions, the first not resent
         questions = [one for one in self.comments(governor, MINE)
@@ -765,17 +769,19 @@ class AskedAgain(ClosingBase):
         withdrawn = [body for body in bodies
                      if body.get("state") == "withdrawn"]
         self.assertEqual([body.get("occurrence") for body in asked_rows],
-                         [1, 2], bodies)
+                         [1, 1], bodies)
         self.assertEqual([body.get("state") for body in asked_rows],
                          ["open", "open"], bodies)
         self.assertEqual([body.get("occurrence") for body in withdrawn],
                          [1], bodies)
-        # the line written before the withdrawal does not count for this question
+        # the line written before the withdrawal does not count for this
+        # question: it names the record that was cleared
         fourth = self.tick(governor)
         self.assertEqual(self.row(fourth)["state"], "asked", fourth.closing)
         self.assertEqual(self.ticket_state(), "INTEGRATE")
-        # the owner answers the second question: it closes
-        self.answer(governor, done_ask.done_line(TICKET, record), comment_id=6002)
+        # the owner answers the second question -- its own record -- and it closes
+        self.answer(governor, done_ask.done_line(TICKET, row["record"]),
+                    comment_id=6002)
         fifth = self.tick(governor)
         self.assertEqual(self.row(fifth)["state"], "done", fifth.closing)
         self.assertEqual(self.ticket_state(), "DONE")
@@ -893,8 +899,8 @@ class SameLine(ClosingBase):
         return governor, self.row(first)["record"]
 
     def grants(self):
-        return self.rows("SELECT id, scope, source_id, state, action_id "
-                         "FROM grants")
+        return self.rows("SELECT id, scope, source_id, state, action_id, "
+                         "consumed_at FROM grants")
 
     def test_the_same_line_twice_closes_on_the_newest(self):
         governor, record = self.asked()
@@ -904,8 +910,13 @@ class SameLine(ClosingBase):
         second = self.tick(governor)
         self.assertEqual(self.row(second)["state"], "done", second.closing)
         self.assertEqual(self.ticket_state(), "DONE")
-        # one active grant for the scope: the later comment replaced the source
-        live = [one for one in self.grants() if one["state"] == "active"]
+        # one live grant for the scope: the later comment replaced the source.
+        # S4-O20 (536181c2, READ7-C F1): a replaced grant is *spent*, not moved
+        # to a state of its own (the frozen state table has none) -- it stays
+        # active and says by `consumed_at`/`action_id` which act took it, so a
+        # live grant is one no act has spent.
+        live = [one for one in self.grants()
+                if one["state"] == "active" and not one["consumed_at"]]
         self.assertLessEqual(len(live), 1, live)
         # the Done went out on the owner's newest line
         transitions = self.rows(

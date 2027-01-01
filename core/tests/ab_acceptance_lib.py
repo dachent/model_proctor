@@ -36,6 +36,10 @@ def _core():
 
 CORE = _core()
 TOOL = CORE / "sprint_ab.py"
+if str(CORE) not in sys.path:
+    sys.path.insert(0, str(CORE))
+import ab_files as _ab_files  # noqa: E402 - the record path, one function
+import sprint_ab as _sprint_ab  # noqa: E402 - the helpers AB-1#9 asks for
 JOBS = int(os.environ.get("AB_JOBS") or 4)
 TIMEOUT = 300
 ENV = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
@@ -363,11 +367,39 @@ class Evidence:
         self.pinned = {"run_id": run + 1000, "run_attempt": 1, "head_sha": line.head,
                        "conclusion": "success", "summary": None}
         self.alias = None
+        # S4-O15: the folder the run records land in is the folder the take's
+        # record must land in too, so it is chosen before the state is taken
+        self.dir = self.shop.folder()
         self.spec = {"sprint": sprint,
                      "repo": {"path": str(self.shop.repo), "base_ref": line.base,
                               "head_ref": line.head},
-                     "admission": {"main_ref": line.base}, "shared_state": {"ok": True}}
-        self.dir = self.shop.folder()
+                     "admission": {"main_ref": line.base},
+                     "shared_state": self.shared_state()}
+
+    def shared_state(self):
+        """The state the arms share, taken by before_a and put back by before_b.
+
+        The product's own acts (AB-1#9): the take writes the marker inside the
+        snapshot, a change the way A leaves one, the restore writes its record,
+        and the spec names only the folder and the snapshot.
+        """
+        folder = self.shop.folder()
+        self.dir = folder
+        state = folder / "shared-state"
+        state.mkdir()
+        (state / "ledger.txt").write_text("before A\n", encoding="utf-8")
+        snapshot = folder / "shared-snapshot"
+        # S4-O15 B-4: what was taken is recorded beside the run records (the
+        # folder the reference arm's report lands in), not only in the snapshot;
+        # the name is the product's own (S4-O23 U-4)
+        record = _ab_files.record_path(
+            {"path": str(state), "snapshot": str(snapshot)},
+            {"reference": {"report": str(folder / "report-reference.json")}})
+        _sprint_ab.take_state(state, snapshot, self.shop.repo, record)
+        (state / "ledger.txt").write_text("A wrote here\n", encoding="utf-8")
+        (state / "cache.bin").write_bytes(b"a run's leftovers")
+        _sprint_ab.restore_state(state, snapshot, self.shop.repo, record)
+        return {"path": str(state), "snapshot": str(snapshot)}
 
     @staticmethod
     def sha256(data):

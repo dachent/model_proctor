@@ -49,6 +49,29 @@ WITHDRAWN = "withdrawn"
 KEY_SHAPE = re.compile(
     r"^bvh:bar-approve(?P<withdrawn>-revoke)?:(?P<number>\d+)"
     r":(?P<head>[0-9a-f]{40})(?::(?P<occasion>\d+))?$")
+#: The findings list's key: the request, the head, the list's own occasion and
+#: the digest of its content (the digest and the occasion optional, so a key
+#: written before either is still read). One shape, minted here and parsed by
+#: `hosts.py` through `findings_parts`, never a second grammar.
+FINDINGS_SHAPE = re.compile(
+    r"^bvh:bar-approve:findings:(?P<number>\d+):(?P<head>[0-9a-f]{40})"
+    r"(?::(?P<occasion>\d+):(?P<digest>[0-9a-f]{16})"
+    r"|:(?P<old_digest>[0-9a-f]{16}))?$")
+
+
+def findings_parts(key):
+    """A findings key's (number, head, occasion, digest); `None` is not one.
+
+    The occasion is `None` for a key written before it (the oldest shape), and
+    the digest is `""` for a key written before that.
+    """
+    hit = FINDINGS_SHAPE.match(str(key or ""))
+    if hit is None:
+        return None
+    occasion = hit.group("occasion")
+    return (int(hit.group("number")), hit.group("head"),
+            int(occasion) if occasion else None,
+            hit.group("digest") or hit.group("old_digest") or "")
 
 
 class Key(NamedTuple):
@@ -205,8 +228,21 @@ def _seen(view, account):
     return account in approvals
 
 
+def act_key(writer, number, head):
+    """The key this act is written under: the base key and its occasion.
+
+    The one name the evaluator, the hook and this write must agree on: a writer
+    with its own intent store counts the confirmed opposite acts at the head (an
+    approval after a withdrawal is another occasion), a stand-in without a store
+    keeps the bare key. The action key a grant records is this one, so the grant
+    is spent for exactly the act that asked.
+    """
+    return _occasion_key(writer, key_for(number, head))
+
+
 def approve_one(host, read, verdict, *, writer=None, outcome_path=None,
-                settle=None, account=None):
+                settle=None, account=None, grant_register=None,
+                repository=None, bases=None, at=None):
     """The whole act, in the order the rules fix; nothing is written on doubt."""
     if read is None or getattr(read, "pr", None) is None:
         return record(outcome_path, Attempt(
@@ -217,22 +253,88 @@ def approve_one(host, read, verdict, *, writer=None, outcome_path=None,
         with _act(writer, settle):
             return _approve(host, read, verdict, writer=writer,
                             outcome_path=outcome_path, settle=settle,
-                            account=account)
+                            account=account, grant_register=grant_register,
+                            repository=repository, bases=bases, at=at)
     except Exception as exc:                       # noqa: BLE001 - the act's own
         return record(outcome_path, Attempt("unknown", "", pr.head_sha,
                                             (_act_refusal(exc),),
                                             host_says(read)))
 
 
+def _carries(register, read, key, repository, bases, at):
+    """The grant carrying this act now, asked with the pull request's own base.
+
+    The base is always the pull request's own: `bases` is the project's declared
+    names, and a caller that states none judges against `main` alone -- never a
+    default that leaves the base out (S-2). What this asks in every case is the
+    scope, the state, the expiry, the spend, the base and the store's restore.
+    """
+    import bar_evaluator as evaluator
+    pr = read.pr
+    base = str(getattr(pr, "base_ref", "") or "")
+    return evaluator.carrying_grant(
+        register, repository=str(repository or getattr(pr, "repo", "") or ""),
+        number=pr.number, head=pr.head_sha, base=base, act_key=key, at=at,
+        bases=tuple(bases or ("main",)))
+
+
+def _grant_reason(register, grant, key, read, at):
+    """Why the named grant does not carry this act, in the register's own words."""
+    pr = read.pr
+    try:
+        if register.unaccepted_restore() is not None:
+            return refusal.make(
+                "grant_consumed", pr.number,
+                "the store holds a restore no acceptance settled: no grant it "
+                "holds can be spent")
+        held = register.grant(str(grant.get("grant_id") or ""))
+    except Exception as exc:                       # noqa: BLE001 - named
+        return refusal.make(
+            "grant_unread", pr.number, "the grant could not be read (%s: %s)"
+            % (getattr(exc, "code", None) or type(exc).__name__,
+               str(exc)[:200]))
+    if str(getattr(held, "state", "")) != "active":
+        return refusal.make("grant_consumed", pr.number,
+                            "the grant is %r, not active" % (held.state,))
+    expires = getattr(held, "expires_at", None)
+    import bar_evaluator as evaluator
+    when = evaluator.moment(at) if at else register.now()
+    if not isinstance(expires, str) or not expires.strip() or (
+            when and str(expires) <= when):
+        return refusal.make(
+            "grant_expired", pr.number,
+            "the grant's expiry is %r: a grant with no end, or one past it, "
+            "carries nothing" % (expires,))
+    if str(getattr(held, "action_id", "") or "") not in ("", key):
+        return refusal.make("grant_consumed", pr.number,
+                            "the grant was spent by another act")
+    return refusal.make("grant_consumed", pr.number,
+                        "the grant does not name this act")
+
+
+def _spend(register, grant, key):
+    """Spend the grant for this act once; a spend by another act refuses."""
+    grant_id = str(getattr(grant, "grant_id", "") or "")
+    held = register.grant(grant_id)
+    if held.consumed_at is None:
+        register.consume_grant(grant_id, key,
+                               "grant:%s:consume:%s" % (grant_id, key))
+        return
+    if str(held.action_id or "") != key:
+        raise refusal.BarRefused("consume", "grant_consumed",
+                                 "the grant was spent by another act")
+
+
 def _approve(host, read, verdict, *, writer=None, outcome_path=None,
-             settle=None, account=None):
-    """The approval's body: the check, the look-up and the send, under one act."""
+             settle=None, account=None, grant_register=None, repository=None,
+             bases=None, at=None):
+    """The approval's body: the grant, the check, the look-up and the send."""
     cfg_account = account if isinstance(account, str) else ""
     pr = read.pr
     head = pr.head_sha
     base = key_for(pr.number, head)
     try:
-        key = _occasion_key(writer, base, revoke_key_for(pr.number, head))
+        key = act_key(writer, pr.number, head)
     except refusal.BarRefused as exc:
         return record(outcome_path, Attempt(
             "refused", base, head,
@@ -243,6 +345,48 @@ def _approve(host, read, verdict, *, writer=None, outcome_path=None,
                          "no approved verdict was given"),)
         return record(outcome_path, Attempt("refused", key, head, reasons,
                                             host_says(read)))
+    grant = getattr(verdict, "grant", None)
+    carried = None
+    if grant:
+        # AUT-1#2 (F-6): the write asks the one question itself before it acts:
+        # the grant must name this repository, this request and this head, be
+        # active, unexpired and spent by nobody or by exactly this act.
+        if grant_register is None:
+            return record(outcome_path, Attempt(
+                "refused", key, head,
+                (refusal.make("grant_unread", pr.number,
+                              "no grant register was handed in, so no grant can "
+                              "be spent"),), host_says(read)))
+        if not bases:
+            # S-2: the base check has no default that leaves it out. A write
+            # that names no project's bases cannot judge the base it writes
+            # against, and a base it cannot judge carries no grant.
+            return record(outcome_path, Attempt(
+                "refused", key, head,
+                (refusal.make("bases_unread", pr.number,
+                              "no declared bases were handed in: the pull "
+                              "request's base cannot be judged, so no grant is "
+                              "spent and nothing is sent"),), host_says(read)))
+        carried = _carries(grant_register, read, key, repository, bases, at)
+        if carried is None:
+            return record(outcome_path, Attempt(
+                "refused", key, head,
+                (_grant_reason(grant_register, grant, key, read, at),),
+                host_says(read)))
+        if str(getattr(carried, "grant_id", "") or "") != str(
+                grant.get("grant_id") or ""):
+            # the verdict names one grant: that grant is the one that is spent.
+            # Another grant of the scope that happens to carry the act is not
+            # it -- otherwise a verdict naming a revoked grant would spend a
+            # live one under that name.
+            return record(outcome_path, Attempt(
+                "refused", key, head,
+                (refusal.make(
+                    "grant_consumed", pr.number,
+                    "the verdict names %r; the grant carrying this act is %r"
+                    % (grant.get("grant_id"),
+                       getattr(carried, "grant_id", ""))),),
+                host_says(read)))
     try:
         superseded = _earlier_withdrawal(writer, key)
     except refusal.BarRefused as exc:
@@ -289,6 +433,24 @@ def _approve(host, read, verdict, *, writer=None, outcome_path=None,
                 host, pr, head, key, view, read, outcome_path, writer, settle,
                 False, "the head is %s, the approved head was %s"
                 % (view.head_sha[:12], head[:12]))
+        if grant:
+            # the approval of this act already stands: the grant that carried it
+            # is spent now, so a later act cannot reuse it (F-7)
+            try:
+                _spend(grant_register, carried, key)
+            except refusal.BarRefused as exc:
+                return record(outcome_path, Attempt(
+                    "refused", key, head,
+                    (refusal.make(exc.code, pr.number, exc.detail),),
+                    _after_view(view, read)))
+            except Exception as exc:               # noqa: BLE001 - named
+                code = getattr(exc, "code", None) or ifc.ADAPTER_UNKNOWN
+                return record(outcome_path, Attempt(
+                    "refused", key, head,
+                    (refusal.make("grant_unread", pr.number,
+                                  "the grant could not be spent (%s: %s)"
+                                  % (code, str(exc)[:200])),),
+                    _after_view(view, read)))
         return record(outcome_path, Attempt("already", key, head, (),
                                             _after_view(view, read), False,
                                             found))
@@ -303,6 +465,35 @@ def _approve(host, read, verdict, *, writer=None, outcome_path=None,
 
     def call(gated, intent_key):
         return gated.approve(int(pr.number), head, intent_key)
+
+    grant = getattr(verdict, "grant", None)
+    if grant:
+        # AUT-1#2: the exception is spent once, here, before the send. The same
+        # act may go on under its own action id (a crash after the spend); a
+        # second merge, on this or another head, may not.
+        try:
+            _spend(grant_register, carried, key)
+        except refusal.BarRefused as exc:
+            return record(outcome_path, Attempt(
+                "refused", key, head,
+                (refusal.make(exc.code, pr.number, exc.detail),),
+                host_says(read)))
+        except Exception as exc:                   # noqa: BLE001 - named
+            code = getattr(exc, "code", None) or ifc.ADAPTER_UNKNOWN
+            return record(outcome_path, Attempt(
+                "refused", key, head,
+                (refusal.make("grant_unread", pr.number,
+                              "the grant could not be read or spent (%s: %s)"
+                              % (code, str(exc)[:200])),),
+                host_says(read)))
+        # and once more right before the send: a grant revoked, ended or
+        # restored away after the spend carries nothing, and nothing is sent
+        if _carries(grant_register, read, key, repository, bases, at) is None:
+            return record(outcome_path, Attempt(
+                "refused", key, head,
+                (refusal.make("grant_expired", pr.number,
+                              "the grant no longer carries this act: nothing is "
+                              "sent"),), host_says(read)))
 
     try:
         delivery = writer.send(host, call, kind="approval",
@@ -415,16 +606,75 @@ def _withdrawn_after_a_move(host, pr, head, key, view, read, outcome_path,
                                        withdrawn.delivery))
 
 
+class ActsAtHead(NamedTuple):
+    """One head's acts of ours, in the record's own order, and what stands."""
+
+    acts: tuple = ()
+    standing: bool = False
+
+
+def what_stands(writer, number):
+    """Per head of one request: our acts in the record's order, and what stands.
+
+    The one rule (AM-1). The intent store is read once; the approvals and
+    withdrawals of ours at a head are taken in the order the record holds them
+    -- the occasion a key mints states which act in the sequence it is, and the
+    two acts that share one (a withdrawal, and the approval that follows it)
+    keep the record's own row order -- and the last **confirmed** one decides:
+    an approval stands at its head, its withdrawal does not. An act whose
+    outcome is not read back yet counts as standing until it is: the withdrawal
+    may have landed and the approval may have, and neither is assumed away.
+
+    Returns `{head: ActsAtHead}`. `None` when the writer keeps no intent store
+    (a scene's stand-in); a store that cannot be read refuses by name.
+    """
+    listing = getattr(writer, "intents", None) if writer is not None else None
+    if not callable(listing):
+        return None
+    try:
+        rows = list(listing())
+    except Exception as exc:                       # noqa: BLE001 - a read, refused
+        why = refusal.BarRefused(
+            "intents", "intent_unread",
+            "the intent store could not be read (%s: %s)"
+            % (getattr(exc, "code", None) or type(exc).__name__,
+               str(exc)[:200]))
+        # the interface's own code, kept for a caller that must name it there
+        why.source_code = (getattr(exc, "code", None)
+                           if getattr(exc, "code", None) in ifc.CODES else None)
+        raise why from None
+    by_head = {}
+    for place, one in enumerate(rows):
+        bar = parse_key(str(getattr(one, "key", "")))
+        if bar is None or bar.number != int(number):
+            continue
+        confirmed = str(getattr(one, "state", "")).upper() == "CONFIRMED"
+        by_head.setdefault(bar.head, []).append(
+            (bar.occasion, place, bar, confirmed))
+    out = {}
+    for head, rows_at in by_head.items():
+        rows_at.sort(key=lambda row: (row[0], row[1]))
+        acts = tuple((row[2], row[3]) for row in rows_at)
+        standing = False
+        for bar, confirmed in acts:
+            if not confirmed:
+                standing = True        # not read back: it may have landed
+                continue
+            standing = bar.state == APPROVED
+        out[head] = ActsAtHead(acts=acts, standing=standing)
+    return out
+
+
 def _standing_approval(writer, host, number, head):
-    """Our own confirmed approval at the head the request now carries, if any.
+    """Our own approval at the head the request now carries, if it stands.
 
     A Bitbucket approval belongs to the request, so a DELETE ends whatever we
     approved there. It is made only when no approval of ours stands at the head
     the request *now* carries (S3-N7): the ledger -- never the host -- is the
-    evidence that one does, a `CONFIRMED` approval row whose key names that head.
-    The act this withdrawal ends (the same head) is not "later". A request or a
-    ledger that cannot be read is not "no approval": the act refuses by name and
-    is retried.
+    evidence, read by `what_stands` (the acts at a head in the record's order,
+    the last confirmed one deciding). The act this withdrawal ends (the same
+    head) is not "later". A request or a ledger that cannot be read is not
+    "no approval": the act refuses by name and is retried.
     """
     listing = getattr(writer, "intents", None) if writer is not None else None
     if not callable(listing):
@@ -437,57 +687,44 @@ def _standing_approval(writer, host, number, head):
             "the request cannot be read, so what it now carries is not "
             "known: %s" % (str(exc)[:200],)) from None
     try:
-        rows = list(listing())
-    except Exception as exc:                       # noqa: BLE001 - a read, refused
-        raise refusal.BarRefused(
-            "revoke", "intent_unread",
-            "the intent store could not be read (%s: %s)"
-            % (getattr(exc, "code", None) or type(exc).__name__,
-               str(exc)[:200])) from None
-    for one in rows:
-        if str(getattr(one, "kind", "")) != "approval":
-            continue
-        if str(getattr(one, "state", "")).upper() != "CONFIRMED":
-            continue
-        bar = parse_key(str(getattr(one, "key", "")))
-        if bar is None or bar.number != int(number) or bar.state != APPROVED:
-            continue
-        if head_of(bar.head) == head_of(head):
-            continue                               # the act this withdrawal ends
-        if head_of(bar.head) == current:
-            return bar.head
+        heads = what_stands(writer, int(number)) or {}
+    except refusal.BarRefused as exc:
+        raise refusal.BarRefused("revoke", exc.code, exc.detail) from None
+    one = heads.get(current)
+    if one is not None and one.standing and current != head_of(head):
+        return current
     return None
 
 
 def _earlier_withdrawal(writer, key):
-    """The withdrawal the ledger holds that is **newer** than this approval.
+    """The withdrawal the ledger holds that came **after** this approval.
 
-    The occasion counts the opposite acts before an act (A1, W2, A3 ...), so a
-    withdrawal at a later occasion means the bar has already taken this verdict
-    away. Sending the approval again would put back what the bar withdrew -- and
-    on a host whose withdrawal is an *absence*, it would post a new object for a
-    verdict that no longer stands (r17). A store that cannot be read refuses the
-    act by name, as `_occasion_key` does.
+    The record's order decides (AM-1): the acts at the head are read by
+    `what_stands`, and a withdrawal recorded after this act's own row means the
+    bar has already taken this verdict away. Sending the approval again would
+    put back what the bar withdrew -- and on a host whose withdrawal is an
+    *absence*, it would post a new object for a verdict that no longer stands
+    (r17). An act with no row yet is new and has nothing after it. A store that
+    cannot be read refuses the act by name, as `_occasion_key` does.
     """
     bar = parse_key(key)
     listing = getattr(writer, "intents", None) if writer is not None else None
     if bar is None or bar.state != APPROVED or not callable(listing):
         return None
     try:
-        rows = list(listing())
-    except Exception as exc:                       # noqa: BLE001 - a read, refused
-        raise refusal.BarRefused(
-            "occasion", "intent_unread",
-            "the intent store could not be read (%s: %s)"
-            % (getattr(exc, "code", None) or type(exc).__name__,
-               str(exc)[:200])) from None
-    for one in rows:
-        other = parse_key(getattr(one, "key", ""))
-        if other is None or other.state != WITHDRAWN:
+        heads = what_stands(writer, bar.number) or {}
+    except refusal.BarRefused as exc:
+        raise refusal.BarRefused("occasion", exc.code, exc.detail) from None
+    one = heads.get(bar.head)
+    if one is None:
+        return None
+    seen = False
+    for act, _confirmed in one.acts:
+        if act == bar:
+            seen = True
             continue
-        if other.number == bar.number and other.head == bar.head \
-                and other.occasion > bar.occasion:
-            return other
+        if seen and act.state == WITHDRAWN:
+            return act
     return None
 
 
@@ -521,36 +758,36 @@ def _settle_open_approvals(writer, host, number, head):
         return ()
 
 
-def _occasion_key(writer, base, opposite):
+def _occasion_key(writer, base):
     """The key of **this act** at one PR and head: `base:<occasion>`.
 
     One key is one act, and the two acts at a head are the approval and its
-    withdrawal. The approval's occasion is 1 + the withdrawals the store has
-    confirmed at that head, the withdrawal's is 1 + the approvals; so a repeat of
-    the same act (the same occasion) reuses its key -- the writer answers a
-    CONFIRMED key with the stored result and sends nothing, and an unsettled one
-    is settled by the key's look-up -- while an act after the opposite one is a
-    new key, sent exactly once. Nothing frozen: the row's own key carries it.
+    withdrawal. The occasion is 1 + the confirmed acts of the opposite state
+    `what_stands` reads at the head, so a repeat of the same act reuses its key
+    -- the writer answers a CONFIRMED key with the stored result and sends
+    nothing, and an unsettled one is settled by the key's look-up -- while an
+    act after the opposite one is a new key, sent exactly once. Nothing frozen:
+    the row's own key carries it.
 
     A scene with no store (`writer=None` or a stand-in without a connection)
     keeps the bare base; it has no rows to count and no store to lie to.
     """
+    bar = parse_key(base)
     listing = getattr(writer, "intents", None) if writer is not None else None
-    if not callable(listing):
+    if bar is None or not callable(listing):
         return base
     try:
-        confirmed = [one for one in listing("CONFIRMED")
-                     if str(getattr(one, "key", "")) == opposite
-                     or str(getattr(one, "key", "")).startswith(opposite + ":")]
-    except Exception as exc:                       # noqa: BLE001 - a read, refused
+        heads = what_stands(writer, bar.number) or {}
+    except refusal.BarRefused as exc:
         # A store that cannot say which act this is refuses the act by name:
         # guessing the base key would send the act as an earlier one's repeat.
-        raise refusal.BarRefused(
-            "occasion", "intent_unread",
-            "the intent store could not be read (%s: %s)"
-            % (getattr(exc, "code", None) or type(exc).__name__,
-               str(exc)[:200])) from None
-    return "%s:%d" % (base, len(confirmed) + 1)
+        raise refusal.BarRefused("occasion", exc.code, exc.detail) from None
+    one = heads.get(bar.head)
+    if one is None:
+        return "%s:1" % (base,)
+    count = sum(1 for act, confirmed in one.acts
+                if confirmed and act.state != bar.state)
+    return "%s:%d" % (base, count + 1)
 
 
 def revoke(host, number, head, *, reason, writer=None, settle=None):
@@ -616,7 +853,7 @@ def _withdraw(host, number, head, *, reason, writer=None, settle=None):
             {}, False, None)
     _settle_open_approvals(writer, host, number, head)
     try:
-        key = _occasion_key(writer, base, key_for(number, head))
+        key = _occasion_key(writer, base)
     except refusal.BarRefused as exc:
         return Attempt("revoke_failed", base, head,
                        (reason, refusal.make(exc.code, number, exc.detail)))
@@ -769,7 +1006,8 @@ def post_findings(host, pr, findings, *, writer, settle=None):
     # missing, and that fitted text is the intent's body -- so the row confirms
     # against exactly what was sent, never against a cut the host made.
     summary = fit(findings_text(lines), _text_limit(host))
-    key = findings_key(pr.number, pr.head_sha, summary)
+    key = findings_key(pr.number, pr.head_sha, summary,
+                       _findings_occasion(writer, pr, findings_digest(summary)))
     if writer is None:
         return Attempt("refused", key, pr.head_sha, (refusal.make(
             "approval_refused", pr.number,
@@ -801,16 +1039,55 @@ def _list_stood(writer, pr):
     return False
 
 
-def findings_key(number, head, text):
-    """The key of one findings list: its head and a digest of its own content.
+def findings_key(number, head, text, occasion=1):
+    """The key of one findings list: its head, its occasion, its content.
 
     A changed list is another object, never a silent "already" (r20 (7d)): the
     old list stays where it was posted, and the newest is the one posted last.
-    The digest is 16 hex; the host's grammar takes it as optional, so a key
-    written before it is still read.
+    The occasion is the list's own sequence (S-4/S-5), minted like the
+    approval's: the list that stands keeps its key, and any other list at the
+    head -- including one that returns to an earlier text -- is the next
+    occasion, so its write is a new intent and not a confirmed key's stored
+    answer. The digest is 16 hex; both the occasion and the digest are optional
+    in the grammar, so a key written before either is still read.
     """
-    return "%s:findings:%s:%s:%s" % (KEY_PREFIX, int(number), head_of(head),
-                                     findings_digest(text))
+    return "%s:findings:%s:%s:%d:%s" % (KEY_PREFIX, int(number), head_of(head),
+                                        int(occasion), findings_digest(text))
+
+
+def _findings_occasion(writer, pr, digest):
+    """The occasion of this list at this head: the standing one, or the next.
+
+    The confirmed findings rows of this request and head are the list's own
+    history: a row whose digest is this list's is the list that stands (its key
+    is reused, so the read is `already`), and any other list is the next
+    occasion. A store that cannot be read refuses the act by name, as
+    `_occasion_key` does.
+    """
+    listing = getattr(writer, "intents", None) if writer is not None else None
+    if not callable(listing):
+        return 1
+    try:
+        rows = list(listing("CONFIRMED"))
+    except Exception as exc:                       # noqa: BLE001 - a read, refused
+        raise refusal.BarRefused(
+            "occasion", "intent_unread",
+            "the intent store could not be read (%s: %s)"
+            % (getattr(exc, "code", None) or type(exc).__name__,
+               str(exc)[:200])) from None
+    head = head_of(pr.head_sha)
+    latest, top = None, 0
+    for one in rows:
+        parts = findings_parts(getattr(one, "key", ""))
+        if parts is None or parts[0] != int(pr.number) or parts[1] != head:
+            continue
+        occasion = parts[2] or 1
+        top = max(top, occasion)
+        if latest is None or occasion >= latest[0]:
+            latest = (occasion, parts[3])
+    if latest is not None and latest[1] == digest:
+        return latest[0]
+    return top + 1
 
 
 def _list(host, pr, summary, key, writer, settle):

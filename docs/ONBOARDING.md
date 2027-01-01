@@ -224,8 +224,11 @@ ticket the tracker does not have.
 ## 2. The governor's own config
 
 The governor is one process the scheduled task starts. Its configuration is one
-JSON file, `<gov-root>/config.json` — the installer writes it there, beside the
-release folders and not inside one, and you edit the keys it leaves to you. The
+JSON file, outside the release folder — the installer writes it beside the
+releases, `<gov-root>/config.json`, for a state root of the default place, and a
+state root it is given keeps its own file (`<state-root>/config.<sha>.json`);
+the release's record names the file in force, and you edit the keys it leaves to
+you. The
 release folder is the locked half (STO-1 R21: code, interpreter and venv, denied to
 write, delete and rename for the login); the config is the owner's half, and it is
 not in the release's manifest, so editing it breaks nothing. Every path in it is
@@ -262,7 +265,9 @@ made.
 | `wal_ceiling_bytes` | no | The write-ahead log's ceiling. Default 512 MiB. |
 | `wal_read_bound_seconds` | no | How long one read may hold the log open. Default 5. |
 | `installed` | no | True when this config belongs to an installed release. |
+| `rehearsal` | no | True for the first tick a schema change runs on the copy: every write the tick would send (the remote writer and the session host) is not sent. |
 | `lock` | no | The file that keeps one governor on one state root. |
+| `lock_root` | no | The folder the tick's own start lock is taken in (the installer's lock is its own): default `state`. |
 | `sessions` | no | Where the host's session records are kept. |
 | `instance_id`, `host_pages`, `host_ttl_seconds` | no | The session host's instance name, its page channel and the lease a start takes. |
 | `fake_host`, `fake_tracker`, `fake_code_host` | no | The test family's stand-ins: read only when `adapters` is `fake` and refused for every other family. Never set on a real project. |

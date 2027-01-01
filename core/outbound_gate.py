@@ -447,7 +447,7 @@ class OutboundGate:
     """The two checks, and the two proxies that put them in front of an adapter."""
 
     def __init__(self, conn=None, lane=None, policy=None, scanner=None,
-                 scan_timeout=10.0):
+                 scan_timeout=10.0, rehearsal=False):
         if isinstance(scan_timeout, bool) or not isinstance(scan_timeout,
                                                            (int, float)):
             raise ValueError("scan_timeout must be a number of seconds, not "
@@ -456,6 +456,10 @@ class OutboundGate:
         if not math.isfinite(timeout) or timeout <= 0:
             raise ValueError("scan_timeout must be a positive, finite number of "
                              f"seconds, not {scan_timeout!r}")
+        #: AJ-1: the first tick on a copy is a rehearsal. Every tracker and
+        #: code-host write goes through `check_write`, so this is the one door
+        #: the remote writer and the direct tracker writes both use.
+        self._rehearsal = bool(rehearsal)
         self._conn = conn
         self._lane = lane
         self._policy = policy
@@ -694,6 +698,10 @@ class OutboundGate:
         """Refuse the write, or return the scanned snapshot of its arguments."""
         op = "%s.%s" % (interface, method)
         target = op
+        if self._rehearsal:
+            raise OutboundGateRefused(
+                op, target, POLICY_REFUSED,
+                "the first tick on a copy is a rehearsal: no remote write")
         self._require_wired(op, target)
         parameters = _parameters(interface, method)
         if len(args) != len(parameters):
@@ -809,14 +817,23 @@ class GatedTrackerAdapter:
 class GatedCodeHost:
     """TRK-2's code-host surface; writes gated, reads passed through."""
 
-    #: The reads the bar's hook asks of its host beside the frozen interface
-    #: (`bar_hook`'s own names, S5's C1 list). They are forwarded by
-    #: `__getattr__` so the proxy's public surface stays exactly the interface:
-    #: a name not on this list is not reachable through the gate at all, which
-    #: is what keeps an ungated write from being added by accident.
+    #: The reads asked of the host beside the frozen interface: the bar's hook's
+    #: own names (`bar_hook`, S5's C1 list) and the owner channel's `identity`
+    #: (the account the credential writes as, for a PR item's channel state).
+    #: They are forwarded by `__getattr__` so the proxy's public surface stays
+    #: exactly the interface: a name not on this list is not reachable through
+    #: the gate at all, which is what keeps an ungated write from being added by
+    #: accident.
     BESIDE = ("approvals_at", "changed_paths", "check_authors",
-              "commit_message", "pr_text", "same_tree",
-              "list_merged_prs", "commit_of", "text_limit", "answer_required")
+              "commit_message", "comment_edited", "identity", "pr_text",
+              "same_tree",
+              "list_merged_prs", "commit_of", "text_limit", "answer_required",
+              # AUT-2 R24: the scope gate asks the base's own history where the
+              # owner's G0 manifest stands; a read, forwarded as the rest are
+              "first_commit_with_path",
+              # LED-4#0: an adoption asks which account these writes go as; a
+              # read of the platform, forwarded as the others
+              "principal_account")
 
     def __init__(self, inner, gate):
         self._inner = inner

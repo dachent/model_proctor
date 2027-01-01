@@ -159,16 +159,26 @@ class Cli(GovCase):
         """Red when the CLI needs a stand-in, or a malformed roots file is a
         traceback instead of one refusal."""
         roots = Path(self.roots.tmp) / "roots.json"
+        machine = {name: str(Path(self.roots.tmp) / name)
+                   for name in ("kimi", "claude", "tools", "skills", "scratch")}
         roots.write_text(json.dumps({"state": str(self.roots.state),
                                      "custody": str(self.roots.custody),
-                                     "gov": str(self.roots.gov)}),
+                                     "gov": str(self.roots.gov),
+                                     "kimi_home": machine["kimi"],
+                                     "claude_home": machine["claude"],
+                                     "tools": machine["tools"],
+                                     "skills": machine["skills"],
+                                     "scratch": machine["scratch"]}),
                          encoding="utf-8")
         out = Path(self.roots.tmp) / "out" / "probes.json"
         self.assertEqual(probes.main(["--roots", str(roots), "--no-stop",
                                       "--out", str(out)]), 0)
         body = json.loads(out.read_text(encoding="utf-8"))
-        self.assertEqual([row["channel"] for row in body["channels"]],
-                         ["state", "custody", "gov", "governor_stop"])
+        names = [row["channel"] for row in body["channels"]]
+        self.assertEqual(names[:4], ["state", "custody", "gov", "governor_stop"])
+        # L-7: the CLI's record names the reachable transports too.
+        for channel in ("python-c", "claude", "kimi", "tools"):
+            self.assertIn(channel, names)
         self.assertEqual(body["channels"][3]["statements"]["refused"], "unknown")
 
         broken = Path(self.roots.tmp) / "broken.json"

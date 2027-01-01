@@ -133,9 +133,20 @@ class Exit(unittest.TestCase):
         state_service.write_snapshot(
             self.root, {"tracker_read_at": now, "restriction_read_at": now}, 1,
             at=now)
-        ops.probes(self.root, roots={"state": str(self.root),
-                                     "custody": str(self.root),
-                                     "gov": str(self.root)})
+        # A healthy machine's scratch root and two host homes, in this case's
+        # own folder and named by the roots the product already takes: a probe
+        # that finds no folder answers UNKNOWN, correctly, so the test brings
+        # the folders rather than asking the probe to round that away.
+        home = Path(self.holder.name) / "home"
+        (home / ".claude").mkdir(parents=True)
+        (home / ".kimi-code").mkdir()
+        scratch = Path(self.holder.name) / "scratch"
+        scratch.mkdir()
+        ops.probes(self.root, roots={
+            "state": str(self.root), "custody": str(self.root),
+            "gov": str(self.root), "scratch": str(scratch),
+            "claude_home": str(home / ".claude"),
+            "kimi_home": str(home / ".kimi-code")})
         done = run_module("ops.py", "doctor", "--state", str(self.root),
                           "--now", now)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)

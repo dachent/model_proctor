@@ -1172,10 +1172,13 @@ class Pass(_Registered):
 
     def test_an_unread_message_with_its_reason_completes_the_pass(self):
         self.capture([prompt("m-1", at=1000), prompt("m-2", at=1200)])
-        owner_input.mark_unread(self.tconn, SESSION, ["m-2"],
-                                "the lane's input file ends before it")
         self.close()
-        result = self.pass_over(["m-1"])
+        result = owner_count.evidence_pass(
+            self.control,
+            [{"session": SESSION, "trace": self.trace,
+              "unread": [{"id": "m-2",
+                          "reason": "the lane's input file ends before it"}]}],
+            [{"session": SESSION, "lane": LANE, "ids": ["m-1"]}])
         self.assertTrue(result["complete"], result["reasons"])
 
     def test_an_unread_entry_with_a_blank_reason_accounts_for_nothing(self):
@@ -1216,9 +1219,24 @@ class Pass(_Registered):
         self.assertIn("p-1", result["sessions"][0]["owner_ids"])
 
     def test_a_session_of_matched_governor_prompts_is_complete(self):
-        """B10: total 0 is complete when every user message is a governor prompt."""
+        """B10: total 0 is complete when every user message is a governor prompt.
+
+        The governor's record is `control.db`'s prompt event — the one a real run
+        writes before the send — and the trace row is that record's output; both
+        are here, as a real close leaves them (the fix for review-5 T-2).
+        """
+        import ledger
         owner_input.record_prompt(self.tconn, "p-1", SESSION, "go", "prompt",
                                   at="1970-01-01T00:00:00+00:00")
+        store = ledger.Ledger(conn=self.control)
+        store.append(self.control, ifc.Event(
+            event_id="prompt:%s:p-1" % LANE, kind="note",
+            entity_type="prompt", entity_id=LANE,
+            at="1970-01-01T00:00:00Z",
+            payload={"sid": SESSION, "prompt_id": "p-1", "kind": "start",
+                     "at": "1970-01-01T00:00:00Z", "state": "sent",
+                     "text_sha256": sha("go")}),
+            store.current_revision(self.control, "prompt", LANE))
         self.capture([prompt("p-1", "go", at=1000)])
         self.close()
         result = self.pass_over(["p-1"])
@@ -2430,8 +2448,11 @@ class Settle(_Registered):
         kept, _ = self.lost_rewrite()
         owner_count.settle_rewrite(self.control, SESSION, "sam", "reset")
         self.close(kept)
-        owner_input.mark_unread(self.tconn, SESSION, ["m-2"], "gone")
-        done = self.pass_over(["m-1"])
+        done = owner_count.evidence_pass(
+            self.control,
+            [{"session": SESSION, "trace": self.trace,
+              "unread": [{"id": "m-2", "reason": "gone"}]}],
+            [{"session": SESSION, "lane": LANE, "ids": ["m-1"]}])
         self.assertTrue(done["complete"], done["reasons"])
 
     def test_a_message_in_a_custody_file_comes_back_by_capturing_it(self):

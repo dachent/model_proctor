@@ -44,7 +44,6 @@ for _path in (_CORE, os.path.join(_REPO, "packages", "arguspilot")):
 
 import gate_base  # noqa: E402
 import gate_calibration  # noqa: E402
-import scan_engine  # noqa: E402
 
 CASES_PATH = "docs/controls/calibration-corpus/cases.json"
 RECORD_PATH = "docs/controls/calibration.json"
@@ -119,29 +118,28 @@ def _read(path):
 
 def _scan_verdict(policy, body):
     """The shipped outbound scanner's answer on one body, as a verdict word."""
-    engine = scan_engine.Engine(policy)
-    answer = engine.scan("write", "calibration-case", body=body,
-                         policy=policy)
-    return "accepted" if getattr(answer, "allowed", None) is True else "rejected"
-
-
-CHECKS = {
-    "outbound-scan": _scan_verdict,
-}
+    return gate_calibration.measured_verdict(
+        "outbound-scan", body, {"policy": policy})
 
 
 def measure(gates, cases, root):
     """The record's samples, with the local verdict measured and compared."""
     samples = {name: [] for name in gates}
+    cases_path = os.path.join(root, *CASES_PATH.split("/"))
+    folder = os.path.dirname(cases_path)
+    with open(cases_path, "rb") as handle:
+        raw = handle.read()
+    try:
+        # L-2: the one digest, over the corpus's text and every case body
+        corpus_digest = gate_calibration.corpus_digest(raw, cases, folder)
+    except gate_calibration.GateRefused as exc:
+        raise Refused(exc.code, exc.detail) from None
     for case in cases:
         gate = gates[case["gate"]]
-        check = CHECKS.get(case["gate"])
-        if check is None:
-            raise Refused("calibration_input_unreadable",
-                          "no shipped check is wired for the gate %r"
-                          % case["gate"])
-        path = os.path.join(root, *CASES_PATH.split("/"))
-        body_path = os.path.join(os.path.dirname(path), *case["file"].split("/"))
+        try:
+            body_path = gate_calibration.case_path(folder, case["file"])
+        except gate_calibration.GateRefused as exc:
+            raise Refused(exc.code, exc.detail) from None
         try:
             with open(body_path, "r", encoding="utf-8", newline="") as handle:
                 body = handle.read()
@@ -149,10 +147,12 @@ def measure(gates, cases, root):
             raise Refused("calibration_input_unreadable",
                           "%s cannot be read: %s" % (case["file"],
                                                      type(exc).__name__)) from None
-        if case["gate"] == "outbound-scan":
-            local = check(gate["policy"], body)
-        else:  # pragma: no cover - CHECKS and the gates are checked together
-            local = check(gate, body)
+        try:
+            # one function answers "what does the gate say" (r49): the checker
+            # measures with the same one, so a record cannot be typed past it
+            local = gate_calibration.measured_verdict(case["gate"], body, gate)
+        except gate_calibration.GateRefused as exc:
+            raise Refused(exc.code, exc.detail) from None
         if local != case["local_expected"]:
             raise Refused("calibration_input_drift",
                           "%s: the corpus fixes the local verdict %r; the shipped "
@@ -170,7 +170,8 @@ def measure(gates, cases, root):
         gate_file = os.path.join(root, *gate["file"].split("/"))
         record = {"gate": name, "blocking": gate["blocking"],
                   "samples": samples[name], "gate_file": gate["file"],
-                  "gate_digest": gate_calibration._gate_digest(gate_file)}
+                  "gate_digest": gate_calibration._gate_digest(gate_file),
+                  "corpus": CASES_PATH, "corpus_sha256": corpus_digest}
         if not gate["blocking"]:
             record["reason"] = gate["reason"]
         records.append(record)

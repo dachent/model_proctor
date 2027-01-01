@@ -372,6 +372,12 @@ def github_table(repo="example/assignment", main=None, rules=None,
         ("GET", "%s/compare/integration/s1...bvh/suite-compare" % root):
             reply({"status": "ahead", "ahead_by": 1, "behind_by": 0,
                    "commits": [{"sha": main}]}),
+        # the G0 gate asks for the manifest's history at the base (AUT-2 R24);
+        # this base holds no commit with it, and the platform states that as its
+        # empty list -- an absence, never an unrecorded read
+        ("GET", "%s/commits?sha=integration/s1&path=docs/g0/manifest.json"
+                "&per_page=100" % root):
+            reply([]),
         ("GET", "%s/git/ref/heads/bvh%%2Fsuite-update" % root):
             reply({"object": {"sha": main}}),
         ("GET", "%s/actions/runs?head_sha=%s&per_page=100" % (root, main)):
@@ -461,6 +467,11 @@ def github_table(repo="example/assignment", main=None, rules=None,
         for path, body in files.items():
             table[("GET", "%s/contents/%s?ref=%s" % (root, path, ref))] = \
                 reply(body)
+    # the protected base's tip holds no G0 manifest (AUT-2 R24's second
+    # question): the platform's own 404, never an unrecorded read
+    for ref in ("main", "integration/s1", "integration%2Fs1"):
+        table[("GET", "%s/contents/docs/g0/manifest.json?ref=%s"
+               % (root, ref))] = reply({"message": "Not Found"}, 404)
     return table
 
 
@@ -526,6 +537,14 @@ def bitbucket_table(repo="example/assignment", main=None):
     table[("GET", "%s/pipelines?target.commit.hash=%s&pagelen=20" % (api, sha))] =         reply({"values": []})
     table[("GET", "%s/default-reviewers?pagelen=100" % api)] = reply(
         {"values": [{"account_id": "gov-bot", "nickname": "gov-bot"}]})
+    # the G0 gate asks for the manifest's history at the base (AUT-2 R24): this
+    # base holds no commit with it, and the platform states that as its empty
+    # list -- an absence, never an unrecorded read
+    table[("GET", "%s/commits/%s?path=docs/g0/manifest.json&pagelen=100"
+           % (api, sha))] = reply({"values": []})
+    # and the protected base's tip holds none either: the platform's own 404
+    table[("GET", "%s/src/%s/docs/g0/manifest.json" % (api, sha))] = reply(
+        {"type": "error", "error": {}}, 404)
     return table
 
 

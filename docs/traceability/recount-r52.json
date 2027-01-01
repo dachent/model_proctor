@@ -1,0 +1,933 @@
+{
+ "schema": "bvh.traceability.recount/1",
+ "about": "The recount of the traceability register at the S4-O52 lane: every part the shipped report does not accept, with the half it is missing. scripts/recount_o52.py writes the registry from it (twice if need be); core/tests/test_recount_o52.py holds it against the report's own rule.",
+ "old_head": "3e9e7e74",
+ "parts": {
+  "AB-1#1": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-ja26.md",
+   "row": "the row at audit-ja26.md:12",
+   "base": "3e9e7e74"
+  },
+  "AB-1#10": {
+   "after": "open",
+   "why": "the cut stands on packages/arguspilot/ab_spec.py:578 pre_sprint, which changed since the row was written"
+  },
+  "AB-1#11": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-ja10.md",
+   "row": "the row at audit-ja10.md:17",
+   "base": "3e9e7e74"
+  },
+  "AB-1#12": {
+   "after": "open",
+   "why": "the cut stands on packages/arguspilot/ab_spec.py:440 check, which changed since the row was written"
+  },
+  "AB-1#13": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-ja11.md",
+   "row": "the row at audit-ja11.md:16",
+   "base": "3e9e7e74"
+  },
+  "AB-1#14": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-ja11.md",
+   "row": "the row at audit-ja11.md:17",
+   "base": "3e9e7e74"
+  },
+  "AB-1#15": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-ja11.md",
+   "row": "the row at audit-ja11.md:18",
+   "base": "3e9e7e74"
+  },
+  "AB-1#16": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-ja22.md",
+   "row": "the row at audit-ja22.md:9",
+   "base": "3e9e7e74"
+  },
+  "AB-1#17": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-ja11.md",
+   "row": "the row at audit-ja11.md:19",
+   "base": "3e9e7e74"
+  },
+  "AB-1#2": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-ja10.md",
+   "row": "the row at audit-ja10.md:14",
+   "base": "3e9e7e74"
+  },
+  "AB-1#3": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-ja22.md",
+   "row": "the row at audit-ja22.md:10",
+   "base": "3e9e7e74"
+  },
+  "AB-1#4": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-ja11.md",
+   "row": "the row at audit-ja11.md:12",
+   "base": "3e9e7e74"
+  },
+  "AB-1#5": {
+   "after": "open",
+   "why": "the cut stands on core/ab_files.py:100 plant, which changed since the row was written"
+  },
+  "AB-1#6": {
+   "after": "open",
+   "why": "the cut stands on core/sprint_ab.py:1058 compare, which changed since the row was written"
+  },
+  "AB-1#8": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-ja22.md",
+   "row": "the row at audit-ja22.md:7",
+   "base": "3e9e7e74"
+  },
+  "AB-1#9": {
+   "after": "open",
+   "why": "the newest row is refused by the registry's rule: the row's verdict is not accepting ('PARTLY')"
+  },
+  "AUT-1#1": {
+   "after": "open",
+   "why": "the cut stands on core/grant_register.py:1381 require_grant, which changed since the row was written"
+  },
+  "AUT-1#2": {
+   "after": "open",
+   "why": "the newest row is refused by the registry's rule: the row's verdict is not accepting ('PARTLY')"
+  },
+  "AUT-1#3": {
+   "after": "open",
+   "why": "the cut stands on core/grant_register.py:1631 place_hold, which changed since the row was written"
+  },
+  "AUT-1#4": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-jb22.md",
+   "row": "the row at audit-jb22.md:11",
+   "base": "3e9e7e74"
+  },
+  "AUT-1#5": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-jc3.md",
+   "row": "the row at audit-jc3.md:80",
+   "base": "3e9e7e74"
+  },
+  "AUT-2#1": {
+   "after": "open",
+   "why": "the cut at packages/arguspilot/gov/owner_channel.py:1183 names no function of this tree"
+  },
+  "AUT-2#2": {
+   "after": "open",
+   "why": "the cut stands on packages/arguspilot/gov/scope_gate.py:177 scope_drift, which changed since the row was written"
+  },
+  "AUT-2#3": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-nb22.md",
+   "row": "the row at audit-nb22.md:21",
+   "base": "fa6f4321f001142305dc71c0ad0a389082a090a3"
+  },
+  "AUT-2#4": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-nb22.md",
+   "row": "the row at audit-nb22.md:22",
+   "base": "fa6f4321f001142305dc71c0ad0a389082a090a3"
+  },
+  "AUT-3#1": {
+   "after": "open",
+   "why": "the cut stands on packages/arguspilot/closure_scope.py:498 dispatch_verdict, which changed since the row was written"
+  },
+  "AUT-3#2": {
+   "after": "open",
+   "why": "the cut stands on packages/arguspilot/closure_scope.py:463 _refuse_untracked, which changed since the row was written"
+  },
+  "AUT-4#1": {
+   "after": "open",
+   "why": "the cut stands on packages/arguspilot/closure_scope.py:743 decide, which changed since the row was written"
+  },
+  "AUT-4#2": {
+   "after": "open",
+   "why": "the row names no cut at a file:line (a plant or a reading)"
+  },
+  "AUT-5#1": {
+   "after": "open",
+   "why": "the cut stands on packages/arguspilot/ask.py:521 _step_check, which changed since the row was written"
+  },
+  "AUT-6#3": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-ja10.md",
+   "row": "the row at audit-ja10.md:22",
+   "base": "3e9e7e74"
+  },
+  "AUT-7#1": {
+   "after": "open",
+   "why": "the newest row is refused by the registry's rule: the row's verdict is not accepting ('NOT PROVEN')"
+  },
+  "AUT-7#2": {
+   "after": "open",
+   "why": "the cut stands on packages/arguspilot/ask.py:653 _measurement_check, which changed since the row was written"
+  },
+  "AUT-7#3": {
+   "after": "open",
+   "why": "the newest row is refused by the registry's rule: the row's verdict is not accepting ('NOT PROVEN')"
+  },
+  "AUT-7#4": {
+   "after": "open",
+   "why": "the newest row is refused by the registry's rule: the row's verdict is not accepting ('NOT PROVEN')"
+  },
+  "AUT-7#5": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/reread-J-a.md",
+   "row": "the row at reread-J-a.md:16",
+   "base": "3e9e7e74"
+  },
+  "AUT-7#6": {
+   "after": "open",
+   "why": "the newest row is refused by the registry's rule: the row's verdict is not accepting ('NOT PROVEN')"
+  },
+  "AUT-8#1": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-nb22.md",
+   "row": "the row at audit-nb22.md:23",
+   "base": "fa6f4321f001142305dc71c0ad0a389082a090a3"
+  },
+  "AUT-8#2": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-nb22.md",
+   "row": "the row at audit-nb22.md:24",
+   "base": "fa6f4321f001142305dc71c0ad0a389082a090a3"
+  },
+  "CFG-1#1": {
+   "after": "open",
+   "why": "the row names no cut at a file:line (a plant or a reading)"
+  },
+  "CFG-2#2": {
+   "after": "open",
+   "why": "the cut stands on packages/arguspilot/bar/bar_evaluator.py:487 evaluate, which changed since the row was written"
+  },
+  "CFG-2#5": {
+   "after": "open",
+   "why": "the newest row is refused by the registry's rule: the row's verdict is not accepting ('PARTLY')"
+  },
+  "CFG-2#6": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-ja25.md",
+   "row": "the row at audit-ja25.md:16",
+   "base": "3e9e7e74"
+  },
+  "CLO-1#2": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-ja10.md",
+   "row": "the row at audit-ja10.md:26",
+   "base": "3e9e7e74"
+  },
+  "CLO-1#3": {
+   "after": "open",
+   "why": "no shipped path reaches closure_invalidate.check"
+  },
+  "CLO-1#4": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-nb25.md",
+   "row": "the row at audit-nb25.md:34",
+   "base": "3245128deccfcd7aeff61448098676338e7dc48a"
+  },
+  "CLO-3#1": {
+   "after": "open",
+   "why": "the row names no cut at a file:line (a plant or a reading)"
+  },
+  "CLO-3#2": {
+   "after": "open",
+   "why": "the row names no cut at a file:line (a plant or a reading)"
+  },
+  "CLO-5#1": {
+   "after": "open",
+   "why": "the newest row is refused by the registry's rule: the row's verdict is not accepting ('NOT PROVEN')"
+  },
+  "COU-1#1": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-jb22.md",
+   "row": "the row at audit-jb22.md:28",
+   "base": "3e9e7e74"
+  },
+  "COU-3#2": {
+   "after": "open",
+   "why": "no shipped path reaches publish_gate"
+  },
+  "COU-4#1": {
+   "after": "open",
+   "why": "the cut stands on packages/arguspilot/bar/approval.py:819 call, which changed since the row was written"
+  },
+  "COU-4#2": {
+   "after": "open",
+   "why": "the row's red line is carried by test_no_module_imports_a_cut_module, which the part does not cite"
+  },
+  "COU-4#3": {
+   "after": "open",
+   "why": "the cut stands on packages/arguspilot/bar/bar_evaluator.py:400 evaluate, which changed since the row was written"
+  },
+  "CTL-1#1": {
+   "after": "open",
+   "why": "the row names no cut at a file:line (a plant or a reading)"
+  },
+  "CTL-1#2": {
+   "after": "open",
+   "why": "the cut stands on core/seed_runner.py:280 _seed_problem, which changed since the row was written"
+  },
+  "CTL-1#3": {
+   "after": "open",
+   "why": "the row names no cut at a file:line (a plant or a reading)"
+  },
+  "CTL-1#4": {
+   "after": "open",
+   "why": "the cut stands on core/seed_runner.py:303 _twin_problem, which changed since the row was written"
+  },
+  "CTL-1#6": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-jc3.md",
+   "row": "the row at audit-jc3.md:23",
+   "base": "3e9e7e74"
+  },
+  "CTL-1#7": {
+   "after": "open",
+   "why": "the newest row is refused by the registry's rule: the row's verdict is not accepting ('NOT PROVEN')"
+  },
+  "CTL-1#8": {
+   "after": "open",
+   "why": "the row names no cut at a file:line (a plant or a reading)"
+  },
+  "CTL-3#1": {
+   "after": "open",
+   "why": "the cut stands on packages/arguspilot/bar/bar_evaluator.py:419 evaluate, which changed since the row was written"
+  },
+  "CTL-3#2": {
+   "after": "open",
+   "why": "the receipt is VOID: a setting or a file it names cannot be re-read"
+  },
+  "CTL-3#3": {
+   "after": "open",
+   "why": "the receipt is VOID: a setting or a file it names cannot be re-read"
+  },
+  "CTL-4#1": {
+   "after": "open",
+   "why": "the row names no cut at a file:line (a plant or a reading)"
+  },
+  "CTL-5#2": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/reread-J-b2.md",
+   "row": "the row at reread-J-b2.md:28",
+   "base": "3e9e7e74"
+  },
+  "CTL-5#3": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-nb27.md",
+   "row": "the row at audit-nb27.md:9",
+   "base": "3245128deccfcd7aeff61448098676338e7dc48a"
+  },
+  "CTL-5#4": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/reread-J-b2.md",
+   "row": "the row at reread-J-b2.md:29",
+   "base": "3e9e7e74"
+  },
+  "CTL-6#1": {
+   "after": "open",
+   "why": "the cut at core/gate_calibration.py:146 names no function of this tree"
+  },
+  "CTL-6#2": {
+   "after": "open",
+   "why": "the cut stands on core/gate_calibration.py:152 evaluate, which changed since the row was written"
+  },
+  "CTL-7#1": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-nb23.md",
+   "row": "the row at audit-nb23.md:20",
+   "base": "fa6f4321f001142305dc71c0ad0a389082a090a3"
+  },
+  "CTL-7#4": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-nb23.md",
+   "row": "the row at audit-nb23.md:21",
+   "base": "fa6f4321f001142305dc71c0ad0a389082a090a3"
+  },
+  "GOV-1#1": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-nb22.md",
+   "row": "the row at audit-nb22.md:18",
+   "base": "fa6f4321f001142305dc71c0ad0a389082a090a3"
+  },
+  "GOV-1#2": {
+   "after": "open",
+   "why": "the cut stands on packages/arguspilot/gov/dispatch.py:725 tick, which changed since the row was written"
+  },
+  "GOV-1#3": {
+   "after": "open",
+   "why": "the cut stands on packages/arguspilot/gov/dispatch.py:725 tick, which changed since the row was written"
+  },
+  "GOV-1#5": {
+   "after": "open",
+   "why": "the cut stands on packages/arguspilot/gov/tick.py:1103 _tick_number, which changed since the row was written"
+  },
+  "GOV-2#1": {
+   "after": "open",
+   "why": "the cut stands on packages/arguspilot/gov/dispatch.py:190 exc, which changed since the row was written"
+  },
+  "GOV-4#1": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-nb22.md",
+   "row": "the row at audit-nb22.md:25",
+   "base": "fa6f4321f001142305dc71c0ad0a389082a090a3"
+  },
+  "GOV-4#2": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-nb22.md",
+   "row": "the row at audit-nb22.md:26",
+   "base": "fa6f4321f001142305dc71c0ad0a389082a090a3"
+  },
+  "GOV-5#1": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-nb22.md",
+   "row": "the row at audit-nb22.md:14",
+   "base": "fa6f4321f001142305dc71c0ad0a389082a090a3"
+  },
+  "GOV-5#2": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-nb22.md",
+   "row": "the row at audit-nb22.md:15",
+   "base": "fa6f4321f001142305dc71c0ad0a389082a090a3"
+  },
+  "GOV-5#3": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-nb22.md",
+   "row": "the row at audit-nb22.md:16",
+   "base": "fa6f4321f001142305dc71c0ad0a389082a090a3"
+  },
+  "GOV-5#4": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/reread-J-a2.md",
+   "row": "the row at reread-J-a2.md:13",
+   "base": "3e9e7e74"
+  },
+  "GOV-5#5": {
+   "after": "open",
+   "why": "the newest row is refused by the registry's rule: the row's verdict is not accepting ('REFUSE')"
+  },
+  "GOV-5#6": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-nb22.md",
+   "row": "the row at audit-nb22.md:17",
+   "base": "fa6f4321f001142305dc71c0ad0a389082a090a3"
+  },
+  "GOV-6#1": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-nb25.md",
+   "row": "the row at audit-nb25.md:25",
+   "base": "3245128deccfcd7aeff61448098676338e7dc48a"
+  },
+  "GOV-6#2": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-ja6.md",
+   "row": "the row at audit-ja6.md:17",
+   "base": "3e9e7e74"
+  },
+  "GOV-6#3": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-nb25.md",
+   "row": "the row at audit-nb25.md:26",
+   "base": "3245128deccfcd7aeff61448098676338e7dc48a"
+  },
+  "GOV-6#4": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-nb25.md",
+   "row": "the row at audit-nb25.md:27",
+   "base": "3245128deccfcd7aeff61448098676338e7dc48a"
+  },
+  "GOV-6#5": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-jb22.md",
+   "row": "the row at audit-jb22.md:30",
+   "base": "3e9e7e74"
+  },
+  "LED-1#1": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-nb23.md",
+   "row": "the row at audit-nb23.md:25",
+   "base": "fa6f4321f001142305dc71c0ad0a389082a090a3"
+  },
+  "LED-2#1": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-nb28.md",
+   "row": "the row at audit-nb28.md:101",
+   "base": "3e9e7e74"
+  },
+  "LED-2#2": {
+   "after": "open",
+   "why": "the cut stands on packages/arguspilot/gov/install_release.py:1533 confirm, which changed since the row was written"
+  },
+  "LED-2#3": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-jb22.md",
+   "row": "the row at audit-jb22.md:17",
+   "base": "3e9e7e74"
+  },
+  "LED-2#4": {
+   "after": "open",
+   "why": "the cut stands on core/owner_input.py:168 _attribution, which changed since the row was written"
+  },
+  "LED-2#5": {
+   "after": "open",
+   "why": "the cut at core/remote_writes.py:118 names no function of this tree"
+  },
+  "LED-2#6": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-jb10.md",
+   "row": "the row at audit-jb10.md:25",
+   "base": "3e9e7e74"
+  },
+  "LED-3#1": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-ja22.md",
+   "row": "the row at audit-ja22.md:11",
+   "base": "3e9e7e74"
+  },
+  "LED-3#2": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-ja22.md",
+   "row": "the row at audit-ja22.md:14",
+   "base": "3e9e7e74"
+  },
+  "LED-3#3": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-ja22.md",
+   "row": "the row at audit-ja22.md:12",
+   "base": "3e9e7e74"
+  },
+  "LED-4#1": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-nb25.md",
+   "row": "the row at audit-nb25.md:15",
+   "base": "3245128deccfcd7aeff61448098676338e7dc48a"
+  },
+  "LED-4#10": {
+   "after": "open",
+   "why": "the cut stands on packages/arguspilot/bar/hosts.py:1133 lookup_by_key, which changed since the row was written"
+  },
+  "LED-4#2": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-nb25.md",
+   "row": "the row at audit-nb25.md:16",
+   "base": "3245128deccfcd7aeff61448098676338e7dc48a"
+  },
+  "LED-4#3": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-nb25.md",
+   "row": "the row at audit-nb25.md:17",
+   "base": "3245128deccfcd7aeff61448098676338e7dc48a"
+  },
+  "LED-4#4": {
+   "after": "open",
+   "why": "the cut stands on core/remote_writes.py:1333 settle, which changed since the row was written"
+  },
+  "LED-4#5": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-nb22.md",
+   "row": "the row at audit-nb22.md:9",
+   "base": "fa6f4321f001142305dc71c0ad0a389082a090a3"
+  },
+  "LED-4#6": {
+   "after": "open",
+   "why": "the cut stands on core/remote_writes.py:1417 _land, which changed since the row was written"
+  },
+  "LED-4#7": {
+   "after": "open",
+   "why": "the cut at core/remote_writes.py:118 names no function of this tree"
+  },
+  "LED-4#8": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-nb22.md",
+   "row": "the row at audit-nb22.md:12",
+   "base": "fa6f4321f001142305dc71c0ad0a389082a090a3"
+  },
+  "LED-4#9": {
+   "after": "open",
+   "why": "the cut stands on core/remote_writes.py:1421 _land, which changed since the row was written"
+  },
+  "LED-6#1": {
+   "after": "open",
+   "why": "the cited test core/tests/test_owner_count.py changed since the row was written"
+  },
+  "LED-6#2": {
+   "after": "open",
+   "why": "no shipped path reaches record_prompt"
+  },
+  "LED-6#4": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-nb28.md",
+   "row": "the row at audit-nb28.md:102",
+   "base": "3e9e7e74"
+  },
+  "LED-6#5": {
+   "after": "open",
+   "why": "the cut stands on core/owner_input.py:168 _attribution, which changed since the row was written"
+  },
+  "MRG-1#1": {
+   "after": "open",
+   "why": "the cut stands on packages/arguspilot/bar/bar_evaluator.py:623 evaluate, which changed since the row was written"
+  },
+  "MRG-1#2": {
+   "after": "open",
+   "why": "the receipt is VOID: a setting or a file it names cannot be re-read"
+  },
+  "MRG-1#3": {
+   "after": "open",
+   "why": "the receipt is VOID: a setting or a file it names cannot be re-read"
+  },
+  "MRG-2#1": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-nb25.md",
+   "row": "the row at audit-nb25.md:37",
+   "base": "3245128deccfcd7aeff61448098676338e7dc48a"
+  },
+  "MRG-2#2": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-nb25.md",
+   "row": "the row at audit-nb25.md:38",
+   "base": "3245128deccfcd7aeff61448098676338e7dc48a"
+  },
+  "MRG-3#7": {
+   "after": "open",
+   "why": "remaining on V1"
+  },
+  "MRG-4#1": {
+   "after": "open",
+   "why": "the cut stands on packages/arguspilot/launch_gate.py:243 _hooks, which changed since the row was written"
+  },
+  "MRG-4#2": {
+   "after": "open",
+   "why": "the newest row is refused by the registry's rule: the row's verdict is not accepting ('NOT PROVEN')"
+  },
+  "MRG-4#3": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-nb25.md",
+   "row": "the row at audit-nb25.md:21",
+   "base": "3245128deccfcd7aeff61448098676338e7dc48a"
+  },
+  "MRG-4#4": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-nb25.md",
+   "row": "the row at audit-nb25.md:22",
+   "base": "3245128deccfcd7aeff61448098676338e7dc48a"
+  },
+  "MRG-4#5": {
+   "after": "open",
+   "why": "the cut stands on packages/arguspilot/gov/bar_hook.py:742 _expired_reliance, which changed since the row was written"
+  },
+  "MRG-4#6": {
+   "after": "open",
+   "why": "the cut stands on packages/arguspilot/gov/bar_hook.py:742 _expired_reliance, which changed since the row was written"
+  },
+  "MRG-5#1": {
+   "after": "open",
+   "why": "the receipt is VOID: a setting or a file it names cannot be re-read"
+  },
+  "MRG-5#2": {
+   "after": "open",
+   "why": "the receipt is VOID: a setting or a file it names cannot be re-read"
+  },
+  "MRG-5#3": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-nb27.md",
+   "row": "the row at audit-nb27.md:25",
+   "base": "3245128deccfcd7aeff61448098676338e7dc48a"
+  },
+  "MRG-5#5": {
+   "after": "open",
+   "why": "the receipt is VOID: a setting or a file it names cannot be re-read"
+  },
+  "OPS-1#1": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-ja23.md",
+   "row": "the row at audit-ja23.md:7",
+   "base": "3e9e7e74"
+  },
+  "OPS-1#2": {
+   "after": "open",
+   "why": "the row's red line is carried by test_init_and_reconcile_are_present, which the part does not cite"
+  },
+  "PLN-1#1": {
+   "after": "open",
+   "why": "remaining on S-PLN"
+  },
+  "PLN-1#3": {
+   "after": "open",
+   "why": "remaining on S-E2Eb"
+  },
+  "PLN-2#1": {
+   "after": "open",
+   "why": "remaining on S-PLN"
+  },
+  "PLN-3#1": {
+   "after": "open",
+   "why": "the newest row is refused by the registry's rule: the row's verdict is not accepting ('NOT PROVEN')"
+  },
+  "PLN-3#2": {
+   "after": "open",
+   "why": "the newest row is refused by the registry's rule: the row's verdict is not accepting ('NOT PROVEN')"
+  },
+  "PLN-3#3": {
+   "after": "open",
+   "why": "the cut stands on packages/arguspilot/bar/bar_evaluator.py:400 evaluate, which changed since the row was written"
+  },
+  "PLN-3#5": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-nb25.md",
+   "row": "the row at audit-nb25.md:30",
+   "base": "3245128deccfcd7aeff61448098676338e7dc48a"
+  },
+  "PLN-5#1": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-nb25.md",
+   "row": "the row at audit-nb25.md:41",
+   "base": "3245128deccfcd7aeff61448098676338e7dc48a"
+  },
+  "PLN-5#2": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-nb25.md",
+   "row": "the row at audit-nb25.md:42",
+   "base": "3245128deccfcd7aeff61448098676338e7dc48a"
+  },
+  "PUB-1a#2": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-nb22.md",
+   "row": "the row at audit-nb22.md:28",
+   "base": "fa6f4321f001142305dc71c0ad0a389082a090a3"
+  },
+  "PUB-1d#1": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-jb22.md",
+   "row": "the row at audit-jb22.md:26",
+   "base": "3e9e7e74"
+  },
+  "RUN-1#1": {
+   "after": "open",
+   "why": "the row names no cut at a file:line (a plant or a reading)"
+  },
+  "RUN-1#2": {
+   "after": "open",
+   "why": "the row names no cut at a file:line (a plant or a reading)"
+  },
+  "RUN-1#3": {
+   "after": "open",
+   "why": "the row names no cut at a file:line (a plant or a reading)"
+  },
+  "RUN-2#1": {
+   "after": "open",
+   "why": "the row's red line is carried by test_a_batch_file_and_a_shell_are_refused_as_the_target, test_bom_and_the_8191_character_window, which the part does not cite"
+  },
+  "RUN-2#2": {
+   "after": "open",
+   "why": "the newest row is refused by the registry's rule: the row's verdict is not accepting ('PARTLY')"
+  },
+  "RUN-2#3": {
+   "after": "open",
+   "why": "the row's red line is carried by test_crlf_and_lf_give_one_digest, which the part does not cite"
+  },
+  "RUN-2#4": {
+   "after": "open",
+   "why": "the newest row is refused by the registry's rule: the row's verdict is not accepting ('PARTLY')"
+  },
+  "RUN-2#5": {
+   "after": "open",
+   "why": "the newest row is refused by the registry's rule: the row's verdict is not accepting ('PARTLY')"
+  },
+  "RUN-3#1": {
+   "after": "open",
+   "why": "no shipped path reaches publish_gate"
+  },
+  "RUN-4#1": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-nb28.md",
+   "row": "the row at audit-nb28.md:91",
+   "base": "3e9e7e74"
+  },
+  "RUN-4#2": {
+   "after": "open",
+   "why": "remaining on S11f"
+  },
+  "RUN-5#1": {
+   "after": "open",
+   "why": "the cited test packages/arguspilot/tests/test_launch_gate.py::Refusal changed since the row was written"
+  },
+  "RUN-5#2": {
+   "after": "open",
+   "why": "the cut stands on packages/arguspilot/gov/install_release.py:1182 install_release, which changed since the row was written"
+  },
+  "SES-1#1": {
+   "after": "open",
+   "why": "the cut stands on packages/arguspilot/session_host.py:1221 _write_row, which changed since the row was written"
+  },
+  "SES-1#2": {
+   "after": "open",
+   "why": "the newest row is refused by the registry's rule: the row's verdict is not accepting ('NOT PROVEN')"
+  },
+  "STO-1#1": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-ja25.md",
+   "row": "the row at audit-ja25.md:8",
+   "base": "3e9e7e74"
+  },
+  "STO-1#11": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-jc22.md",
+   "row": "the row at audit-jc22.md:13",
+   "base": "fa6f4321f001142305dc71c0ad0a389082a090a3"
+  },
+  "STO-1#2": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-nb28.md",
+   "row": "the row at audit-nb28.md:117",
+   "base": "3e9e7e74"
+  },
+  "STO-1#3": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-ja22.md",
+   "row": "the row at audit-ja22.md:32",
+   "base": "3e9e7e74"
+  },
+  "STO-1#4": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-ja25.md",
+   "row": "the row at audit-ja25.md:10",
+   "base": "3e9e7e74"
+  },
+  "STO-1#6": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-ja25.md",
+   "row": "the row at audit-ja25.md:11",
+   "base": "3e9e7e74"
+  },
+  "STO-1#8": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-ja19.md",
+   "row": "the row at audit-ja19.md:21",
+   "base": "0ab1077e6f0a0704aaa25f30735410c052ade0db"
+  },
+  "STO-1#9": {
+   "after": "open",
+   "why": "the receipt is VOID: a setting or a file it names cannot be re-read"
+  },
+  "STO-2#1": {
+   "after": "open",
+   "why": "the cut stands on packages/arguspilot/run_lease.py:542 _start, which changed since the row was written"
+  },
+  "STO-2#2": {
+   "after": "open",
+   "why": "the cut stands on core/lease_store.py:1832 _refuse_living, which changed since the row was written"
+  },
+  "STO-2#3": {
+   "after": "open",
+   "why": "the cut stands on core/lease_store.py:1537 acquire, which changed since the row was written"
+  },
+  "STO-2#4": {
+   "after": "open",
+   "why": "the cut stands on core/lease_store.py:1251 _state_of, which changed since the row was written"
+  },
+  "STO-2#5": {
+   "after": "open",
+   "why": "the cut stands on core/lease_store.py:2478 overdue, which changed since the row was written"
+  },
+  "STO-2#6": {
+   "after": "open",
+   "why": "the cut stands on core/lease_store.py:1537 acquire, which changed since the row was written"
+  },
+  "STO-2#7": {
+   "after": "open",
+   "why": "the cut stands on core/lease_store.py:1537 acquire, which changed since the row was written"
+  },
+  "STO-2#8": {
+   "after": "open",
+   "why": "the cut stands on core/lease_store.py:1380 _leftover, which changed since the row was written"
+  },
+  "STO-3#1": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-nb25.md",
+   "row": "the row at audit-nb25.md:48",
+   "base": "3245128deccfcd7aeff61448098676338e7dc48a"
+  },
+  "STO-3#2": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-nb22.md",
+   "row": "the row at audit-nb22.md:33",
+   "base": "fa6f4321f001142305dc71c0ad0a389082a090a3"
+  },
+  "STO-3#3": {
+   "after": "open",
+   "why": "no review gives this part a row of its own"
+  },
+  "STO-4#1": {
+   "after": "open",
+   "why": "the cut at core/incidents.py:557 names no function of this tree"
+  },
+  "STO-4#2": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-nb28.md",
+   "row": "the row at audit-nb28.md:121",
+   "base": "3e9e7e74"
+  },
+  "STO-4#3": {
+   "after": "open",
+   "why": "the cut at core/incidents.py:728 names no function of this tree"
+  },
+  "STO-4#4": {
+   "after": "open",
+   "why": "the cut at core/incidents.py:543 names no function of this tree"
+  },
+  "STO-6#1": {
+   "after": "open",
+   "why": "the row names no cut at a file:line (a plant or a reading)"
+  },
+  "STO-6#2": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-ja22.md",
+   "row": "the row at audit-ja22.md:25",
+   "base": "3e9e7e74"
+  },
+  "STO-6#3": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-ja25.md",
+   "row": "the row at audit-ja25.md:19",
+   "base": "3e9e7e74"
+  },
+  "STO-7#1": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-nb28.md",
+   "row": "the row at audit-nb28.md:123",
+   "base": "3e9e7e74"
+  },
+  "TRK-1#1": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-ja25.md",
+   "row": "the row at audit-ja25.md:17",
+   "base": "3e9e7e74"
+  },
+  "TRK-1#2": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-nb27.md",
+   "row": "the row at audit-nb27.md:21",
+   "base": "3245128deccfcd7aeff61448098676338e7dc48a"
+  },
+  "TRK-1#3": {
+   "after": "enter",
+   "review": "docs/traceability/reviews/audit-nb27.md",
+   "row": "the row at audit-nb27.md:22",
+   "base": "3245128deccfcd7aeff61448098676338e7dc48a"
+  },
+  "TRK-2#1": {
+   "after": "open",
+   "why": "the cut stands on packages/arguspilot/bar/hosts.py:2141 approve, which changed since the row was written"
+  },
+  "TRK-2#2": {
+   "after": "open",
+   "why": "remaining on S11f"
+  }
+ }
+}

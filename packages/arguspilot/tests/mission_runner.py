@@ -1348,6 +1348,16 @@ def _bar_lane(world, governor, target, at):
                                      digest=BAR_DIGEST, locator="comment:1",
                                      version="v1", author_source="acct-owner",
                                      cause="owner_plan_consumed", at=at)
+        # W-2 (S4-O35): the bar judges this lane's pull request by the lane's
+        # own ticket; the owner's scope ruling for it is the one a real project
+        # has before a step PR can be approved, so the state seeds it.
+        if conn.execute("SELECT 1 FROM rulings WHERE id=?",
+                        ("R-bar-scope",)).fetchone() is None:
+            import grant_register
+            grant_register.AuthorityRegister(
+                ledger_module.Ledger(conn=conn)).record_ruling(ifc.Ruling(
+                    "R-bar-scope", "scope", "SCOPE %s: **" % BAR_TICKET, "",
+                    "jira:comment:1", "owner"))
     finally:
         store.close()
     minted = mint.mint_for_start(governor, target, BAR_DIGEST, BAR_LEASE,

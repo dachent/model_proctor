@@ -97,8 +97,12 @@ class Compaction(GovCase):
         self.assertIn("## The rules that hold you", text)
         self.assertIn("LANGUAGE:", text, "the standing block, none: LANGUAGE only")
         # and the order itself is not sent a second time as a start
+        # S4-O21 (r42, G-4): the start writes its note and then its `sent`
+        # completion under the same prompt with a `:sent` id; the note is not the
+        # send, so the start is counted once, by its own id
         starts = [one for one in gov_kit.events(self.conn, "prompt")
-                  if json.loads(one["payload"]).get("kind") == "start"]
+                  if json.loads(one["payload"]).get("kind") == "start"
+                  and not str(one["id"]).endswith(":sent")]
         self.assertEqual(len(starts), 1, [one["id"] for one in starts])
 
     def test_nothing_already_done_is_done_twice(self):
@@ -115,8 +119,12 @@ class Compaction(GovCase):
         self.assertEqual(
             hashlib.sha256(file_text.encode("utf-8")).hexdigest(),
             row["prompt"]["order_digest"])
+        # S4-O21 (r42, G-4): the start writes its note and then its `sent`
+        # completion under the same prompt with a `:sent` id; the note is not the
+        # send, so the start is counted once, by its own id
         starts = [one for one in gov_kit.events(self.conn, "prompt")
-                  if json.loads(one["payload"]).get("kind") == "start"]
+                  if json.loads(one["payload"]).get("kind") == "start"
+                  and not str(one["id"]).endswith(":sent")]
         self.assertEqual(len(starts), 1, [one["id"] for one in starts])
 
 

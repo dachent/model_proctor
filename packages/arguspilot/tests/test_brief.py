@@ -92,7 +92,9 @@ class Wrapper(unittest.TestCase):
             from_bom = brief.read(bom)
             from_plain = brief.read(plain)
             self.assertEqual(from_bom["body"], from_plain["body"])
-            self.assertEqual(from_bom["digest"], from_plain["digest"])
+            # A-3: a kept file is hashed by its exact bytes, so a BOM is a
+            # different file's digest (the folding is the tracked sources' rule)
+            self.assertNotEqual(from_bom["digest"], from_plain["digest"])
 
             self.assertEqual(len(brief.argv("python.exe", ["a" * 8190])[1]), 8190)
             long_text = "b" * 8191
@@ -123,23 +125,24 @@ class Digest(unittest.TestCase):
             self.assertEqual(read_back["relay_id"], written.relay_id)
             # The digest is of the file the worker reads, through the frozen rule.
             self.assertEqual(written.digest,
-                             interface_freeze.canonical_hash(written.path))
+                             hashlib.sha256(written.path.read_bytes()).hexdigest())
             self.assertEqual(brief.verify(written.path, written.digest),
                              written.digest)
 
-    def test_crlf_and_lf_give_one_digest(self):
+    def test_crlf_and_lf_are_two_digests_of_a_kept_file(self):
+        """A-3: the kept brief is hashed by its exact bytes (R24), not folded."""
         with tempfile.TemporaryDirectory(prefix="brief-eol-") as tmp:
             plain, bom, crlf = shapes(tmp)
             plain_digest = brief.digest_of(plain)
             self.assertNotEqual(crlf.read_bytes(), plain.read_bytes())
-            self.assertEqual(plain_digest, brief.digest_of(crlf),
-                             "one brief, two digests")
-            self.assertEqual(plain_digest, brief.digest_of(bom),
-                             "a BOM changed the digest")
+            self.assertNotEqual(plain_digest, brief.digest_of(crlf),
+                                "CRLF was folded away")
+            self.assertNotEqual(plain_digest, brief.digest_of(bom),
+                                "a BOM was folded away")
             self.assertEqual(plain_digest,
-                             interface_freeze.canonical_hash(plain))
-            self.assertNotEqual(plain_digest,
-                                hashlib.sha256(crlf.read_bytes()).hexdigest())
+                             hashlib.sha256(plain.read_bytes()).hexdigest())
+            with self.assertRaises(brief.BriefRefused):
+                brief.verify(crlf, plain_digest)
 
     def test_one_changed_byte_is_found(self):
         with tempfile.TemporaryDirectory(prefix="brief-byte-") as tmp:
@@ -163,8 +166,9 @@ class Digest(unittest.TestCase):
             with self.assertRaises(brief.BriefRefused) as caught:
                 brief.read(path)
             self.assertEqual(caught.exception.code, "brief_unreadable")
-            with self.assertRaises(brief.BriefRefused):
-                brief.digest_of(path)
+            # A-3: the digest is of the bytes; the text reader is what refuses
+            self.assertEqual(brief.digest_of(path),
+                             hashlib.sha256(path.read_bytes()).hexdigest())
 
 
 class Identity(unittest.TestCase):

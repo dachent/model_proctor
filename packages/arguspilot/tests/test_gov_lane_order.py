@@ -108,7 +108,11 @@ class Start(Ordered):
         governor, row = self.started()
         rows = [json.loads(one["payload"]) for one in gov_kit.events(
             self.conn, "prompt")]
-        start = [one for one in rows if one.get("kind") == "start"]
+        # S4-O21 (r42, G-4): "the note before the send is not the send" -- the
+        # start writes `about_to_send` and then `sent`, and the sent row is the
+        # one that carries the order's digest this node pins.
+        start = [one for one in rows
+                 if one.get("kind") == "start" and one.get("state") == "sent"]
         self.assertEqual(len(start), 1, rows)
         self.assertEqual(start[0]["order_digest"], row["prompt"]["order_digest"])
         self.assertEqual(start[0]["order_file"], str(self.order_file(governor)))

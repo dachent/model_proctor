@@ -117,10 +117,13 @@ class Base(GovCase):
         return self.ruling("SCOPE-1", "SCOPE: packages/arguspilot/**\n")
 
     def pin(self, blobs):
-        """The G0 pin, through the shipped importer, over this checkout's receipt."""
-        return self.register.ledger.import_manifest(
+        """The G0 pin, through the shipped importers, over this checkout's receipt."""
+        imported = self.register.ledger.import_manifest(
             self.register.connection(), Reply(blobs), REPO, BASE_REF, BASE_SHA,
             pusher="the-owner", at="2026-12-20T08:00:00Z")
+        # M-9(a): a pin is its 9 rulings too; a pin without them judges nothing
+        self.register.import_rulings(json.loads(blobs[MANIFEST]))
+        return imported
 
     def serve(self, blobs):
         """The documents as the code host states them at the pinned commit."""

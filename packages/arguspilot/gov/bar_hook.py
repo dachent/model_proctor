@@ -15,11 +15,13 @@ A config cannot carry a Python callable — it is JSON — so nothing here is ta
 from it but names, refs, the account and the registered sprint branch. Each tick
 the hook does the drift read (pages through `gov/pages`, once per condition), one
 decide per open PR — for a PR into `main`, the sprint's admission through
-`bar/admission.check` and the A/B verdict the store states — the approval through
-the governor's `RemoteWriter` and gate, the revocation of every approval of ours
-whose decision now refuses (on another head or on this one), and the page for a
-PR merged at a head this hook never evaluated. A revoke that did not answer is
-kept and retried until the host shows it gone.
+`bar/admission.check` and the A/B verdict the store states — the ticket's open
+council findings listed on the PR as information (COU-4: they never withhold,
+grant or withdraw an approval), the approval through the governor's
+`RemoteWriter` and gate, the revocation of every approval of ours whose decision
+now refuses (on another head or on this one), and the page for a PR merged at a
+head this hook never evaluated. A revoke that did not answer is kept and retried
+until the host shows it gone.
 """
 import json
 import os
@@ -50,6 +52,7 @@ KEY_HEAD = re.compile(r"([0-9a-f]{40})")
 #: module's name kept so a reader can find the rule that made it.
 _SCOPE_CODES = {
     "scope_outside": "scope_outside",
+    "scope_ruling_missing": "scope_ruling_missing",
     "directive_unwritten": "directive_unwritten",
     "change_unknown": "change_unknown",
     "go_held": "go_held",
@@ -89,7 +92,7 @@ class Hook:
                  state_path=None, settle=60, check_authors=None,
                  reports=None, conn=None, ledger=None, train=None,
                  verdict=None, registered_branch="", path_classes=None,
-                 tickets=None, checkout=None):
+                 tickets=None, checkout=None, lanes=None, repository=""):
         if not isinstance(account, str) or not account.strip():
             raise HookRefused("build", ifc.ARGUMENT_MISSING,
                               "the bar needs the account it approves as")
@@ -119,13 +122,27 @@ class Hook:
         self.registered_branch = str(registered_branch or "")
         self.path_classes = path_classes
         self.tickets = tuple(str(one) for one in (tickets or ()) if one)
+        #: W-2: the lane's branch -> its ticket, from the governor's targets, so
+        #: a head whose texts name no ticket is judged by its lane's ticket.
+        self.lanes = dict(lanes or {})
         self.checkout = checkout
+        #: F-1: the repository the governor names. The gated host the tick hands
+        #: in has no `.repo` (its surface is the frozen interface plus BESIDE),
+        #: so the hook is told the repository rather than reading it there.
+        self.repository = str(repository or "")
+        #: The tick's own moment (AUT-1#2's expiry is read against it).
+        self.at = None
         self._seen = []
         self.pending_revokes = []
         #: MRG-4: (number, head) -> the grant ids an approval of ours relied on,
         #: and whether the register has ended them (`{"grants": [...], "ended":
         #: bool}`). Only a typed grant for merging the ticket is such a grant.
         self.reliance = {}
+        #: AUT-1#2: (number, head) -> the merge grant this head's approval spent,
+        #: written BEFORE the spend so a crash between the spend and the send
+        #: still names its grant on the next tick (MRG-4's `reliance` is the
+        #: ticket's grants and is not reused for this).
+        self.merge_grants = {}
         self.evaluated = {}
         #: MRG-3: per base, the instant this hook began watching it (written on
         #: the first read and never re-taken) and the newest merge the last
@@ -222,7 +239,10 @@ class Hook:
                                       list(row.get("grants") or ()),
                                       bool(row.get("ended"))]
                                      for (number, head), row
-                                     in sorted(self.reliance.items())]}}
+                                     in sorted(self.reliance.items())],
+                        "merge_grants": [[int(number), str(head), str(grant_id)]
+                                         for (number, head), grant_id
+                                         in sorted(self.merge_grants.items())]}}
         if reader is not None:
             body["drift"] = reader.snapshot()
         else:
@@ -273,11 +293,22 @@ class Hook:
                 except (TypeError, ValueError, IndexError):
                     continue
             self.reliance = reliance
+            merged = {}
+            for one in bar.get("merge_grants") or ():
+                try:
+                    merged[(int(one[0]), str(one[1]))] = str(one[2])
+                except (TypeError, ValueError, IndexError):
+                    continue
+            self.merge_grants = merged
 
     # -- one tick ----------------------------------------------------------
     def tick(self, governor=None, report=None, now=None, webhook=None):
         """The whole hook for one tick; the report gets a dict, never a raise."""
         if isinstance(now, str):
+            # the tick's own moment, in the stores' spelling: AUT-1#2's expiry
+            # and the reliance are read against it; the drift's clock takes a
+            # number, and this hook's drift reads the driver's own clock
+            self.at = now
             now = None
         out = {"refs": list(self.refs), "prs": [], "revokes": [], "drift": None,
                "refused": None, "prs_unread": None, "train": None,
@@ -366,6 +397,8 @@ class Hook:
                               or ifc.ADAPTER_UNKNOWN,
                               "detail": "%s: %s" % (type(exc).__name__,
                                                     str(exc)[:800])}
+        finally:
+            self.at = None
         if self.state_path:
             self._save(getattr(self, "_reader", None))
         self.last = out
@@ -652,6 +685,22 @@ class Hook:
             authority = ledger_module.Ledger(conn=self.conn)
         return grant_register.AuthorityRegister(authority)
 
+    def _carrying(self, number, head, base, act_key):
+        """The grant that carries this act now (AUT-1#2), or None.
+
+        The hook asks the one question itself before it records a reliance: the
+        register, the repository the governor named, the request, the full head,
+        the request's own base, the act's key and this tick's moment.
+        """
+        import bar_evaluator as evaluator
+        try:
+            return evaluator.carrying_grant(
+                self._register(), repository=self.repository, number=number,
+                head=head, base=base, act_key=act_key, at=self.at,
+                bases=self._declared())
+        except Exception:                          # noqa: BLE001 - nothing proved
+            return None
+
     def _reliance_grants(self, texts):
         """The live typed grants for this head's ticket: `read` or `unread`.
 
@@ -783,16 +832,21 @@ class Hook:
                 return str(ticket)
         return None
 
-    def _scope(self, bar):
+    def _scope(self, bar, pr=None):
         """J-c's `closure_scope.dispatch_verdict`, over the PR's own change set.
 
         The bar holds the diff, the head's texts and the register, so the ticket's
         rules are asked here: an owner directive not written back, a path outside
-        the owner's ruled scope, a held or untracked GO. **No ruling is not
-        judged** — the register's own answer that the ticket has no owner scope
-        ruling leaves the PR to the bar's other checks, never a refusal invented
-        from a missing row. An empty change set is not passed as an empty list:
-        the diff was already refused (`diff_unread`) if it could not be read.
+        the owner's ruled scope, a held or untracked GO. **No ruling is a
+        refusal** (J-4): a ticket the register holds no owner scope ruling for
+        has no ruled paths, and the bar refuses by that name instead of judging
+        no scope. An empty change set is not passed as an empty list: the diff
+        was already refused (`diff_unread`) if it could not be read.
+
+        W-2: the ticket is the head's own when its texts name one; else the
+        ticket of the lane whose branch is the head's (`step/<lane>`, the
+        governor's targets); else a named refusal -- a PR with no ticket is never
+        approved with no scope.
         """
         import closure_scope
         import refusal
@@ -800,9 +854,26 @@ class Hook:
         changed = bar.get("diff_paths")
         if texts is None or changed is None:
             return None, None
-        ticket = self._ticket(texts)
+        # AK-4: the ticket of a branch is the lane's own. The head's texts are
+        # read only for a head no lane of the project names: a lane cannot reach
+        # another ticket's wider scope by writing that ticket's key.
+        ticket = None
+        if pr is not None:
+            ticket = self.lanes.get(str(getattr(pr, "head_ref", "") or ""))
         if ticket is None:
-            return None, None
+            ticket = self._ticket(texts)
+        if ticket is None:
+            if not self.tickets and not self.lanes:
+                # this bar was given no ticket and no lane at all: there is no
+                # set to judge the head against, so nothing is refused (the
+                # finding's refusal is for a bar that knows the project's work)
+                return None, None
+            return refusal.make(
+                "scope_ticket_missing", str(getattr(pr, "number", "") or ""),
+                "the head's texts name none of the project's tickets and its "
+                "branch %r names no lane of the project: no scope can be ruled, "
+                "so nothing is approved"
+                % (str(getattr(pr, "head_ref", "") or ""),)), None
         joined = "\n".join(str(text or "") for _source, text in texts)
         try:
             answer = closure_scope.dispatch_verdict(
@@ -810,10 +881,6 @@ class Hook:
                 changed=list(changed), ticket_text=joined)
         except closure_scope.ScopeRefused as exc:
             code = str(getattr(exc, "code", "") or "")
-            if code == closure_scope.SCOPE_RULING_MISSING:
-                # the ticket has no owner scope ruling: nothing was ruled, so
-                # nothing is judged here (J-c's contract and the lead's rule)
-                return None, None
             return refusal.make(_SCOPE_CODES.get(code, "scope_refused"),
                                 ticket,
                                 str(getattr(exc, "detail", "") or code)[:300]), None
@@ -885,6 +952,13 @@ class Hook:
                     "codes": [code], "unread": [],
                     "necessity": "unknown", "override": [],
                     "attempt": None, "stale_revoked": []}
+        # F-1: the gated host carries no `.repo`; the repository is the one the
+        # governor named the target with (`build`'s own input). These four are
+        # read for both bases, so the approval block below always has them.
+        repo = str(self.repository or getattr(self.host, "repo", "") or "")
+        head_now = str(getattr(pr, "head_sha", "") or "")
+        base_now = str(getattr(pr, "base_ref", "") or "")
+        merge_key = ""
         stores = decision.Stores(
             diff=getattr(self.host, "changed_paths", None),
             tested_tree=lambda _pr: self.trees(_pr),
@@ -913,15 +987,39 @@ class Hook:
         else:
             read, bar, unread, _stock = decision.read_all(self.host, number,
                                                           stores, cfg=cfg)
+            # AUT-1#2: the register is read for an exception; `evaluate` only
+            # reads it, and the approval write spends it once. The grant this
+            # head's approval already relied on is handed in too, so a spent
+            # grant of THIS act keeps the approval standing on the next tick.
+            try:
+                merge_key = (approval.act_key(self.writer, number, head_now)
+                             if head_now else "")
+            except Exception:                  # noqa: BLE001 - no key, no exception
+                merge_key = ""
+            bar = dict(bar, repository=repo, base_ref=base_now,
+                       bases=self._declared(), at=self.at,
+                       grant_register=self._register(), merge_key=merge_key,
+                       relied=([self.merge_grants[(number, head_now)]]
+                               if (number, head_now) in self.merge_grants else []))
             verdict = evaluator.evaluate(read, bar)
             approved, codes = verdict.approved, verdict.codes
             read_for = read
-        scope_reason, scope_answer = self._scope(bar)
+        scope_reason, scope_answer = self._scope(bar, pr)
         if scope_reason is not None:
             # J-c's call: the PR's own diff against the owner's ruled scope of
-            # its ticket. A refusal here is the bar's, before any write.
+            # its ticket. A refusal here is the bar's, before any write — and
+            # `scope_outside` is judged with the bar's own refusals by the
+            # exception, so a grant fitted for this merge can except it, while
+            # any other scope code still refuses.
             codes = list(codes) + [scope_reason.code]
             approved = False
+            if scope_reason.code in evaluator.GRANT_EXCEPTABLE:
+                excepted = evaluator.grant_exception(
+                    read_for, bar, list(getattr(verdict, "reasons", ())
+                                        or ()) + [scope_reason])
+                if excepted is not None:
+                    verdict = verdict._replace(approved=True, grant=excepted)
+                    approved, codes = True, []
         head = str(getattr(pr, "head_sha", "") or "")
         if head:
             # MRG-1: the SHA this verdict is for; the merge is read against it
@@ -937,6 +1035,10 @@ class Hook:
             entry["scope"] = scope_answer
         elif scope_reason is not None:
             entry["scope"] = scope_reason.as_dict()
+        # COU-4: the ticket's open council findings go on the request as
+        # information, before the approval and beside it. Nothing here reaches
+        # `approved`: a finding never withholds, grants or withdraws one.
+        entry["findings"] = self._findings(pr, bar.get("texts"))
         held = self.reliance.get((number, head)) if head else None
         relied = self._reliance_grants(bar.get("texts")) if head else {
             "state": "read", "grants": []}
@@ -962,25 +1064,117 @@ class Hook:
             entry["codes"] = list(codes)
             entry["grant_expired"] = {
                 "grants": list(held.get("grants") or ()), "live": live}
+        # AD-1/S-3: an approval of ours on a head this pull request no longer is
+        # is withdrawn on every tick, whatever this decision says about the
+        # present head -- an approved H2 does not leave H1 standing. A present
+        # head this decision refuses is withdrawn too. The withdrawal runs
+        # before the approval below, so a request-level approval (Bitbucket's)
+        # is not read as the present head's own. AM-2: while an older head's
+        # withdrawal is not confirmed, this request gets no approval in this
+        # tick -- the next tick asks the withdrawal again, first, and approving
+        # the present head now would leave the older one unwithdrawable (the
+        # ledger would hold a later approval at the head the request carries).
+        try:
+            stale = self._ours(pr)
+        except ifc.InterfaceRefused as exc:
+            entry["stale_unread"] = {
+                "state": "unread", "code": exc.code,
+                "detail": str(getattr(exc, "detail", "") or "")[:300]}
+            stale = ()
+        present = str(getattr(pr, "head_sha", "") or "")
+        unconfirmed = []
+        for head_at in stale:
+            if approved and head_at == present:
+                continue
+            answer = self._revoke(
+                number,
+                "head_moved" if head_at != present else "approval_revoked",
+                entry, head_at)
+            if head_at != present and answer.state != "revoked":
+                unconfirmed.append({"head": head_at, "state": answer.state,
+                                    "codes": list(answer.codes or ())})
+        if unconfirmed:
+            approved = False
+            entry["approved"] = False
+            entry["approval_held"] = {
+                "state": "held", "code": "revoke_failed",
+                "heads": unconfirmed}
         if approved:
+            grant_now = getattr(verdict, "grant", None)
+            if grant_now and self._carrying(number, head, base_now,
+                                            merge_key) is not None:
+                # AUT-1#2: the hook asks the one question itself; the merge
+                # grant this act spends is written BEFORE the spend, so a crash
+                # between the spend and the send still names its grant on the
+                # next tick — the spend alone leaves nothing.
+                self.merge_grants[(number, head)] = str(grant_now["grant_id"])
+                self._save()
             attempt = approval.approve_one(
                 self._gated(), read_for, verdict, writer=self.writer,
                 outcome_path=self._outcome_path(), settle=self.settle,
-                account=self.account)
+                account=self.account,
+                grant_register=self._register() if grant_now else None,
+                repository=repo, bases=self._declared(), at=self.at)
             entry["attempt"] = attempt.as_dict()
+            if grant_now:
+                entry["grant"] = verdict.grant
             if live:
                 self.reliance[(number, head)] = {"grants": list(live),
                                                  "ended": False}
                 entry["grants"] = list(live)
             elif held and held.get("grants"):
                 entry["grants"] = list(held["grants"])
-        if not approved:
-            # an approval of ours on a head whose decision now refuses is
-            # withdrawn — on another head or on this one
-            for head_at in self._ours(pr):
-                self._revoke(number, "head_moved" if head_at != getattr(pr, "head_sha", "")
-                             else "approval_revoked", entry, head_at)
         return entry
+
+    def _findings(self, pr, texts):
+        """COU-4: the ticket's open council findings, listed on the request.
+
+        Information for the owner's merge decision and nothing else: the write is
+        `approval.post_findings`', and nothing here reaches `approved` -- a
+        finding never withholds, grants or withdraws an approval (owner ruling).
+        The list is the ticket's, the one the head's own texts name, and only its
+        source `council`: another source's finding is not a council's word.
+        `post_findings` keys a list by its head and its content, so a second tick
+        posts nothing new, a changed list is another object, and a closed finding
+        leaves the list. A store that cannot be read, and a post that failed, are
+        named here and asked again on the next tick; a read that failed is never
+        posted as "no findings" (CLO-3, D4).
+        """
+        import approval
+        ticket = self._ticket(texts)
+        if ticket is None:
+            return {"state": "no_ticket"}
+        try:
+            import closure_store
+            store = closure_store.ClosureStore(self.ledger)
+            reading = store.findings(self.conn, ticket)
+        except Exception as exc:                   # noqa: BLE001 - a read, named
+            return {"state": "unread", "code": "findings_unreadable",
+                    "detail": "%s: %s" % (type(exc).__name__, str(exc)[:200])}
+        if not reading.ok:
+            return {"state": "unread",
+                    "code": reading.code or "findings_unreadable",
+                    "detail": str(reading.detail or "")[:200]}
+        lines = ["%s: %s" % (one.finding_id, one.summary)
+                 for one in reading.rows
+                 if one.open and one.source == "council"]
+        try:
+            attempt = approval.post_findings(self._gated(), pr, lines,
+                                             writer=self.writer,
+                                             settle=self.settle)
+        except Exception as exc:                   # noqa: BLE001 - the act's own
+            return {"state": "unknown", "code": "findings_post_failed",
+                    "listed": len(lines),
+                    "detail": "%s: %s" % (type(exc).__name__, str(exc)[:200])}
+        # `approved` is the act's own word for a list that landed; the rest is
+        # `already` (one list stands), `refused` or `unknown`, said as it is
+        out = {"state": "posted" if attempt.state == "approved" else attempt.state,
+               "key": attempt.key, "head": attempt.head, "listed": len(lines),
+               "wrote": bool(attempt.wrote)}
+        if attempt.reasons:
+            out["code"] = attempt.codes[0]
+            out["detail"] = attempt.reasons[0].detail
+        return out
 
     def _texts(self, pr):
         """The head's own texts, from the host: the commit, the title, the body."""
@@ -1030,14 +1224,44 @@ class Hook:
         return self.gate.gated_code_host(self.host) if self.gate else self.host
 
     def _ours(self, pr):
-        """Every head this PR carries an approval of ours at."""
+        """Every head this PR carries a standing approval of ours at (S-3).
+
+        What we approved is our own remote-writes rows, never the platform's
+        view of the present head: a real GitHub states a check per sha, so at a
+        moved head its read answers nothing about the old one, and Bitbucket's
+        approval is of the request. `approval.what_stands` is the one rule: the
+        approvals and withdrawals of ours at each head in the order the record
+        holds them, and the last confirmed one decides -- an approval stands, its
+        withdrawal does not, and an act whose outcome is not read back yet counts
+        as standing. A store that cannot be read is raised, never read as "no
+        approval".
+        """
+        import approval
+        import refusal
+        listing = getattr(self.writer, "intents", None)
+        if not callable(listing):
+            # a scene's stand-in writer has no rows of ours; its host's own
+            # answer is the only evidence there is (the product's writer always
+            # has the store, and the store is what the rule reads)
+            if self.writer is None:
+                return []
+            try:
+                pairs = tuple(self.host.approvals_at(
+                    int(pr.number), getattr(pr, "head_sha", "")) or ())
+            except Exception:                      # noqa: BLE001 - unknown
+                return []
+            return [head for account, head in pairs
+                    if head and getattr(account, "id", "") == self.account]
         try:
-            pairs = tuple(self.host.approvals_at(int(pr.number),
-                                                 getattr(pr, "head_sha", "")) or ())
-        except Exception:                          # noqa: BLE001 - unknown
-            return ()
-        return [head for account, head in pairs
-                if head and getattr(account, "id", "") == self.account]
+            heads = approval.what_stands(self.writer, int(pr.number)) or {}
+        except refusal.BarRefused as exc:
+            raise ifc.InterfaceRefused(
+                "RemoteWriter", "intents",
+                getattr(exc, "source_code", None) or ifc.ADAPTER_UNKNOWN,
+                "the intent store could not be read (%s): no standing "
+                "approval can be told" % (str(getattr(exc, "detail", ""))[:200],)
+            ) from None
+        return sorted(head for head, one in heads.items() if one.standing)
 
     def _revoke(self, number, code, entry, head=None):
         import approval
@@ -1062,6 +1286,12 @@ class Hook:
             # it landed (or was moot: a later approval of ours stands): the
             # queue holds no copy of this withdrawal any more
             self._dequeue_revoke(number, head)
+        if head and answer.state in self.WITHHELD:
+            # F-7: a withdrawn approval does not come back through the same
+            # spent grant — the reliance names the grant of an act that was
+            # taken away, and a later revert asks the register afresh.
+            if self.merge_grants.pop((int(number), str(head)), None) is not None:
+                self._save()
         return answer
 
     def _queue_revoke(self, number, head, code):
@@ -1118,7 +1348,7 @@ def _write_json(path, body):
 
 
 def build(config, *, host=None, writer=None, page=None, posted=None,
-          state_root=None, gate=None, conn=None, ledger=None):
+          state_root=None, gate=None, conn=None, ledger=None, repository=None):
     """The hook a governor's config names, with every reader built here."""
     body = (config or {}).get("bar")
     if not body:
@@ -1171,8 +1401,11 @@ def build(config, *, host=None, writer=None, page=None, posted=None,
                 train=train, verdict=_verdict_reader(body, conn),
                 registered_branch=registered,
                 path_classes=path_classes, tickets=_tickets_reader(body)(),
+                lanes=_lanes_reader(config)(),
                 checkout=body.get("repo_checkout") or (config or {}).get(
-                    "repo_checkout"))
+                    "repo_checkout"),
+                repository=(repository if repository is not None
+                            else (config or {}).get("repository")))
     hook._load()
     return hook
 
@@ -1270,6 +1503,34 @@ def _tickets_reader(body):
         loaded = project_config.load(source)
         keys = (loaded.get("selection") or {}).get("keys") or ()
         return tuple(str(one) for one in keys if one)
+    return read
+
+
+def _lanes_reader(config):
+    """The lane's branch -> its ticket, from the governor's own targets (W-2).
+
+    A target's lane is placed on `step/<lane>` (the one spelling
+    `lane_workspace.branch_of` writes), so a head whose own texts name no ticket
+    is judged by the ticket of the lane whose branch it is.
+    """
+    def read():
+        import lane_workspace
+        out = {}
+        for one in (config or {}).get("targets") or ():
+            if not isinstance(one, dict):
+                continue
+            lane = one.get("lane")
+            ticket = one.get("tracker_ticket")
+            if not isinstance(lane, str) or not lane.strip():
+                continue
+            if not isinstance(ticket, str) or not ticket.strip():
+                continue
+            try:
+                branch = lane_workspace.branch_of(lane)
+            except Exception:                  # noqa: BLE001 - not a lane
+                continue
+            out[branch] = ticket.strip()
+        return out
     return read
 
 

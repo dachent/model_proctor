@@ -213,9 +213,30 @@ def _state(governor, ticket, landed, at):
         stale = _withdraw(governor, ticket, current, str(why)[:200],
                           mine=True)
         if stale:
+            # CLO-1 R11 (S4-O10): the record is cleared too. A withdrawn ask
+            # beside a record that is still current is a stale record the next
+            # reader would take for the ticket's; the clear is the store's own
+            # function and its refusal is this ticket's row, never a silent skip.
+            try:
+                import closure_store as closure_store_module
+                store = closure_store_module.ClosureStore(
+                    governor.store().connection())
+                store.clear_record(
+                    governor.store().connection(), ticket,
+                    "the record's facts moved: %s" % (str(why)[:200],),
+                    store.revision(governor.store().connection(), ticket),
+                    cleared_by="governor", at=clock.now(at))
+            except Exception as exc:           # noqa: BLE001 - named, not skipped
+                return {"ticket": ticket, "state": "named",
+                        "code": getattr(exc, "code", None) or type(exc).__name__,
+                        "missing": ["the stale record is not cleared: %s"
+                                    % (str(exc)[:200],)],
+                        "record": current.record_hash, "withdrawn": stale,
+                        "owed_by": "the closure store"}
             return {"ticket": ticket, "state": "withdrawn",
                     "record": current.record_hash,
                     "missing": [str(why)[:300]], "withdrawn": stale,
+                    "cleared": True,
                     "owed_by": "a new question"}
     try:
         answer, why = item_receipts.items_for(governor, ticket, rule=words)
