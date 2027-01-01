@@ -69,6 +69,13 @@ class Record(unittest.TestCase):
             part = registry[at_id]["parts"][int(index) - 1]
             state = state_of(part, at_id, int(index), reviewed)
             if row["after"] == "enter":
+                if part.get("receipt") is not None:
+                    # a part a receipt shows is answered by the receipt, not by
+                    # the row: MRG-1#3 is void whatever its row says
+                    self.assertIn(state, (tr.VOID, tr.RECEIPT),
+                                  "%s carries a receipt and the report answers %r"
+                                  % (part_id, state))
+                    continue
                 self.assertEqual(state, tr.CHECKED,
                                  "%s is recorded as entered and the report does "
                                  "not accept it" % part_id)

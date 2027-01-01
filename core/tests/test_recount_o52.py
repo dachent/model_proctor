@@ -80,6 +80,10 @@ class Record(unittest.TestCase):
             state = state_of(part, at_id, index, reviewed)
             if state == tr.CHECKED:
                 continue
+            if part.get("receipt") is not None:
+                # a part a receipt shows is answered by the receipt, not by a
+                # row: MRG-1#3 is void whatever its record says
+                continue
             self.assertIn(part_id, record,
                           "%s is not accepted by the report and the record does "
                           "not name it" % part_id)
@@ -97,6 +101,8 @@ class Record(unittest.TestCase):
             entry = registry[at_id]
             part = entry["parts"][int(index) - 1]
             state = state_of(part, at_id, int(index), reviewed)
+            if part.get("receipt") is not None:
+                continue
             self.assertEqual(state, tr.CHECKED,
                              "%s is recorded as entered and the report does not "
                              "accept it" % part_id)
@@ -132,8 +138,11 @@ class Twice(unittest.TestCase):
         entries = sum(1 for row in self.record["parts"].values()
                       if row["after"] == "enter")
         first = recount_o52.apply(self.record, self.registry, ROOT, self.reviews)
-        self.assertEqual(first["written"], entries)
-        self.assertEqual(first["held"], [])
+        # a row of this pass that cites a node the part's list does not name is
+        # refused by name (S4-train9, finding 1); every other row is written
+        self.assertEqual(first["written"] + len(first["held"]), entries, first)
+        for part_id in first["held"]:
+            self.assertIn("cites", first["why"][part_id], first["why"][part_id])
         once = self.registry.read_bytes()
         second = recount_o52.apply(self.record, self.registry, ROOT, self.reviews)
         self.assertEqual(second["written"], 0, "the second run wrote again")

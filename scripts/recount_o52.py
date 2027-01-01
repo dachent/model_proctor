@@ -12,14 +12,20 @@ tool is the only writer:
   `test_hash` is the hash of the named tests at this head. A row the tool cannot
   read is **held**: no `checked_by` is written, and the answer names the part
   and the reason.
+* the list a part carries must name every node its accepted row cites, so the
+  hash the guard reads moves when any cited test moves (S4-train9, finding 1).
+  An enter row may name the list to stand (`test`); the part is **refused** when
+  a cited node is missing from it, rather than entered with a hash that does not
+  cover the row's own tests.
 * an `open` row writes the reason into the part's `note` and **takes an earlier
   entry out** -- a part comes back only through an `enter` row, so the 83 parts
   O52 entered on "the code looks the same" and the recut refused are open here
-  with the reader's own reason.
+  with the reader's own reason. A review the row names that cannot be read is
+  **held**: the reason it carries cannot be known, so nothing is written for it.
 * the registry is written **once**, at the end, through a temporary file and
   `os.replace`: a run cut short leaves no half-written register and withdraws
-  nothing. A second run over a register it already wrote changes no byte --
-  running it twice is the same as running it once.
+  nothing. A second run over a register it already wrote touches no byte and no
+  time -- running it twice is the same as running it once.
 
 Python 3.10, standard library only.
 """
@@ -28,9 +34,10 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 CORE = Path(__file__).resolve().parents[1] / "core"
 if str(CORE) not in sys.path:
@@ -47,6 +54,19 @@ MARKS = ("r52:", "recut:")
 CONTROLS = (
     "ctl-o52-row-held",
 )
+
+#: A test node as a reader's row writes it: the file and the name inside it.
+NODE = re.compile(r"[\w./\\-]+\.py::[\w.]+")
+
+
+def _cited(words: str) -> List[str]:
+    """Every test node the row cites, in the order it names them, once each."""
+    seen: List[str] = []
+    for one in NODE.findall(str(words or "")):
+        one = one.replace("\\", "/")
+        if one not in seen:
+            seen.append(one)
+    return seen
 
 
 def _load(path: Path) -> Dict[str, Any]:
@@ -94,6 +114,13 @@ def apply(record: Dict[str, Any], registry_path, root, reviews=None) -> Dict[str
         part = parts[int(index) - 1]
         segment = _segment(row, mark)
         if row.get("after") != "enter":
+            named = Path(str(row.get("review") or "")).name
+            if named and not _readable(reviews / named):
+                answer["held"].append(part_id)
+                answer["why"][part_id] = ("the review %s cannot be read, so the "
+                                          "reason it carries cannot be known"
+                                          % named)
+                continue
             note = _with_segment(part.get("note"), segment)
             if note == part.get("note") and not part.get("checked_by"):
                 answer["unchanged"] += 1
@@ -127,6 +154,25 @@ def apply(record: Dict[str, Any], registry_path, root, reviews=None) -> Dict[str
             continue
         refs = part.get("test")
         refs = [refs] if isinstance(refs, str) else list(refs or [])
+        standing = row.get("test")
+        if standing is not None:
+            standing = [str(one) for one in standing]
+            missing = [one for one in _cited(words) if one not in standing]
+            if missing:
+                answer["held"].append(part_id)
+                answer["why"][part_id] = (
+                    "the row cites %s and the list that would stand names it not"
+                    % ", ".join(missing))
+                continue
+            refs = standing
+        else:
+            missing = [one for one in _cited(words) if one not in refs]
+            if missing:
+                answer["held"].append(part_id)
+                answer["why"][part_id] = (
+                    "the row cites %s and the part's test list names it not"
+                    % ", ".join(missing))
+                continue
         try:
             hashes = [tr.test_source_hash(str(ref), root) for ref in refs]
         except tr.ReportRefused as exc:
@@ -140,14 +186,28 @@ def apply(record: Dict[str, Any], registry_path, root, reviews=None) -> Dict[str
             answer["unchanged"] += 1
             continue
         part["checked_by"] = wanted
+        if standing is not None:
+            part["test"] = standing
         part["note"] = note
         answer["written"] += 1
-    text = json.dumps(data, indent=2, ensure_ascii=False)
-    temporary = registry_path.with_suffix(registry_path.suffix + ".r52tmp")
-    with open(temporary, "w", encoding="utf-8", newline="\r\n") as handle:
-        handle.write(text + "\n")
-    os.replace(temporary, registry_path)
+    if answer["written"] or answer["open"]:
+        text = json.dumps(data, indent=2, ensure_ascii=False)
+        temporary = registry_path.with_suffix(registry_path.suffix + ".r52tmp")
+        with open(temporary, "w", encoding="utf-8", newline="\r\n") as handle:
+            handle.write(text + "\n")
+        os.replace(temporary, registry_path)
     return answer
+
+
+def _readable(path: Path) -> bool:
+    """Whether the review file can be read at all: missing is not readable."""
+    if not path.is_file():
+        return False
+    try:
+        path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    return True
 
 
 def _words_at(held: str, pointer: str) -> str:
