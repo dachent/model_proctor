@@ -171,9 +171,14 @@ class BatchWorld(kit.World):
         return sorted(out)
 
     def report(self):
-        """The train script's own report, read from the file it wrote."""
-        path = Path(self.roots.state) / "train-report.json"
-        if not path.is_file():
+        """The train script's own report, read from the file its marker names."""
+        try:
+            marker = json.loads((Path(self.roots.state) / "train-run.json")
+                                .read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            return None
+        path = Path(str(marker.get("report") or ""))
+        if not str(path) or not path.is_file():
             return None
         try:
             return json.loads(path.read_text(encoding="utf-8-sig"))

@@ -84,6 +84,24 @@ class BatchWorld(batch.BatchWorld):
         return [json.loads(path.read_text(encoding="utf-8"))
                 for path in paths]
 
+    def report_path(self):
+        """The report file the marker names: the run's own, never a fixed name."""
+        try:
+            body = json.loads((Path(self.roots.state) / "train-run.json")
+                              .read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            return None
+        path = str(body.get("report") or "")
+        return Path(path) if path else None
+
+    def loss_report(self):
+        """The bytes `start_script` leaves at the start of a run: nothing."""
+        path = self.report_path()
+        if path is None:
+            raise AssertionError("the run's marker names no report")
+        path.write_bytes(b"")
+        return path
+
     def trained(self, numbers):
         """Wait for the record of a batch whose members are `numbers`."""
         def there():
@@ -241,8 +259,7 @@ class NoReport(unittest.TestCase):
         self.assertEqual(world.merged(), [1, 2],
                          "the batch did not stand on the base at the kill")
         # the bytes `start_script` leaves at the start of every run
-        report = Path(world.roots.state) / "train-report.json"
-        report.write_bytes(b"")
+        report = world.loss_report()
         self.assertEqual(report.read_bytes(), b"", "the report stands")
         note = world.tick_once()               # the restart, the shipped command
         self.assertEqual(note["returncode"], 0, "the restart did not finish: %s"
@@ -261,7 +278,9 @@ class EarlierReport(unittest.TestCase):
         world = DryRun()
         self.addCleanup(world.close)
         world.run_train()
-        earlier = (Path(world.roots.state) / "train-report.json").read_bytes()
+        earlier_path = world.report_path()
+        self.assertIsNotNone(earlier_path, "the dry run's marker names no report")
+        earlier = earlier_path.read_bytes()
         self.assertTrue(earlier, "the dry run printed no report")
         # a later run, started by the shipped starter: it opens the report for
         # truncation and names itself in the marker; it is killed before it prints
@@ -272,10 +291,10 @@ class EarlierReport(unittest.TestCase):
                                           world.roots.state, timeout_s=300)
         later.kill()
         later.wait(timeout=60)
-        report = Path(world.roots.state) / "train-report.json"
+        report = world.report_path()
         self.assertEqual(report.read_bytes(), b"",
                          "the later run wrote a report")
-        report.write_bytes(earlier)            # the earlier run's bytes, restored
+        earlier_path.write_bytes(earlier)      # the earlier run's bytes, restored
         note = world.tick_once()               # the restart, the shipped command
         self.assertEqual(note["returncode"], 0, "the restart did not finish: %s"
                          % (note["stderr"][-1500:],))

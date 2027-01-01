@@ -460,6 +460,13 @@ class Hook:
         if state == "running":
             return {"state": "running", "branch": branch, "batches": [],
                     "landed": []}, ()
+        if state == "marker_unreadable":
+            # decision B: a marker this governor cannot read is kept -- a second
+            # train must not start beside the run it names -- and it is paged.
+            reason = refusal.make("adapter_unknown", branch, why)
+            self._page(reason)
+            return {"state": "held", "refused": reason.as_dict(), "batches": [],
+                    "landed": [], "pages": [reason.as_dict()]}, (reason,)
         if state in ("done", "failed", "unreadable") or (
                 state == "timeout" and train_module.over(folder)):
             # LED-4: a member is landed when the train's own durable record of
@@ -478,7 +485,24 @@ class Hook:
                         "pages": [reason.as_dict()]}, (reason,)
             self._landed |= numbers
             self._save()
+            failure = None
+            if state in ("timeout", "unreadable", "failed"):
+                name = {"timeout": "train_timeout", "failed": "train_failed"}.get(
+                    state, "adapter_unknown")
+                failure = refusal.make(name, branch, why)
+                self._page(failure)
+            # decision B: what landed is saved and its page stands (or was
+            # refused and named in the tick's report) -- only then the marker
+            # goes, and a kill before this line repeats the step with the same
+            # page's key.
             train_module.forget(folder)
+            if failure is not None:
+                answer = {"refused": failure.as_dict(), "batches": [],
+                          "landed": [], "pages": [failure.as_dict()],
+                          "exit": code}
+                if isinstance(report, dict):
+                    answer["report"] = report
+                return answer, (failure,)
         if state in ("timeout", "unreadable", "failed"):
             name = {"timeout": "train_timeout", "failed": "train_failed"}.get(
                 state, "adapter_unknown")

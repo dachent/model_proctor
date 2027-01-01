@@ -282,9 +282,24 @@ def _parsed(code, stdout, why):
 
 
 RUN_NAME = "train-run.json"
-REPORT_NAME = "train-report.json"
-STDERR_NAME = "train-report.err"
+#: The report's name is the run's own (`report_name`): one fixed name meant an
+#: earlier run's bytes could stand as this run's verdict.
+REPORT_NAME = "train-report"
+REPORT_TAIL = ".json"
+STDERR_TAIL = ".err"
 STDERR_PEEK = 300
+
+
+def report_name(moment, suffix=REPORT_TAIL):
+    """The name one run's report is written under: its instant and this process.
+
+    A kill leaves the report empty; an earlier run's exact bytes put back at that
+    name used to read as this run's own `done`. The marker states the name of the
+    file the run it names prints to (`start_script`), and `read_script` reads no
+    other.
+    """
+    return "%s-%d-%d%s" % (REPORT_NAME, int(float(moment) * 1000),
+                           os.getpid(), suffix)
 
 
 def start_script(body, queue_path, state_root, *, now=None, timeout_s=300,
@@ -298,8 +313,9 @@ def start_script(body, queue_path, state_root, *, now=None, timeout_s=300,
     reaches the run command's children too.
     """
     import interfaces as ifc
-    report_path = os.path.join(state_root, REPORT_NAME)
-    stderr_path = os.path.join(state_root, STDERR_NAME)
+    moment = float(now if now is not None else time.time())
+    report_path = os.path.join(state_root, report_name(moment))
+    stderr_path = os.path.join(state_root, report_name(moment, STDERR_TAIL))
     argv = command(body, queue_path, python=python)
     with open(report_path, "wb") as out, open(stderr_path, "wb") as err:
         if starter is not None:
@@ -309,7 +325,7 @@ def start_script(body, queue_path, state_root, *, now=None, timeout_s=300,
     _write_json(os.path.join(state_root, RUN_NAME), {
         "pid": int(proc.pid),
         "created_at": ifc.process_creation_time(int(proc.pid)),
-        "started_at": float(now if now is not None else time.time()),
+        "started_at": moment,
         "timeout_s": float(timeout_s),
         "report": report_path, "stderr": stderr_path})
     return proc
@@ -350,7 +366,12 @@ def read_script(state_root, *, now=None, alive, kill=None, exit_code=None):
         with open(marker, encoding="utf-8-sig") as handle:
             body = json.load(handle)
     except (OSError, ValueError):
-        return "unreadable", None, "the train's marker cannot be read", None
+        # decision B: a marker nobody can read is held -- nothing here names the
+        # run's process, its report or its queue, so no second train starts
+        # beside it and no end of a run is read from it
+        return ("marker_unreadable", None,
+                "the train's marker cannot be read: no second train starts "
+                "beside it", None)
     identity = ifc.ProcessIdentity(int(body.get("pid") or 0),
                                    body.get("created_at"))
     started = float(body.get("started_at") or 0)

@@ -319,14 +319,15 @@ class MergedSide(gov_kit.GovCase):
     watermark that only moves after a completed read.
     """
 
+    def train_block(self, base, state_root):
+        """The train block this dialect's hook is built with (one place)."""
+        return {"branch": base, "app": "svc-bvh-gov", "remote": "r",
+                "work": os.path.join(str(state_root), "train-work"),
+                "run_cmd": "python -c pass", "land": False}
+
     def hook(self, host, base, state_root, sink):
         config = {"bar": {"account": "acct-gov", "bases": [], "refs": [],
-                          "train": {"branch": base, "app": "svc-bvh-gov",
-                                    "remote": "r",
-                                    "work": os.path.join(str(state_root),
-                                                         "train-work"),
-                                    "run_cmd": "python -c pass",
-                                    "land": False}}}
+                          "train": self.train_block(base, state_root)}}
         return bar_hook.build(json.loads(json.dumps(config)), host=host,
                               state_root=str(state_root), conn=self.conn,
                               page=sink)
@@ -507,8 +508,9 @@ class MergedSide(gov_kit.GovCase):
         be a landing here either.
         """
         import merge_train as merge_train_module
+        import train as train_module
         store = merge_train_module.RecordStore(
-            Path(state_root) / "train-work" / "records")
+            train_module.records_of(self.train_block(base, state_root)))
         store.begin({
             "batch": 1, "base_ref": base, "base_sha": None, "state": "landed",
             "landed": True, "void": False, "dry_run": False,
@@ -763,7 +765,8 @@ class Child(unittest.TestCase):
             folder, alive=lambda identity: False, exit_code=proc.returncode)
         self.assertEqual(state, "done", why)
         self.assertEqual(report["base_ref"], "integration/t")
-        with open(os.path.join(folder, t.STDERR_NAME), encoding="utf-8") as one:
+        with open(json.loads(Path(os.path.join(folder, t.RUN_NAME)).read_text(
+                encoding="utf-8"))["stderr"], encoding="utf-8") as one:
             self.assertIn("warning: noisy", one.readline())
 
     def test_one_train_at_a_time_across_a_restart(self):
