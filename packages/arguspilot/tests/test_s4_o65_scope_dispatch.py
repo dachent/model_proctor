@@ -211,6 +211,52 @@ class Inside(Base):
         self.assertEqual(self.named(report, UNDECLARED), [], report.named)
 
 
+class Patterns(Base):
+    """A declared pattern claims a set, not one file name (the reader's 3)."""
+
+    def test_a_declared_pattern_the_ruling_does_not_cover_is_not_started(self):
+        """`docs/*` names one level; `docs/**` names all of them below it.
+
+        The shared matcher admits the pattern *string* under `docs/*` (it has no
+        separator in it) while refusing `docs/sub/note.md`, a member of the very
+        set the declaration names: one member's refusal is no licence for the
+        set. The item starts on the shared answer today.
+        """
+        self.ruled("docs/*")
+        self.declared("docs/**")
+        report = self.tick(self.governor)
+        started, refused = self.answer(report)
+        self.assertEqual(started, [], report.dispatch)
+        self.assertEqual([one["code"] for one in refused],
+                         [closure_scope.SCOPE_OUTSIDE], report.dispatch)
+        self.assertIn("docs/**", refused[0]["detail"], refused[0])
+        self.assertEqual(self.sessions(), 0, "a refused item opened a session")
+
+    def test_a_declared_pattern_a_ruled_folder_covers_starts(self):
+        # `<folder>/**` stands above the declaration's fixed front part
+        self.ruled("docs/**")
+        self.declared("docs/sub/**")
+        report = self.tick(self.governor)
+        self.assertEqual(self.answer(report)[0], [TARGET],
+                         (report.dispatch, report.pages))
+
+    def test_the_same_pattern_starts(self):
+        self.ruled("docs/**")
+        self.declared("docs/**")
+        report = self.tick(self.governor)
+        self.assertEqual(self.answer(report)[0], [TARGET],
+                         (report.dispatch, report.pages))
+
+    def test_a_root_wide_pattern_is_not_covered_by_a_folder(self):
+        self.ruled("docs/**")
+        self.declared("**")
+        report = self.tick(self.governor)
+        started, refused = self.answer(report)
+        self.assertEqual(started, [], report.dispatch)
+        self.assertEqual([one["code"] for one in refused],
+                         [closure_scope.SCOPE_OUTSIDE], report.dispatch)
+
+
 class Undeclared(Base):
     """An item that declares nothing starts as today, and the report names it."""
 

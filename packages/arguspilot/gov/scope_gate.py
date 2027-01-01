@@ -51,6 +51,7 @@ report names it (`scope_undeclared`).
 Stdlib only, Python 3.10.
 """
 import os
+import re
 import sys
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -415,6 +416,75 @@ def _accepted_plan(governor, ticket, cache):
     return answer
 
 
+def _is_pattern(name):
+    """A declared name that claims a set of paths rather than one file."""
+    return any(char in str(name) for char in "*?")
+
+
+def _fixed_front(pattern):
+    """The folder a declared pattern's literal prefix already fixes.
+
+    `docs/**` and `docs/*.md` fix `docs`; `docs/x*.py` fixes `docs`; `*.py` and
+    `**` fix the root (`""`).
+    """
+    head = re.split(r"[*?]", pattern, maxsplit=1)[0]
+    if head.endswith("/"):
+        return head.rstrip("/")
+    return head.rsplit("/", 1)[0] if "/" in head else ""
+
+
+def _covers(entry, pattern):
+    """Does one ruled pattern provably cover every path a declared one names?
+
+    Two shapes only, and both are a proof: the same pattern, and a ruled
+    `<folder>/**` standing above the declaration's fixed front part — every path
+    the declaration can name starts with that front, so it is under the folder.
+    A ruled `docs/*` covers `docs/note.md` and **not** `docs/**`.
+    """
+    if entry == pattern:
+        return True
+    if not entry.endswith("/**"):
+        return False
+    folder = entry[:-3]
+    if not folder:
+        return True                       # `**` is every path
+    front = _fixed_front(pattern)
+    return front == folder or front.startswith(folder + "/")
+
+
+def _outside(register, ticket, names, text):
+    """(code, detail) for the first declaration this gate will not admit, or None.
+
+    A plain name is compared by the shared engine (`closure_scope.
+    dispatch_verdict`, the call the merge bar makes). A **pattern** is compared
+    by coverage: the shared engine matches the pattern's *text* against the ruled
+    globs, which says nothing about the set of paths the pattern names — `docs/*`
+    matches the string `docs/**` while refusing `docs/sub/note.md`, a member of
+    it — so a pattern is inside only when one ruled pattern provably covers all
+    of it (`_covers`).
+    """
+    import closure_scope
+    plain = [one for one in names if not _is_pattern(one)]
+    patterns = [one for one in names if _is_pattern(one)]
+    if plain:
+        try:
+            closure_scope.dispatch_verdict(register, ticket, scope_ruling=None,
+                                           changed=list(plain), ticket_text=text)
+        except closure_scope.ScopeRefused as exc:
+            return (getattr(exc, "code", None) or ifc.SCHEMA_REFUSED,
+                    getattr(exc, "detail", None) or str(exc))
+    if patterns:
+        ruled, _row = closure_scope.ruled_scope(register, None, ticket=ticket)
+        uncovered = [one for one in patterns
+                     if not any(_covers(entry, one) for entry in ruled)]
+        if uncovered:
+            return (closure_scope.SCOPE_OUTSIDE,
+                    "%d declared pattern(s) name more than the ruled scope of %s "
+                    "covers: %s (the ruled paths: %s)"
+                    % (len(uncovered), ticket, uncovered, list(ruled)))
+    return None
+
+
 def _undeclared(report, target, ticket, why):
     """Name an item that declares no path in the tick's own record (AUT-4#2).
 
@@ -513,16 +583,16 @@ def check(governor, target, *, report=None, at=None, cache=None):
     # codes. An item that declares nothing is not compared, and the report names
     # it: nothing was found outside, there was nothing to look at.
     text_of_plan, why = _accepted_plan(governor, ticket, cache)
-    paths = _declared_paths(text_of_plan, ticket) if text_of_plan else []
-    if paths:
+    names = _declared_paths(text_of_plan, ticket) if text_of_plan else []
+    if names:
         try:
-            closure_scope.dispatch_verdict(register, ticket, scope_ruling=None,
-                                           changed=list(paths),
-                                           ticket_text=text)
+            refusal = _outside(register, ticket, names, text)
         except closure_scope.ScopeRefused as exc:
-            code = getattr(exc, "code", None) or ifc.SCHEMA_REFUSED
-            return _page(governor, target, code, ticket,
-                         getattr(exc, "detail", None) or str(exc), report, at)
+            refusal = (getattr(exc, "code", None) or ifc.SCHEMA_REFUSED,
+                       getattr(exc, "detail", None) or str(exc))
+        if refusal is not None:
+            code, detail = refusal
+            return _page(governor, target, code, ticket, detail, report, at)
     elif report is not None:
         _undeclared(report, target, ticket, why)
     return None
