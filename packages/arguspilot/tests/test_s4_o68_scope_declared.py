@@ -486,6 +486,36 @@ class Containment(unittest.TestCase):
         self.assertEqual(self.answer("docs/**/*.md", *ruled, "docs/*.md",
                                      "docs/*/**/*.md"), (None, True))
 
+    def gate(self, declared, *ruled):
+        """The refusal `_outside` answers for one declared name, or None."""
+        import types
+        from unittest import mock
+        import scope_gate
+        register = types.SimpleNamespace()
+        with mock.patch("closure_scope.ruled_scope",
+                        return_value=(list(ruled), None)):
+            return scope_gate._outside(register, "T-1", [declared])[0]
+
+    def test_letters_have_the_matcher_s_one_case(self):
+        """The Turkish i is one letter to `re.IGNORECASE`, in every form."""
+        self.assertIsNotNone(self.gate("docs/\u0130?.md", "docs/???.md"))
+        self.assertIsNotNone(self.gate("docs/\u0130\u015f-*.md",
+                                       "docs/???-*.md"))
+        self.assertIsNone(self.gate("docs/\u0131\u015f\u0131k*.md",
+                                    "docs/I\u015eIK*.md"))
+
+    def test_a_ruling_the_matcher_does_not_read_covers_no_pattern(self):
+        """`./docs/*.md` refuses `docs/a.md` at the bar: so its pattern too."""
+        self.assertIsNotNone(self.gate("docs/*.md", "./docs/*.md"))
+
+    def test_an_ordinary_dated_name_is_decided(self):
+        """Fourteen question marks are one timestamp, not a hard question."""
+        dated = "exports/*_" + "?" * 14 + ".csv"
+        for ruled in ("exports/**", "exports/*.csv", dated):
+            self.assertIsNone(self.gate(dated, ruled), ruled)
+        self.assertIsNone(self.gate("exports/a*_????????.csv",
+                                    "exports/*_????????.csv"))
+
     def test_a_pattern_too_large_to_decide_does_not_start(self):
         """Nothing was shown inside, so it is not started on a guess."""
         import types

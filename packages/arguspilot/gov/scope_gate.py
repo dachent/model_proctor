@@ -104,7 +104,7 @@ SCOPE_PROTECTED_CONTAINED = "scope_protected_contained"
 WORKFLOWS = ".github/workflows"
 #: The most points the containment walk may visit before it gives up: a
 #: declaration that needs more does not start: the owner is asked for a plainer one.
-_WALK_BOUND = 3000
+_WALK_BOUND = 20000
 
 
 class GateRefused(RuntimeError):
@@ -445,6 +445,19 @@ def _kept_paths(value):
             owner_lines.scope_paths(_masked(value))]
 
 
+def _folded(text):
+    """Every letter in the one case `re.IGNORECASE` reads it in.
+
+    `str.lower` is not that rule: it turns the Turkish capital dotted I into two
+    characters and keeps the dotless one apart, and both match an `i`.
+    """
+    out = []
+    for char in str(text):
+        upper = char.upper()
+        out.append((upper if len(upper) == 1 else char).lower()[:1] or char)
+    return "".join(out)
+
+
 def _spelling(name):
     """One spelling of a path or a pattern: `closure_scope`'s own normaliser.
 
@@ -457,7 +470,7 @@ def _spelling(name):
     and put back; and a leading `*` is left exactly where it is.
     """
     import closure_scope
-    text = str(name if name is not None else "").replace("\\", "/")
+    text = _folded(name if name is not None else "").replace("\\", "/")
     if text.endswith("/") and text.rstrip("/"):
         return closure_scope._normal_path(text.rstrip("/")) + "/"
     return closure_scope._normal_path(text)
@@ -570,14 +583,12 @@ def _moves(machine, letters):
     return closed[machine[1]], table
 
 
-def _ahead(row, mask):
-    """Every state one character leads to from a set of them."""
-    out = 0
+def _bits(mask):
+    """The states in a set."""
     while mask:
         low = mask & -mask
-        out |= row[low.bit_length() - 1]
+        yield low.bit_length() - 1
         mask ^= low
-    return out
 
 
 def _segment(char):
@@ -598,7 +609,9 @@ def _outside_example(declared, ruled, *, reach=True):
     reachable point where the declaration accepts and the other does not is a
     path outside; one where both accept is a path it reaches into (looked for
     only with `reach`). Only names a file can have are walked (`_segment`), so an
-    example is never a path that cannot exist. (None, None, False) is "it ran
+    example is never a path that cannot exist. The declaration goes one state at
+    a time and only the other side as a set, which is all containment needs and
+    keeps `*_????????.csv` small. (None, None, False) is "it ran
     past `_WALK_BOUND` points".
     """
     letters = sorted({"/"} | {test for step in declared[0] + ruled[0]
@@ -609,29 +622,36 @@ def _outside_example(declared, ruled, *, reach=True):
                                              _moves(ruled, letters))
     accepts, covers = (sum(1 << one for one in side[2])
                        for side in (declared, ruled))
-    start = (first, second, "")
-    seen, outside, met = {start: None}, None, None
-    todo = [start]
+    # a state the ruling can never leave again: everything from there is inside
+    whole = sum(1 << one for one in ruled[2] if (_ANY, one) in ruled[0][one])
+    seen = {(one, second, ""): None for one in _bits(first)}
+    outside, met = None, None
+    todo = list(seen)
     while todo:
         point = todo.pop()
         mine, theirs, segment = point
-        if segment == "x" and mine & accepts:
+        if segment == "x" and accepts >> mine & 1:
             if theirs & covers:
                 met = met or _walked(seen, point)
             else:
                 outside = outside or _walked(seen, point)
             if outside and (met or not reach):
                 return outside, met, True
+        if (outside or theirs & whole) and (met or not reach or not theirs):
+            continue                      # nothing still asked for lies ahead
         for char in letters:
             if char == "/" and segment != "x":
                 continue
-            ahead = (_ahead(mine_by[char], mine),
-                     _ahead(theirs_by[char], theirs), _segment(char))
-            if ahead[0] and ahead not in seen:
-                if len(seen) >= _WALK_BOUND:
-                    return None, None, False
-                seen[ahead] = (point, char)
-                todo.append(ahead)
+            after = 0
+            for one in _bits(theirs):
+                after |= theirs_by[char][one]
+            for one in _bits(mine_by[char][mine]):
+                ahead = (one, after, _segment(char))
+                if ahead not in seen:
+                    if len(seen) >= _WALK_BOUND:
+                        return None, None, False
+                    seen[ahead] = (point, char)
+                    todo.append(ahead)
     return outside, met, True
 
 
@@ -662,6 +682,9 @@ def _uncovered(declared, ruled):
         more = next((one for one in ruled if one not in taken
                      and decisions.in_scope(example, [one])), None)
         if more is None:
+            # an example the matcher itself admits proves nothing either way
+            if decisions.in_scope(example, taken):
+                return None, False
             return example, True
         taken.append(more)
 
@@ -707,14 +730,17 @@ def _outside(register, ticket, names):
     if not patterns:
         return (None, [])
     ruled, _row = closure_scope.ruled_scope(register, None, ticket=ticket)
-    spelled = [_spelling(one) for one in ruled]
+    # the ruling as the bar reads it: `./docs` covers nothing there, nor here
+    spelled = [_folded(one).replace("\\", "/").strip() for one in ruled]
     protected = _glob_machine([WORKFLOWS + "/**"]
                               + list(closure_scope._frozen_files()),
                               beneath=False)
     contained = []
     for one in patterns:
-        machine = _glob_machine(_spelling(one), beneath=False)
-        example, decided = _uncovered(machine, spelled)
+        text = _spelling(one)
+        machine = _glob_machine(text, beneath=False)
+        example, decided = ((None, True) if text in spelled
+                            else _uncovered(machine, spelled))
         beyond, met, walked = _outside_example(machine, protected)
         if example is None and not (decided and walked):
             return ((closure_scope.SCOPE_OUTSIDE,
