@@ -6,11 +6,14 @@ whole row, no cut, a verdict that does not accept) or because the code it cut
 moved after the row was written. The recount writes down, per part, which of the
 two it is: an entry, or a part left open with the half it is missing named. Its
 record is `docs/traceability/recount-r52.json`; `scripts/recount_o52.py` writes
-the registry from it. This file holds the three promises that make that a result
-rather than a claim:
+the registry from it. A later pass writes a record of its own
+(`recount-recut.json`, S4-train8), and where it read a part its row replaces the
+older one. This file holds the three promises that make that a result rather
+than a claim:
 
-* every part the report does not accept stands in the record, an `enter` row is
-  one the report accepts, and an `open` row is one it does not (Record);
+* every part the report does not accept stands open in the newest record that
+  read it, an `enter` row is one the report accepts, and an `open` row is one it
+  does not (Record);
 * a second run writes nothing, and a run cut off after one part leaves nothing
   half written or withdrawn for the next run (Twice);
 * a review the tool cannot read is held and named, never entered (Unreadable).
@@ -33,11 +36,22 @@ import traceability_report as tr  # noqa: E402
 
 REGISTRY = ROOT / "docs" / "traceability" / "at-registry.json"
 RECORD = ROOT / "docs" / "traceability" / "recount-r52.json"
+RECORDS = (RECORD, REGISTRY.parent / "recount-recut.json")
 REVIEWS = REGISTRY.parent / "reviews"
 
 
 def load():
     return json.loads(RECORD.read_text(encoding="utf-8"))
+
+
+def rows_by_part():
+    """Every record's rows, oldest first: the newest pass that read a part wins."""
+    out = {}
+    for path in RECORDS:
+        body = json.loads(path.read_text(encoding="utf-8"))
+        for part_id, row in body["parts"].items():
+            out[part_id] = row
+    return out
 
 
 def parts_of(registry):
@@ -60,7 +74,7 @@ def state_of(part, at_id, index, reviews):
 class Record(unittest.TestCase):
     def test_every_part_the_report_refuses_is_recorded_and_every_entry_stands(self):
         registry = tr.load_registry(REGISTRY)["entries"]
-        record = load()["parts"]
+        record = rows_by_part()
         reviewed = REGISTRY.parent / "reviews"
         for part_id, at_id, index, part in parts_of(registry):
             state = state_of(part, at_id, index, reviewed)

@@ -1,18 +1,21 @@
 #!/usr/bin/env python3
-"""Write the traceability register from the recount's record (S4-O52).
+"""Write the traceability register from the recount's record (S4-O52, S4-train8).
 
-The record `docs/traceability/recount-r52.json` names, for every part the
-shipped report does not accept, whether it is **entered** from an outside
-reader's row or **open** with the half it is missing. This tool is the only
-writer:
+A record names, for every part it covers, whether the part is **entered** from an
+outside reader's row or **open** with the half it is missing. The record names
+its own pass in `mark` (the recount of S4-O52 wrote `r52:`, the recut of
+S4-train8 `recut:`); the mark keeps the two readings apart in a part's note. This
+tool is the only writer:
 
 * an `enter` row is written only when the review file can be read and the row
   stands in it, one whole row, by the report's own rule (`_quote_state`); its
   `test_hash` is the hash of the named tests at this head. A row the tool cannot
   read is **held**: no `checked_by` is written, and the answer names the part
   and the reason.
-* an `open` row writes the reason into the part's `note` and nothing else, so a
-  part the report refuses says why.
+* an `open` row writes the reason into the part's `note` and **takes an earlier
+  entry out** -- a part comes back only through an `enter` row, so the 83 parts
+  O52 entered on "the code looks the same" and the recut refused are open here
+  with the reader's own reason.
 * the registry is written **once**, at the end, through a temporary file and
   `os.replace`: a run cut short leaves no half-written register and withdraws
   nothing. A second run over a register it already wrote changes no byte --
@@ -35,7 +38,10 @@ if str(CORE) not in sys.path:
 
 import traceability_report as tr  # noqa: E402
 
+#: The pass a record names, when it names none: the recount of S4-O52.
 MARK = "r52:"
+#: Every mark a record of this tool may have written into a note.
+MARKS = ("r52:", "recut:")
 
 #: The controls this module carries (CTL-1): the registry's own ids.
 CONTROLS = (
@@ -47,23 +53,23 @@ def _load(path: Path) -> Dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def _segment(part_id: str, row: Dict[str, Any]) -> str:
+def _segment(row: Dict[str, Any], mark: str) -> str:
     """The one sentence this tool adds to a part's note."""
     if row.get("after") == "enter":
         name = Path(row["review"]).name
         line = str(row.get("row") or "").rsplit(":", 1)[-1]
         return ("%s entered from %s:%s, the newest row that is this part's own; "
-                "its cut and the cited tests are unchanged since %s; not re-run "
-                "here" % (MARK, name, line, row.get("base") or "the review's head"))
-    return "%s open -- %s" % (MARK, row.get("why") or "no review row holds")
+                "its cut names this part at %s; not re-run here"
+                % (mark, name, line, row.get("base") or "the review's head"))
+    return "%s open -- %s" % (mark, row.get("why") or "no review row holds")
 
 
 def _with_segment(note: str, segment: str) -> str:
     """The note with this run's one segment last, replacing an older one of ours."""
     text = str(note or "")
-    cut = text.find(MARK)
-    if cut >= 0:
-        text = text[:cut].rstrip("; ").rstrip()
+    cuts = [text.find(mark) for mark in MARKS if text.find(mark) >= 0]
+    if cuts:
+        text = text[:min(cuts)].rstrip("; ").rstrip()
     return "%s; %s" % (text, segment) if text else segment
 
 
@@ -76,6 +82,7 @@ def apply(record: Dict[str, Any], registry_path, root, reviews=None) -> Dict[str
     entries = data.get("entries") or {}
     answer: Dict[str, Any] = {"written": 0, "unchanged": 0, "held": [],
                               "why": {}, "open": 0}
+    mark = str(record.get("mark") or MARK)
     for part_id, row in sorted((record.get("parts") or {}).items()):
         at_id, _, index = part_id.partition("#")
         entry = entries.get(at_id) or {}
@@ -85,12 +92,14 @@ def apply(record: Dict[str, Any], registry_path, root, reviews=None) -> Dict[str
             answer["why"][part_id] = "the registry holds no such part"
             continue
         part = parts[int(index) - 1]
-        segment = _segment(part_id, row)
+        segment = _segment(row, mark)
         if row.get("after") != "enter":
-            if _with_segment(part.get("note"), segment) == part.get("note"):
+            note = _with_segment(part.get("note"), segment)
+            if note == part.get("note") and not part.get("checked_by"):
                 answer["unchanged"] += 1
             else:
-                part["note"] = _with_segment(part.get("note"), segment)
+                part["note"] = note
+                part.pop("checked_by", None)
                 answer["open"] += 1
             continue
         review = reviews / Path(str(row.get("review") or "")).name
