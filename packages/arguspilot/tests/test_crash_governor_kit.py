@@ -18,12 +18,12 @@ here, one at a time:
   (`fake_code_host`, `tests/platform_double.py`) — both written by the child,
   both read here after it is dead. The objects are on the far side of the
   process, so a kill cannot take them with it.
-* **objects are counted, not keys.** `objects(key)` lists the remote objects the
-  far side holds under one intent key (a comment is one object with its own id;
-  a pull request is one object with its own number), and `taken()` is the far
-  side's own write counter. A host that answers a second write for one key with
-  the first object still shows two writes in `taken()`, and a code host that
-  allocates a new number shows two objects.
+* **objects are counted, not keys.** `objects(key)` / `object_of(kind, key)`
+  list the remote objects the far side holds for one intent key, each by its own
+  id: a comment's id, a pull request's number, a check run's id, a branch's head,
+  a plan's version. `taken()` is the far side's own count of the comments it
+  wrote. A key that a looking-up test finds once may still be two objects on the
+  platform, and this file reads the objects, never the key's row in a dictionary.
 
 The kill is aimed at the window the product itself opens: the shipped file
 tracker saves the comment and then holds its reply for `delay` seconds
@@ -42,11 +42,9 @@ Stdlib only, Python 3.10.
 """
 import json
 import os
-import shutil
 import sqlite3
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 from pathlib import Path
@@ -65,7 +63,6 @@ import gov_kit  # noqa: E402
 import interfaces as ifc  # noqa: E402
 import platform_double  # noqa: E402
 import remote_writes  # noqa: E402
-import state_schema  # noqa: E402
 
 #: The shipped command: the tick's own entry point, never a copy of it.
 TICK = _PKG / "gov" / "tick.py"

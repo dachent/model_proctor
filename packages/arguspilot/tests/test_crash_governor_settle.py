@@ -34,8 +34,6 @@ for _path in (_HERE,):
 import test_crash_governor_kit as kit  # noqa: E402
 import test_crash_governor_writes as writes  # noqa: E402
 
-import remote_writes  # noqa: E402
-
 #: The kinds this node settles through the shipped tick: the product's list,
 #: less the two whose settle cannot be shown here (`custody_export`: no adapter
 #: in the governor; `push`: the product's own content rule, named in the report).

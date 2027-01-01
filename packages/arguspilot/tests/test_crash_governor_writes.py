@@ -39,7 +39,6 @@ for _path in (_HERE,):
 import test_crash_governor_kit as kit  # noqa: E402
 
 import adapter_doubles  # noqa: E402
-import interfaces as ifc  # noqa: E402
 import remote_writes  # noqa: E402
 import state_schema  # noqa: E402
 
