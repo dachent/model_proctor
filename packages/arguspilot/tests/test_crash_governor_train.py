@@ -72,10 +72,17 @@ class BatchWorld(batch.BatchWorld):
         return killed
 
     def records(self):
-        """The train's own durable records, as the folder holds them."""
+        """The train's own durable records, as the folder holds them.
+
+        The folder is the product's own per-repository, per-base folder under the
+        work folder (`bar/train.records_of`), so the glob is one level down as
+        well as at the top; nothing of what a record says is changed here.
+        """
         folder = Path(self.body["bar"]["train"]["work"]) / RECORDS
+        paths = sorted(folder.glob("batch-*.json")) + sorted(
+            folder.glob("*/batch-*.json"))
         return [json.loads(path.read_text(encoding="utf-8"))
-                for path in sorted(folder.glob("batch-*.json"))]
+                for path in paths]
 
     def trained(self, numbers):
         """Wait for the record of a batch whose members are `numbers`."""

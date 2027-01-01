@@ -16,6 +16,7 @@ The rest of the plan's train sentences are the train's own tests
 (`core/tests/test_merge_train.py`, MRG-3); S5 passes the queue through and says
 so in its report rather than repeating them.
 """
+import hashlib
 import json
 import os
 import subprocess
@@ -234,6 +235,7 @@ def command(body, queue_path, *, python=None):
                           ["--remote", str(body["remote"]),
                            "--work", str(body["work"]),
                            "--queue", str(queue_path),
+                           "--records", records_of(body),
                            "--base-ref", str(body["branch"]),
                            "--run-cmd", str(body["run_cmd"])],
                           root=py_start.tree_root(__file__))
@@ -436,14 +438,39 @@ def forget(state_root):
 RECORDS_NAME = "records"
 
 
-def records_of(body):
-    """The folder the shipped command writes the train's batch records to.
+def records_home(body):
+    """The digest a train's records are filed under: its repository and its base.
 
-    `core/merge_train.main` defaults `--records` to `<work>/records`, and
-    `command()` passes no `--records`: the folder is the work folder's own child.
+    `core/merge_train.main` keeps its records in a folder, and one work folder
+    held every run's: a record of another repository that happens to use the same
+    branch name, or of another base, was read as this bar's landing -- and a
+    record of another base that a kill left half-written held this one.
+    """
+    digest = hashlib.sha256(("%s|%s" % (
+        str((body or {}).get("remote") or "").strip(),
+        str((body or {}).get("branch") or "").strip())).encode("utf-8"))
+    return digest.hexdigest()[:12]
+
+
+def records_of(body):
+    """The folder one repository's and one base's records live in.
+
+    The shipped command is given this folder (`--records`), and the reader reads
+    this same function's answer, so the writer and the reader cannot disagree
+    about where a record is.
     """
     work = str((body or {}).get("work") or "").strip()
-    return os.path.join(work, RECORDS_NAME) if work else ""
+    return os.path.join(work, RECORDS_NAME, records_home(body)) if work else ""
+
+
+def _landed_record(record):
+    """Is this record the train's own word that its batch stands on the base?"""
+    if record.get("state") != "landed" or record.get("landed") is not True:
+        return False
+    if record.get("void") or record.get("dry_run"):
+        return False
+    readback = record.get("readback")
+    return isinstance(readback, dict) and readback.get("on_base") is True
 
 
 def landed(body, branch):
@@ -454,7 +481,8 @@ def landed(body, branch):
     and a report found beside a run may be an earlier run's. The train writes
     one durable record per batch -- begun before its merge, completed after its
     own read-back -- and a record says `landed` only once the tested commit was
-    read back on the base. A member is landed when a record of this base says
+    read back on the base: `state`, `landed`, no `void` and no dry run, and
+    `readback.on_base` true. A member is landed when a record of this base says
     so; `why` is set when the records cannot be read at all, and then nothing is
     claimed.
     """
@@ -470,7 +498,7 @@ def landed(body, branch):
     for record in records:
         if str(record.get("base_ref") or "") != str(branch or ""):
             continue
-        if record.get("state") != "landed" or record.get("landed") is not True:
+        if not _landed_record(record):
             continue
         for one in _batch_numbers(record):
             try:
