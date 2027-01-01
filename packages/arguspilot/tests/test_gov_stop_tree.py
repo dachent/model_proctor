@@ -46,6 +46,11 @@ SLEEP = "import time; time.sleep(120)"
 
 
 class Base(GovCase):
+    """A lane, its sessions and its processes; the names one test shares."""
+
+    PATH_TEXT = ("the log is at C:\\review-fixture\\worker.log and the argv is "
+                 "python fixture_worker.py --stage review")
+
     def lane_with_a_queue(self, governor, lane=LANE, sid=SID, key=None):
         """One live session of the lane, a running turn and a queued prompt."""
         governor.host.fake.add(sid, ">> " + lane, metadata={"bvh_lane": lane})
@@ -125,6 +130,18 @@ class Base(GovCase):
                 continue
             out.append(json.loads(row["payload"]).get("state"))
         return out
+
+    def unreadable_session(self, governor, sid):
+        """A session whose read fails with a message full of path and command."""
+        real = governor.host.session
+
+        def session(one, **kwargs):
+            if one == sid:
+                raise ifc.InterfaceRefused(
+                    "Host", "session", ifc.ADAPTER_UNKNOWN, self.PATH_TEXT)
+            return real(one, **kwargs)
+
+        governor.host.session = session
 
     def lane_with_sessions(self, governor, count, lane=LANE, prompts=4,
                            sid_prefix="session_busy"):
@@ -274,9 +291,6 @@ class PageBody(Base):
     count, a pid, a code — the ledger keeps the sentence.
     """
 
-    PATH_TEXT = ("the log is at C:\\review-fixture\\worker.log and the argv is "
-                 "python fixture_worker.py --stage review")
-
     def refusing_abort(self, governor, prompt_id, host_code=50010):
         """A host that refuses one queued prompt's abort for good."""
         import session_host
@@ -290,18 +304,6 @@ class PageBody(Base):
             return real(sid, one, **kwargs)
 
         governor.host.abort = abort
-
-    def unreadable_session(self, governor, sid):
-        """A session whose read fails with a message full of path and command."""
-        real = governor.host.session
-
-        def session(one, **kwargs):
-            if one == sid:
-                raise ifc.InterfaceRefused(
-                    "Host", "session", ifc.ADAPTER_UNKNOWN, self.PATH_TEXT)
-            return real(one, **kwargs)
-
-        governor.host.session = session
 
     def test_the_page_names_the_survivors_and_no_exception_text(self):
         """Session, queue, refusal code, unreadable session — and no path.
@@ -626,6 +628,34 @@ class Owed(Base):
         self.assertEqual(self.conditions(governor), [],
                          "an old given-up row opened a condition: %s"
                          % (self.conditions(governor),))
+
+
+class Readback(Base):
+    """One session's read-back: a failure's code has its own key (r2, defect 6)."""
+
+    def test_a_failed_read_names_its_code_under_its_own_key(self):
+        governor = self.governor()
+        _sid, _lease = self.lane_with_a_queue(governor)
+        blind = "session_blind"
+        governor.host.fake.add(blind, ">> " + LANE,
+                               metadata={"bvh_lane": LANE})
+        self.conn.execute(
+            "INSERT INTO sessions(sid, name, state, lane, lease_id) "
+            "VALUES(?, ?, 'active', ?, (SELECT lease_id FROM sessions "
+            "WHERE lane=? LIMIT 1))", (blind, ">> " + LANE, LANE, LANE))
+        self.conn.commit()
+        self.unreadable_session(governor, blind)
+        self.cancel(governor)
+        body = self.tick_until(governor, passes=2)
+        row = (body.get("readback") or {}).get(blind)
+        self.assertIsInstance(row, dict, body.get("readback"))
+        self.assertEqual(row.get("read"), "failed", row)
+        self.assertEqual(row.get("code"), ifc.ADAPTER_UNKNOWN, row)
+        self.assertNotIn("active", row,
+                         "a failed read put its code where the active prompt "
+                         "of a readable session goes: %s" % (row,))
+        self.assertIn("review-fixture", str(row.get("activity")),
+                      "the ledger lost the failed read's own text: %s" % (row,))
 
 
 class Identity(Base):

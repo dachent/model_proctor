@@ -432,6 +432,23 @@ def lives(host, settled, watched, verdicts, table, passes=2, creation_time=None,
                       creation_time, running)]
 
 
+def _readback(host, sid):
+    """One session's state as the report's `readback` carries it.
+
+    Each shape names its own keys: a readable session carries the activity, the
+    active prompt and the queue; a failed read carries the sentence the ledger
+    keeps and its **code under `code`** — never where a readable session's
+    active prompt goes, or a truthiness check would read an error as work.
+    """
+    state = _read_state(host, sid)
+    if state[0] == "ok":
+        return {"read": "ok", "activity": state[1], "active": state[2],
+                "queued": list(state[3])}
+    if state[0] == "failed":
+        return {"read": "failed", "activity": state[1], "code": state[2]}
+    return {"read": state[0]}
+
+
 def stop(host, sessions, *, observed=(), kill_started=None, wait=None,
          wait_seconds=2.0, deadline_s=30.0, creation_time=None, running=None,
          steps=("abort", "cancel")):
@@ -554,9 +571,8 @@ def stop(host, sessions, *, observed=(), kill_started=None, wait=None,
             break
         if time.monotonic() - started >= deadline_s:
             break
-    readback = {sid: dict(zip(("read", "activity", "active", "queued"),
-                              _read_state(host, sid)))
-                for sid in settled}
+    readback = {sid: one for sid, one in
+                ((sid, _readback(host, sid)) for sid in settled)}
     report = {"settled": settled, "before": before, "aborted": aborted,
               "abort_refusals": [dict(one, sid=sid, prompt_id=prompt_id)
                                  for (sid, prompt_id), one in
