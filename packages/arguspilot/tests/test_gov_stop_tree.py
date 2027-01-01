@@ -20,9 +20,11 @@ Two cases, both through `Governor.tick()` over as many ticks as the stop takes:
 Run: python -m unittest test_gov_stop_tree -v
 """
 import json
+import os
 import subprocess
 import sys
 import time
+import types
 import unittest
 from pathlib import Path
 
@@ -345,6 +347,74 @@ class PageBody(Base):
         self.assertLessEqual(len(page), getattr(upkeep, "PAGE_TEXT_MAX", 400) + 200,
                              "the page is longer than its own cap: %d chars"
                              % len(page))
+
+
+class Held(Base):
+    """The identity check and the termination are one window (`stop.end`).
+
+    A pid whose creation time was read is the process only while the check and
+    the kill are one act: by the time `taskkill` is given a number, Windows may
+    have handed it to another process. The handle `stop.end` takes is what makes
+    the window: it is opened before the identity is read and closed only after
+    the kill has returned. This is the order of the calls, not a race with the
+    operating system.
+    """
+
+    def patch(self, name, value):
+        saved = getattr(stop, name, None)
+        had = name in vars(stop)
+        setattr(stop, name, value)
+
+        def restore():
+            if had:
+                setattr(stop, name, saved)
+            else:
+                delattr(stop, name)
+        self.addCleanup(restore)
+
+    def test_the_handle_is_held_from_the_check_to_the_end_of_the_kill(self):
+        order, calls = [], {"alive": 0}
+        identity = ifc.ProcessIdentity(
+            os.getpid(), ifc.process_creation_time(os.getpid()))
+        self.assertTrue(identity.readable, "the fixture has no identity")
+
+        def hold(pid):
+            order.append(("hold", pid))
+            return "handle-1"
+
+        def release(handle):
+            order.append(("release", handle))
+
+        def check(one, *args, **kwargs):
+            calls["alive"] += 1
+            order.append(("alive", one.pid))
+            return calls["alive"] == 1        # alive first, gone after the kill
+
+        def kill(argv, **kwargs):
+            order.append(("kill", argv[-1]))
+
+        self.patch("hold", hold)
+        self.patch("release", release)
+        self.patch("alive", check)
+        self.patch("subprocess", types.SimpleNamespace(run=kill))
+        self.assertTrue(stop.end(identity), "a process it killed is not gone")
+        self.assertEqual(
+            [one[0] for one in order],
+            ["hold", "alive", "kill", "alive", "release"],
+            "the handle was not held from the identity check to the end of the "
+            "kill: %s" % (order,))
+        self.assertEqual(order[0][1], identity.pid, order)
+        self.assertEqual(order[-1][1], "handle-1", order)
+        self.assertEqual(order[2][1], str(identity.pid), order)
+
+    def test_a_creation_time_that_cannot_be_read_takes_no_handle_and_kills_nothing(self):
+        order = []
+        self.patch("hold", lambda pid: order.append(("hold", pid)))
+        self.patch("subprocess", types.SimpleNamespace(
+            run=lambda *a, **k: order.append(("kill", a))))
+        self.assertIsNone(stop.end(ifc.ProcessIdentity(os.getpid(), None)))
+        self.assertEqual(order, [], "an unreadable identity was acted on: %s"
+                         % (order,))
 
 
 class Delivery(Base):

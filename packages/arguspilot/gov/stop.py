@@ -18,10 +18,12 @@ GOV-4 has one shape, one order, and one answer to "quiet":
    A 404 counts as stopped only when a read confirms the session is gone.
 
 **The three steps** (`STEPS`) a pass may take: `abort`, `cancel`, and `tree`.
-`tree` asks the host for no verb: it is the read-back of 4, with the tree the
-store recorded ended by pid and creation time — the last step of a stop that
-goes on (`gov/upkeep.py`'s one step per tick), so a stop whose queue and turn
-are gone still proves the processes are.
+`tree` asks the host for no verb: it is the read-back of 4, with the recorded
+tree ended — a root by pid and creation time, its own descendants with it — the
+last step of a stop that goes on (`gov/upkeep.py`'s one step per tick), so a stop
+whose queue and turn are gone still proves the processes are. A recorded root is
+ended on **every** pass, `tree` included: the third step is the read-back, not a
+phase in which termination begins.
 
 **A stop goes on.** Each step's failure is recorded and the stop continues with
 the rest; the report names all of them, and `quiet` is False while any failure
@@ -107,29 +109,77 @@ def alive(identity, creation_time=None, running=None):
     return running(identity.pid) is not False
 
 
+#: The access a held handle needs: enough to keep the process object — and so
+#: its pid — allocated, and nothing more.
+SYNCHRONIZE = 0x00100000
+
+
+def hold(pid):
+    """A handle on the process, held by the caller until `release`.
+
+    Windows does not hand a pid out again while any handle to that process
+    object is open, so the identity read under this handle stays the process the
+    kill is aimed at: the creation-time check and the termination are one
+    window. `None` where it cannot be opened — the process is already gone.
+    """
+    if os.name != "nt":
+        return None
+    import ctypes
+    from ctypes import wintypes
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL,
+                                     wintypes.DWORD)
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    return kernel32.OpenProcess(SYNCHRONIZE, False, int(pid)) or None
+
+
+def release(handle):
+    """Close the handle `hold` opened (`None` is nothing to close)."""
+    if not handle:
+        return
+    import ctypes
+    from ctypes import wintypes
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    kernel32.CloseHandle(wintypes.HANDLE(int(handle)))
+
+
 def end(identity, *, creation_time=None, running=None):
-    """End one recorded process and its children; True when it is gone.
+    """End one recorded process and its recorded tree; True when it is gone.
 
     Only a process whose pid **and** creation time are the recorded ones is
     killed: a reused number is another process, and `target()` refuses a bare
-    pid for the same reason. The answer is read back with `alive`, so a kill that
-    did not land is never reported as one; a process already gone is `True`.
+    pid for the same reason. The handle is taken **before** the identity is read
+    and closed only after the kill has returned, so the number cannot be handed
+    to another process between the check and the termination.
+
+    The kill takes the process's **whole tree** (`taskkill /T`): the descendants
+    are the recorded root's own, and that is the tree the store recorded — a
+    child is not a process anybody recorded one by one, and the plan's stop of a
+    tree ends it whole. The answer is read back with `alive`, so a kill that did
+    not land is never reported as one; a process already gone is `True`.
     """
     if not isinstance(identity, ifc.ProcessIdentity):
         return None
     if not identity.readable:
         return None
-    if not alive(identity, creation_time, running):
-        return True
+    held = hold(identity.pid)
     try:
-        if os.name == "nt":
-            subprocess.run(["taskkill", "/F", "/T", "/PID", str(identity.pid)],
-                           capture_output=True, text=True, timeout=60)
-        else:
-            os.kill(identity.pid, 9)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    return not alive(identity, creation_time, running)
+        if not alive(identity, creation_time, running):
+            return True
+        try:
+            if os.name == "nt":
+                subprocess.run(["taskkill", "/F", "/T", "/PID",
+                                str(identity.pid)],
+                               capture_output=True, text=True, timeout=60)
+            else:
+                os.kill(identity.pid, 9)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return not alive(identity, creation_time, running)
+    finally:
+        release(held)
 
 
 def order(sessions):
@@ -358,9 +408,11 @@ def stop(host, sessions, *, observed=(), kill_started=None, wait=None,
     deadline. Quiet is `lives()` answering `[]`.
 
     `steps` is a subset of `STEPS`: `abort` and `cancel` are the verbs, and
-    `tree` is the read-back alone — the recorded tree is ended (a process by pid
-    **and** creation time, never one the stop did not record) and every survivor
-    is named, which is what a stop that has taken its first two steps still owes.
+    `tree` is the read-back alone — the tree the store recorded is ended (a
+    recorded root by pid **and** creation time, with its descendants, which is
+    the recorded tree; never a process outside it) and every survivor is named.
+    A recorded root is ended on **every** pass, `tree` included: the third step
+    is the read-back, not a phase in which termination starts.
     """
     steps = tuple(steps or ())
     unknown = sorted(set(steps) - set(STEPS))
