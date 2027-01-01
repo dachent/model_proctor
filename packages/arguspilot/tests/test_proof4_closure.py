@@ -9,7 +9,9 @@ governor finds the change and withdraws the ask.
 This node asks the question with one governor, answers it, then closes that
 governor -- nothing ticks while the text is edited -- edits the ticket's
 acceptance text through the durable tracker, starts a second governor over the
-same store and platform, and reads the **first** tick of the new one.
+same store and platform, and reads the **first** tick of the new one. The
+fixture's own steps are the closing suite's (`test_gov_closing_way`), bound here
+by name so the class is readable by `scripts/count_tests.py`.
 
 Run: python -m unittest discover -s packages/arguspilot/tests -p "test_proof4_closure.py" -v
 """
@@ -21,12 +23,48 @@ _HERE = Path(__file__).resolve().parent
 if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
 
+import gov_kit  # noqa: E402
 import test_gov_closing_way as closing  # noqa: E402
 
 TICKET = closing.TICKET
+KitBase = closing.KitBase
 
 
-class Down(closing.ClosingBase):
+class Down(gov_kit.GovCase):
+    """The closing suite's fixture, without a base from another test module."""
+
+    prepare = closing.ClosingBase.prepare
+    governor_for = closing.ClosingBase.governor_for
+    project = closing.ClosingBase.project
+    merge = closing.ClosingBase.merge
+    tracker_state = closing.ClosingBase.tracker_state
+    record_verdict = closing.ClosingBase.record_verdict
+    session = closing.ClosingBase.session
+    start_run = closing.ClosingBase.start_run
+    completion = closing.ClosingBase.completion
+    answer = closing.ClosingBase.answer
+    done_line = closing.ClosingBase.done_line
+    tick = closing.ClosingBase.tick
+    row = closing.ClosingBase.row
+    comments = closing.ClosingBase.comments
+    ticket_state = closing.ClosingBase.ticket_state
+    tracker_ticket_state = closing.ClosingBase.tracker_ticket_state
+    ticket = KitBase.ticket
+    flush = KitBase.flush
+    rows = KitBase.rows
+    items = KitBase.items
+    git_commit = KitBase.git_commit
+
+    def setUp(self):
+        gov_kit.GovCase.setUp(self)
+        import ledger
+        self.ledger = ledger.Ledger(conn=self.conn)
+        self.bodies = {}
+        self.tracker_path = Path(self.roots.tmp) / "tracker.json"
+        self.flush()
+        self.number = None
+        self.one = None
+
     def test_a_text_changed_while_down_withdraws_on_the_first_tick_after(self):
         governor = self.prepare(merged=False)
         self.completion(governor)

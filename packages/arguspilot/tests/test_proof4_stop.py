@@ -33,6 +33,7 @@ if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
 
 import test_gov_upkeep as upkeep_tests  # noqa: E402
+from gov_kit import GovCase  # noqa: E402
 
 import interfaces as ifc  # noqa: E402
 import stop  # noqa: E402
@@ -58,7 +59,14 @@ def last_read_back(conn):
     return {}
 
 
-class Base(upkeep_tests.Base):
+class Base(GovCase):
+    """The upkeep suite's own steps, bound by name (no base outside this file)."""
+
+    lane_with_a_queue = upkeep_tests.Base.lane_with_a_queue
+    until_closed = upkeep_tests.Base.until_closed
+    cancel = upkeep_tests.Base.cancel
+    answer = upkeep_tests.Base.answer
+    queued = upkeep_tests.Base.queued
     def record_tree(self, lease_id, process, role="tree"):
         identity = ifc.ProcessIdentity(process.pid,
                                        ifc.process_creation_time(process.pid))
