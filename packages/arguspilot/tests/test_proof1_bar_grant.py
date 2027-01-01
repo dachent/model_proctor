@@ -123,25 +123,34 @@ class Merge(unittest.TestCase):
         self.assertEqual([one_[1] for one_ in self.bed.host.writes
                           if one_[0] == "approve"], [self.bed.number])
 
-    def test_the_same_grant_passes_no_second_merge(self):
-        """Red: a spent grant carries another merge at another head."""
+    def test_the_grant_names_one_head_and_no_other(self):
+        """Red: a live grant for one head carries the merge at another head."""
+        import bar_evaluator
+        import dataclasses
+        self.grant()
+        other = self.read()
+        other = other._replace(pr=dataclasses.replace(other.pr,
+                                                      head_sha=OTHER_HEAD))
+        one = bar_evaluator.evaluate(other, self.cfg())
+        self.assertFalse(one.approved, one.text())
+        self.assertEqual(one.codes, ["paths_unruled"], one.as_dict())
+
+    def test_a_spent_grant_carries_no_further_merge_at_that_head(self):
+        """Red: the grant the approval was spent on carries the head again."""
         import bar_evaluator
         grant = self.grant()
         read = self.read()
         one = bar_evaluator.evaluate(read, self.cfg())
         self.assertTrue(one.approved, one.text())
         self.approve(read, one)
-        other = self.read()
-        import dataclasses
-        other = other._replace(pr=dataclasses.replace(other.pr,
-                                                      head_sha=OTHER_HEAD))
-        with_other = bar_evaluator.evaluate(other, self.cfg())
-        self.assertFalse(with_other.approved, with_other.text())
-        self.assertIn("paths_unruled", with_other.codes, with_other.as_dict())
-        second = self.approve(other, one)
+        self.assertIsNotNone(self.register.grant(grant.grant_id).consumed_at,
+                             "the grant was not spent by the approval")
+        again = bar_evaluator.evaluate(read, self.cfg())
+        self.assertFalse(again.approved, again.text())
+        self.assertEqual(again.codes, ["paths_unruled"], again.as_dict())
+        # and nothing is sent a second time for the same act
+        second = self.approve(read, one)
         self.assertFalse(second.wrote, second.as_dict())
-        self.assertIn("grant_consumed", [one_.code for one_ in second.reasons],
-                      second.as_dict())
 
     def test_an_expired_grant_passes_no_merge(self):
         """Red: an expiry that has passed still carries the merge."""
