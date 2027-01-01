@@ -416,6 +416,30 @@ def _accepted_plan(governor, ticket, cache):
     return answer
 
 
+def _spelling(name):
+    """One spelling of a path or a pattern: `closure_scope`'s own normaliser.
+
+    W-2/AK-4's rule ("a path has one spelling") is `closure_scope._normal_path`'s:
+    case, `./`, `\\` and a doubled separator are not a different path, and a
+    Windows filesystem keeps no trailing dot or space. Calling it is the reuse;
+    a copy here would be the second rule.
+    """
+    import closure_scope
+    return closure_scope._normal_path(name)
+
+
+def _absolute(name):
+    """A name that starts at a root: outside, and never compared."""
+    text = str(name or "")
+    return (text.startswith(("/", "\\"))
+            or re.match(r"^[A-Za-z]:[\\/]", text) is not None)
+
+
+def _climbs(name):
+    """A name with a `..` segment: outside, and never compared."""
+    return ".." in _spelling(name).split("/")
+
+
 def _is_pattern(name):
     """A declared name that claims a set of paths rather than one file."""
     return any(char in str(name) for char in "*?")
@@ -439,8 +463,12 @@ def _covers(entry, pattern):
     Two shapes only, and both are a proof: the same pattern, and a ruled
     `<folder>/**` standing above the declaration's fixed front part — every path
     the declaration can name starts with that front, so it is under the folder.
-    A ruled `docs/*` covers `docs/note.md` and **not** `docs/**`.
+    A ruled `docs/*` covers `docs/note.md` and **not** `docs/**`. Both sides are
+    read in one spelling (`_spelling`), so a Windows or `./` spelling of either
+    is the same pattern.
     """
+    entry = _spelling(entry)
+    pattern = _spelling(pattern)
     if entry == pattern:
         return True
     if not entry.endswith("/**"):
@@ -455,16 +483,27 @@ def _covers(entry, pattern):
 def _outside(register, ticket, names, text):
     """(code, detail) for the first declaration this gate will not admit, or None.
 
-    A plain name is compared by the shared engine (`closure_scope.
-    dispatch_verdict`, the call the merge bar makes). A **pattern** is compared
-    by coverage: the shared engine matches the pattern's *text* against the ruled
-    globs, which says nothing about the set of paths the pattern names — `docs/*`
-    matches the string `docs/**` while refusing `docs/sub/note.md`, a member of
-    it — so a pattern is inside only when one ruled pattern provably covers all
-    of it (`_covers`).
+    A name that starts at a root or climbs with `..` is outside without being
+    compared to anything. A plain name is compared by the shared engine
+    (`closure_scope.dispatch_verdict`, the call the merge bar makes), in one
+    spelling. A **pattern** is compared by coverage: the shared engine matches
+    the pattern's *text* against the ruled globs, which says nothing about the
+    set of paths the pattern names — `docs/*` matches the string `docs/**` while
+    refusing `docs/sub/note.md`, a member of it — so a pattern is inside only
+    when one ruled pattern provably covers all of it (`_covers`).
     """
     import closure_scope
-    plain = [one for one in names if not _is_pattern(one)]
+    absolute = [one for one in names if _absolute(one)]
+    if absolute:
+        return (closure_scope.SCOPE_OUTSIDE,
+                "%d declared name(s) start at a root, so no ruled scope covers "
+                "them: %s" % (len(absolute), absolute))
+    climbing = [one for one in names if _climbs(one)]
+    if climbing:
+        return (closure_scope.SCOPE_OUTSIDE,
+                "%d declared name(s) climb out of the tree with '..': %s"
+                % (len(climbing), climbing))
+    plain = [_spelling(one) for one in names if not _is_pattern(one)]
     patterns = [one for one in names if _is_pattern(one)]
     if plain:
         try:

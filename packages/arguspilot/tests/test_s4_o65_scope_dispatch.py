@@ -257,6 +257,46 @@ class Patterns(Base):
                          [closure_scope.SCOPE_OUTSIDE], report.dispatch)
 
 
+class Spelling(Base):
+    """One spelling is made the same on both sides (the reader's 4)."""
+
+    def test_a_relative_dot_spelling_is_the_same_path(self):
+        """`./docs/note.md` is `docs/note.md`: it started at the base, not here."""
+        self.ruled("docs/**")
+        self.declared(".//docs//note.md")
+        report = self.tick(self.governor)
+        self.assertEqual(self.answer(report)[0], [TARGET],
+                         (report.dispatch, report.pages))
+        self.assertEqual(self.pages(report, closure_scope.SCOPE_OUTSIDE), [],
+                         report.pages)
+
+    def test_a_pattern_with_a_windows_spelling_is_the_same_pattern(self):
+        self.ruled("docs/**")
+        self.declared("docs\\sub\\**")
+        report = self.tick(self.governor)
+        self.assertEqual(self.answer(report)[0], [TARGET],
+                         (report.dispatch, report.pages))
+
+    def test_a_spelling_that_climbs_out_is_outside(self):
+        self.ruled("docs/**")
+        self.declared("docs/../../etc/passwd")
+        report = self.tick(self.governor)
+        started, refused = self.answer(report)
+        self.assertEqual(started, [], report.dispatch)
+        self.assertEqual([one["code"] for one in refused],
+                         [closure_scope.SCOPE_OUTSIDE], report.dispatch)
+        self.assertEqual(self.sessions(), 0, "a refused item opened a session")
+
+    def test_an_absolute_path_is_outside(self):
+        self.ruled("docs/**")
+        self.declared("/etc/passwd")
+        report = self.tick(self.governor)
+        started, refused = self.answer(report)
+        self.assertEqual(started, [], report.dispatch)
+        self.assertEqual([one["code"] for one in refused],
+                         [closure_scope.SCOPE_OUTSIDE], report.dispatch)
+
+
 class Undeclared(Base):
     """An item that declares nothing starts as today, and the report names it."""
 
