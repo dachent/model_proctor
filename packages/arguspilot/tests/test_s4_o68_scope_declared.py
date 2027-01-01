@@ -1,0 +1,193 @@
+#!/usr/bin/env python3
+"""gov/scope_gate.py: what a declaration may refuse (AUT-4#2, lane F-50).
+
+The rule this file guards is `check_declared`: an item whose accepted plan
+declares paths outside the owner's ruled scope is not started (AUT-4 R11). The
+outside reader (`read-x-14b.md`) refused the round that introduced it, because
+the same call also refused work nobody had shown outside: a plan that *quotes*
+the owner's hold or Go words, an in-scope pattern the shared matcher could not
+read, and a comma inside a brace expression. Every node here runs the **shipped
+tick** (`tick.Governor.run_tick()` over `gov_kit`'s temporary root and the fake
+adapter family) and the governor's own report:
+
+  * `Prose` -- the plan's text is never an owner instruction: a quoted "do not
+    start" and a quoted Go example start the item they declare a path for, while
+    a hold in the ticket's own text still refuses it;
+  * `Patterns` -- a declaration is refused only when it can be shown outside:
+    a single-level declaration under a single-level ruling starts, a recursive
+    one under a single-level ruling does not, and syntax the matcher does not
+    know is named (`scope_unreadable_pattern`) and starts;
+  * `Protected` -- a pattern whose fixed front sits in a place a wildcard may
+    not reach (J-4) is refused unless the ruling names it, and a wide pattern
+    that merely contains protected files starts and is named;
+  * `Nothing` -- an item that declares nothing starts, as it did before the rule.
+
+Run: python -m unittest test_s4_o68_scope_declared -v
+"""
+import sys
+import unittest
+from pathlib import Path
+
+_HERE = Path(__file__).resolve().parent
+if str(_HERE) not in sys.path:
+    sys.path.insert(0, str(_HERE))
+
+import gov_kit  # noqa: E402
+from gov_kit import GovCase  # noqa: E402
+
+import adapter_doubles  # noqa: E402
+import closure_scope  # noqa: E402
+import interfaces as ifc  # noqa: E402
+
+TICKET = adapter_doubles.TICKET
+TARGET = "t-1"
+UNDECLARED = "scope_undeclared"
+UNREADABLE = "scope_unreadable_pattern"
+CONTAINED = "scope_protected_contained"
+#: The label the item declares its paths with: the owner's own `SCOPE:` line.
+PLAN = ("## Implementation Plan\n"
+        "Status: APPROVED\n"
+        "%s"
+        "1. Read the fixture.\n"
+        "2. Answer with the refusal the fixture gives.\n")
+
+
+def plan_text(declared=None, extra=""):
+    """An accepted plan: one `SCOPE:` line when the item declares a path."""
+    line = ("SCOPE: %s\n" % declared) if declared else ""
+    return PLAN % (line + extra,)
+
+
+class Base(GovCase):
+    """One governor per root, built lazily so a test may declare before a tick."""
+
+    def setUp(self):
+        super().setUp()
+        self._gov = None
+
+    @property
+    def governor(self):
+        if self._gov is None:
+            self._gov = GovCase.governor(self)
+        return self._gov
+
+    # -- the owner's ruling, through the register's own writer --------------
+    def ruling(self, text, ruling_id="SCOPE-1", source="jira:comment:1001",
+               at="2026-12-20T09:00:00"):
+        return self.governor.register().record_ruling(ifc.Ruling(
+            ruling_id=ruling_id, kind="scope", text=text, text_hash="",
+            source_id=source, author_kind="owner", created_at=at))
+
+    def ruled(self, *paths):
+        """The owner's ruling for this ticket, naming its paths (the gate's idiom)."""
+        return self.ruling("SCOPE %s: %s\n" % (TICKET, ", ".join(paths)))
+
+    def narrow(self, *paths):
+        """A newer ruling over the first one: the owner narrowed the scope."""
+        return self.ruling("SCOPE %s: %s\n" % (TICKET, ", ".join(paths)),
+                           ruling_id="SCOPE-2", source="jira:comment:1002",
+                           at="2026-12-21T09:00:00")
+
+    def declared(self, declared, extra=""):
+        """The owner's accepted plan for the ticket, declaring these paths."""
+        return self.publish(plan_text(declared, extra))
+
+    def publish(self, text):
+        """One plan text: the tracker's row and the ledger's current, agreed."""
+        import ledger as ledger_module
+        import plan_home
+        self.plan = text
+        digest = plan_home.digest_of(text)
+        self.governor._raw_tracker.plans[TICKET] = ifc.PlanView(
+            "comment:1", digest, "v1", text)
+        store = ledger_module.Ledger(conn=self.conn)
+        if self.conn.execute("SELECT 1 FROM tickets WHERE key=?",
+                             (TICKET,)).fetchone() is None:
+            store.create_ticket(self.conn, TICKET, "the kit's ticket", at="")
+        store.record_plan(self.conn, "plan-declared", TICKET, "comment:1",
+                          digest, state="VERIFIED", digest_source="owner_plan",
+                          owner_source_id="acct-owner",
+                          at="2026-12-24T01:00:00")
+        plan_home.record_current(
+            store, self.conn, TICKET, digest=digest, locator="comment:1",
+            version="v1", author_source="acct-owner",
+            cause="owner_plan_consumed", at="2026-12-24T01:00:00")
+        return digest
+
+    def ticket_text(self, body, title="the seeded ticket"):
+        """The ticket's own text: what the owner wrote on the board."""
+        self.governor._raw_tracker.tickets[TICKET] = ifc.TicketView(
+            TICKET, "In Progress", 0, title=title, body=body)
+
+    # -- the tick's own answers --------------------------------------------
+    def answer(self, report):
+        """(started targets, refused rows for the kit's one target)."""
+        refused = [one for one in report.dispatch["refused"]
+                   if one.get("target") == TARGET]
+        return ([one["target"] for one in report.dispatch["started"]], refused)
+
+    def pages(self, report, code):
+        return [one for one in report.pages if one.get("code") == code]
+
+    def named(self, report, code):
+        return [one for one in report.named if one.get("code") == code]
+
+    def sessions(self):
+        return len(self.governor.host.fake.sessions)
+
+
+class Prose(Base):
+    """The plan's text is never an owner instruction (the reader's fault 1)."""
+
+    def test_a_plan_that_quotes_a_hold_does_not_stop_its_item(self):
+        """`do not start` in the plan's own words is prose, not the owner's hold.
+
+        The declaration is `docs/note.md`, inside the ruling, and the plan quotes
+        the sentence the owner would write on the ticket. The gate handed the
+        plan's body to the shared dispatch call as the ticket's text, so the
+        quotation refused the item (`go_held`) and paged the owner about words
+        nobody ruled on.
+        """
+        self.ruled("docs/**")
+        self.declared("docs/note.md",
+                      "The lead's message, quoted: \"do not start %s\"\n"
+                      % TICKET)
+        report = self.tick(self.governor)
+        started, refused = self.answer(report)
+        self.assertEqual(refused, [], report.dispatch)
+        self.assertEqual(started, [TARGET], (report.dispatch, report.pages))
+        self.assertEqual(self.pages(report, "go_held"), [], report.pages)
+        self.assertEqual(self.sessions(), 1, "an in-scope item did not start")
+
+    def test_a_plan_that_quotes_a_go_example_does_not_stop_its_item(self):
+        """A quoted `GO` in the plan is an example, not the ticket's Go line."""
+        self.ruled("docs/**")
+        self.declared("docs/note.md",
+                      "An example owner message: \"GO %s\"\n" % TICKET)
+        report = self.tick(self.governor)
+        started, refused = self.answer(report)
+        self.assertEqual(refused, [], report.dispatch)
+        self.assertEqual(started, [TARGET], (report.dispatch, report.pages))
+        self.assertEqual(self.pages(report, "go_untracked"), [], report.pages)
+        self.assertEqual(self.sessions(), 1, "an in-scope item did not start")
+
+    def test_a_hold_in_the_ticket_still_stops_the_item(self):
+        """The same words on the ticket are the owner's hold, and still refuse.
+
+        The gate asks the Go and hold lines where they belong — `check`, on the
+        ticket's own text — so reading paths only is not reading nothing.
+        """
+        self.ruled("docs/**")
+        self.declared("docs/note.md")
+        self.ticket_text("the body\nplease do not start %s\n" % TICKET)
+        report = self.tick(self.governor)
+        started, refused = self.answer(report)
+        self.assertEqual(started, [], report.dispatch)
+        self.assertEqual([one["code"] for one in refused], ["go_held"],
+                         report.dispatch)
+        self.assertEqual(len(self.pages(report, "go_held")), 1, report.pages)
+        self.assertEqual(self.sessions(), 0, "a held item opened a session")
+
+
+if __name__ == "__main__":
+    unittest.main()

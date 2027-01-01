@@ -51,7 +51,9 @@ local gates (`dispatch._one_target`), on the plan gate's own read of the plan
 home, so an item that cannot start costs no read and a plan home is read once per
 item per tick. An item that declares nothing is not compared — there is nothing
 outside to find — it starts as it did before this rule, and the tick's report
-names it (`scope_undeclared`).
+names it (`scope_undeclared`). The comparison is over paths only: the owner's Go
+and hold words are the ticket's text (`check` asks them there), so a plan that
+quotes them is prose, never an instruction.
 
 Stdlib only, Python 3.10.
 """
@@ -433,7 +435,7 @@ def _covers(entry, pattern):
     return front == folder or front.startswith(folder + "/")
 
 
-def _outside(register, ticket, names, text):
+def _outside(register, ticket, names):
     """(code, detail) for the first declaration this gate will not admit, or None.
 
     A name that starts at a root or climbs with `..` is outside without being
@@ -444,6 +446,11 @@ def _outside(register, ticket, names, text):
     set of paths the pattern names — `docs/*` matches the string `docs/**` while
     refusing `docs/sub/note.md`, a member of it — so a pattern is inside only
     when one ruled pattern provably covers all of it (`_covers`).
+
+    Only paths are compared. The owner's Go and hold words are the ticket's
+    (`check` asks them there, on the ticket's own text), so the shared call is
+    handed no text at all: a plan that quotes "do not start" or a Go example is
+    declaring paths, and prose in a plan is not an instruction.
     """
     import closure_scope
     absolute = [one for one in names if _absolute(one)]
@@ -461,7 +468,7 @@ def _outside(register, ticket, names, text):
     if plain:
         try:
             closure_scope.dispatch_verdict(register, ticket, scope_ruling=None,
-                                           changed=list(plain), ticket_text=text)
+                                           changed=list(plain))
         except closure_scope.ScopeRefused as exc:
             return (getattr(exc, "code", None) or ifc.SCHEMA_REFUSED,
                     getattr(exc, "detail", None) or str(exc))
@@ -521,7 +528,7 @@ def check_declared(governor, target, plan, *, report=None, at=None):
         return None
     register = governor.register()
     try:
-        refusal = _outside(register, ticket, names, text)
+        refusal = _outside(register, ticket, names)
     except closure_scope.ScopeRefused as exc:
         refusal = (getattr(exc, "code", None) or ifc.SCHEMA_REFUSED,
                    getattr(exc, "detail", None) or str(exc))
