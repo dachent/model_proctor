@@ -332,8 +332,10 @@ def read_script(state_root, *, now=None, alive, kill=None, exit_code=None):
     is its job-object kill — one rule, not a copy here. A run past its limit is
     `timeout` and its **marker stays**: a restarted governor holds no handle, so
     it neither kills what it did not start nor starts a second train beside it.
-    A report is `done` only from exit 0; another code is `failed`, with the
-    stderr's first line in the reason.
+    A report is `done` from exit 0, and -- a governor restarted beside a run it
+    did not start holds no exit code for it -- from the report's own verdict,
+    which is what the script exits on (LED-4#3: a landed batch is read, never
+    left unattributed).
     """
     import interfaces as ifc
     marker = os.path.join(state_root, RUN_NAME)
@@ -371,18 +373,30 @@ def read_script(state_root, *, now=None, alive, kill=None, exit_code=None):
         return "running", None, "", None
     code = exit_code if exit_code is not None else body.get("exit_code")
     _drop(marker)
-    if code is None:
-        return ("unreadable", None,
-                "the train ended and its exit code was not recorded, so its "
-                "report is not read as done%s" % (("; stderr: %s" % peek)
-                                                  if peek else ""), None)
     report_path = str(body.get("report") or "")
     try:
         with open(report_path, encoding="utf-8-sig") as handle:
             text = handle.read()
     except OSError:
         text = ""
-    report, why = _parsed(int(code), text, peek)
+    report, why = _parsed(int(code or 0), text, peek)
+    if code is None:
+        # LED-4#3: this governor did not start this run, so it holds no exit
+        # code for it, and a batch it landed would never be read. The report is
+        # the script's own verdict -- `main` exits non-zero on a refusal and on
+        # a batch void or paged, and 0 otherwise -- so the report decides here.
+        if report is None:
+            return ("unreadable", None,
+                    "the train ended, its exit code was not recorded and its "
+                    "report does not parse: %s%s"
+                    % (why or "no report", ("; stderr: %s" % peek) if peek
+                       else ""), None)
+        failed = bool(report.get("refused")) or any(
+            batch.get("void") or batch.get("pages")
+            for batch in report.get("batches") or ())
+        return ("failed" if failed else "done", report,
+                "the run's exit was not recorded; the report's own verdict",
+                1 if failed else 0)
     if report is None:
         return "unreadable", None, why, int(code)
     if int(code) != 0:
