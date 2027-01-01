@@ -428,12 +428,14 @@ class Hook:
         """The shipped train script, started on one tick and read on a later one.
 
         Nothing is composed here: the script's own CLI does the composition, the
-        eject and the recompose, and its JSON report is what the hook reads. A
-        missing App identity, a `main` branch, an unwired block, a run past its
-        limit and a report that cannot be read are **this part's named states** —
-        each pages once and leaves the rest of the tick alone. A PR merged and
-        missing from the batch record is paged once, through the same episode
-        rule.
+        eject and the recompose. Which members landed is read from the **batch
+        records the train writes** (`bar/train.landed`), after every end of a run
+        and whatever the printed report says; the report says done, failed and
+        the pages. A missing App identity, a `main` branch, an unwired block, a
+        run past its limit and a report that cannot be read are **this part's
+        named states** — each pages once and leaves the rest of the tick alone. A
+        PR merged and missing from the batch record is paged once, through the
+        same episode rule.
         """
         import refusal
         import stop as stop_module
@@ -454,6 +456,21 @@ class Hook:
         if state == "running":
             return {"state": "running", "branch": branch, "batches": [],
                     "landed": []}, ()
+        if state in ("done", "failed", "unreadable"):
+            # LED-4: a member is landed when the train's own durable record of
+            # its batch says so -- never when the printed report names it. The
+            # records are read after every end of a run, clean or not, and what
+            # they say is kept once (a set). A record folder that cannot be read
+            # is held and named, and nothing is claimed.
+            numbers, unread = train_module.landed(body, branch)
+            if unread:
+                reason = refusal.make("adapter_unknown", branch, unread)
+                self._page(reason)
+                return {"state": "held", "refused": reason.as_dict(),
+                        "batches": [], "landed": [],
+                        "pages": [reason.as_dict()]}, (reason,)
+            self._landed |= numbers
+            self._save()
         if state in ("timeout", "unreadable", "failed"):
             name = {"timeout": "train_timeout", "failed": "train_failed"}.get(
                 state, "adapter_unknown")
@@ -465,15 +482,6 @@ class Hook:
                 answer["report"] = report
             return answer, (reason,)
         if state == "done" and isinstance(report, dict):
-            # MRG-3: every number this record says landed is kept, so a merge
-            # that landed in an earlier batch — or in an earlier process — is
-            # never read as one outside the train
-            for batch in report.get("batches") or ():
-                for number in train_module._batch_numbers(batch):
-                    try:
-                        self._landed.add(int(number))
-                    except (TypeError, ValueError):
-                        continue
             return report, ()
         stop = train_module.guard_regeneration(
             None, bool(body.get("derived")))

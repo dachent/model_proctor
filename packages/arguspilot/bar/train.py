@@ -413,6 +413,53 @@ def _drop(path):
         pass
 
 
+RECORDS_NAME = "records"
+
+
+def records_of(body):
+    """The folder the shipped command writes the train's batch records to.
+
+    `core/merge_train.main` defaults `--records` to `<work>/records`, and
+    `command()` passes no `--records`: the folder is the work folder's own child.
+    """
+    work = str((body or {}).get("work") or "").strip()
+    return os.path.join(work, RECORDS_NAME) if work else ""
+
+
+def landed(body, branch):
+    """`(numbers, why)`: the members the train's own records say landed.
+
+    The printed report is not the evidence of a landing: a dry run prints one
+    and lands nothing, a run that dies prints none and may have landed a batch,
+    and a report found beside a run may be an earlier run's. The train writes
+    one durable record per batch -- begun before its merge, completed after its
+    own read-back -- and a record says `landed` only once the tested commit was
+    read back on the base. A member is landed when a record of this base says
+    so; `why` is set when the records cannot be read at all, and then nothing is
+    claimed.
+    """
+    import merge_train as merge_train_module
+    folder = records_of(body)
+    if not folder or not os.path.isdir(folder):
+        return set(), None
+    try:
+        records = merge_train_module.RecordStore(folder).all_records()
+    except (merge_train_module.TrainRefused, OSError) as exc:
+        return None, "the train's batch records cannot be read (%s)" % (exc,)
+    numbers = set()
+    for record in records:
+        if str(record.get("base_ref") or "") != str(branch or ""):
+            continue
+        if record.get("state") != "landed" or record.get("landed") is not True:
+            continue
+        for one in _batch_numbers(record):
+            try:
+                numbers.add(int(one))
+            except (TypeError, ValueError):
+                continue
+    return numbers, None
+
+
 def _write_json(path, body):
     aside = path + ".tmp"
     with open(aside, "w", encoding="utf-8", newline="\n") as handle:
