@@ -4,8 +4,11 @@ never ends a pause.
 
 PLN-5#2: "an unrelated ticket edit (label, comment) does not [pause]". The
 pinned node relabelled the plan locator and version; it never edited the
-ticket's own label or left an unrelated comment. The node here does both on the
-kit's tracker and asserts the run stays ACTIVE with no pause row.
+ticket's own fields or left an unrelated comment. A ticket *label* has no
+carrier here — `core/interfaces.py:454-462`'s `TicketView` carries no labels —
+so the node edits the fields the tracker does carry (title and dependencies)
+and leaves an unrelated comment, and asserts the run stays ACTIVE with no
+pause row.
 
 PLN-5#1: "a material edit to the published plan during coding pauses the lane
 and re-verifies the digest". Two nodes: the tick pauses on a material edit, and
@@ -39,13 +42,13 @@ DIGEST_STARTED = gov_kit.KIT_PLAN["digest"]
 
 
 class Unrelated(fixture.Base):
-    def test_a_ticket_label_edit_is_not_a_plan_change(self):
+    def test_a_ticket_title_edit_is_not_a_plan_change(self):
         governor = self.governor_with_owner()
         self.tick(governor)
         row = self.run_row(governor)
         self.assertEqual(row["state"], "ACTIVE", row)
-        # the platform's own label edit on the ticket: the plan text is read
-        # through `read_plan` and is untouched
+        # the platform's own edit of the ticket's fields (no label exists in the
+        # interface): the plan text is read through `read_plan` and untouched
         import dataclasses
         tickets = governor._raw_tracker.tickets
         one = tickets[TICKET]
