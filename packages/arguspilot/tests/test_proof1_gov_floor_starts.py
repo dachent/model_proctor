@@ -91,6 +91,10 @@ class Floor(GovCase):
                 "tick 2: the three lanes the first tick started are not held "
                 "before this tick (%s)" % (body,))
             self.assertEqual(
+                started, set(),
+                "tick 2: a lane the first tick started is started again (%s)"
+                % (body,))
+            self.assertEqual(
                 held, 3,
                 "tick 2: %d lane(s) held and %d started, against the floor of 3 "
                 "(%s)" % (len(running), len(started), body))
