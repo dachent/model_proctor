@@ -17,6 +17,12 @@ GOV-4 has one shape, one order, and one answer to "quiet":
    the job the start put it in, and the recorded tree by pid and creation time.
    A 404 counts as stopped only when a read confirms the session is gone.
 
+**The three steps** (`STEPS`) a pass may take: `abort`, `cancel`, and `tree`.
+`tree` asks the host for no verb: it is the read-back of 4, with the tree the
+store recorded ended by pid and creation time — the last step of a stop that
+goes on (`gov/upkeep.py`'s one step per tick), so a stop whose queue and turn
+are gone still proves the processes are.
+
 **A stop goes on.** Each step's failure is recorded and the stop continues with
 the rest; the report names all of them, and `quiet` is False while any failure
 stands. Nothing is retried silently.
@@ -48,6 +54,12 @@ import lease_store  # noqa: E402
 INTERFACE = "gov.stop"
 CREATE_SUSPENDED = 0x00000004
 JOB_OBJECT_QUERY = 0x0004
+#: The steps one pass of a stop may take, in the order a stop takes them. `tree`
+#: is no verb: it asks the host for nothing and ends only the tree the store
+#: recorded (pid with its creation time), then reads back — GOV-4's third step,
+#: which `gov/upkeep.py` takes one per tick. One list, so the caller that names
+#: the steps and the callee that refuses an unknown one cannot drift apart.
+STEPS = ("abort", "cancel", "tree")
 
 
 class StopRefused(RuntimeError):
@@ -283,9 +295,14 @@ def stop(host, sessions, *, observed=(), kill_started=None, wait=None,
     for the states, the recorded roots and their descendants, and the job's
     verdicts), and a pass that leaves work standing is repeated until the
     deadline. Quiet is `lives()` answering `[]`.
+
+    `steps` is a subset of `STEPS`: `abort` and `cancel` are the verbs, and
+    `tree` is the read-back alone — the recorded tree is ended (a process by pid
+    **and** creation time, never one the stop did not record) and every survivor
+    is named, which is what a stop that has taken its first two steps still owes.
     """
     steps = tuple(steps or ())
-    unknown = sorted(set(steps) - {"abort", "cancel"})
+    unknown = sorted(set(steps) - set(STEPS))
     if unknown:
         raise StopRefused("stop", ifc.REQUEST_INVALID,
                           f"{unknown} is not a step of a stop")

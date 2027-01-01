@@ -1,0 +1,212 @@
+#!/usr/bin/env python3
+"""GOV-4's third step (the tree), through the shipped tick.
+
+`upkeep.STOP_STEPS` takes one step of a stop per tick — abort the queue, then
+cancel, then the tree — and `stop.stop()` accepted only `abort` and `cancel`, so
+the third pass was refused for its own word before it did anything: a stop that
+was not quiet after its second pass ended `given_up`, and the page named
+`['tree'] is not a step of a stop` instead of what was still standing.
+
+Two cases, both through `Governor.tick()` over as many ticks as the stop takes:
+
+* a lane whose turn and queue stand after the abort and the cancel: the third
+  pass reads the tree back and the page names the session that survived and its
+  queued prompt — never a refusal of the pass's own word,
+* a lane with a process the store recorded on its lease and that is still alive
+  after the cancel: the third pass ends it by pid **and** creation time, the
+  stop closes with the process in its proof, and a process the harness did not
+  record is left alone.
+
+Run: python -m unittest test_gov_stop_tree -v
+"""
+import json
+import subprocess
+import sys
+import time
+import unittest
+from pathlib import Path
+
+_HERE = Path(__file__).resolve().parent
+if str(_HERE) not in sys.path:
+    sys.path.insert(0, str(_HERE))
+
+import gov_kit  # noqa: E402
+from gov_kit import GovCase  # noqa: E402
+
+import interfaces as ifc  # noqa: E402
+import state_service  # noqa: E402
+import stop  # noqa: E402
+import upkeep  # noqa: E402
+
+LANE = "s7a/lane-a"
+SID = "session_tree"
+SLEEP = "import time; time.sleep(120)"
+
+
+class Base(GovCase):
+    def lane_with_a_queue(self, governor, lane=LANE, sid=SID):
+        """One live session of the lane, a running turn and a queued prompt."""
+        governor.host.fake.add(sid, ">> " + lane, metadata={"bvh_lane": lane})
+        lease = governor.leases().acquire(
+            "session", lane + "/stop", "governor/" + lane,
+            (ifc.ProcessIdentity.current(),), 3600)
+        governor.leases().acquire_slot(lane, sid, None, 3600, lease.lease_id)
+        self.conn.execute(
+            "INSERT INTO sessions(sid, name, state, lane, lease_id) "
+            "VALUES(?, ?, 'active', ?, ?)", (sid, ">> " + lane, lane,
+                                             lease.lease_id))
+        self.conn.commit()
+        # host 2.10.1's own behaviour: a cancel starts the next queued prompt
+        governor.host.fake.drop_queue_on_cancel = False
+        governor.host.prompt(sid, "the work of the lane", "p-1")
+        governor.host.prompt(sid, "the queued one", "p-2")
+        return sid, lease.lease_id
+
+    def cancel(self, governor, lane=LANE, request_id="stop-tree-1"):
+        request = ifc.StateRequest(
+            request_id=request_id, sid="ops", verb="cancel",
+            register_revision=0, payload={"scope": lane})
+        state_service.write_request(Path(governor.spool), request)
+        return request
+
+    def stop_body(self, governor, scope=LANE):
+        """The newest row of the stop's own episode, as data."""
+        row = self.conn.execute(
+            "SELECT payload FROM events WHERE entity_type='stop' AND "
+            "entity_id=? ORDER BY seq DESC LIMIT 1", (scope,)).fetchone()
+        return json.loads(row[0]) if row is not None else None
+
+    def tick_until(self, governor, passes, seconds=120.0):
+        """Tick until the stop has taken `passes` steps; bounded by time."""
+        deadline = time.monotonic() + seconds
+        while True:
+            self.tick(governor)
+            body = self.stop_body(governor) or {}
+            if int(body.get("passes") or 0) >= passes:
+                return body
+            left = deadline - time.monotonic()
+            if left <= 0:
+                self.fail("the stop took %s of %d passes in %.0fs: %s"
+                          % (body.get("passes"), passes, seconds, body))
+            time.sleep(min(2.0, left))
+
+    def pages(self, governor):
+        """Every page the governor posted for an unproven stop."""
+        return [str(one.body) for one in governor._raw_tracker.comments.get(
+            gov_kit.adapter_doubles.TICKET, ()) if "stop_unproven" in str(one.body)]
+
+
+class TreeStep(Base):
+    def test_a_lane_that_stands_after_the_cancel_names_what_survived(self):
+        """The third pass is a tree pass, and its page names the survivors.
+
+        The cancel is answered but not honoured (the turn runs on), and a prompt
+        the lane takes while it is being stopped stands queued behind that turn,
+        so both the session and its queue are still there when the tree pass
+        comes. What the page says is what survived — the session and its queued
+        prompt — not the word `tree` the pass could not use.
+        """
+        governor = self.governor()
+        sid, _lease = self.lane_with_a_queue(governor)
+        fake = governor.host.fake
+        fake.ignore_cancel = True
+        self.cancel(governor)
+        first = self.tick_until(governor, passes=1)
+        self.assertEqual(first.get("stepped"), "abort", first)
+        # the work the lane still queues behind its running turn, after the
+        # abort step has had its one turn (the host starts queued work at once)
+        governor.host.prompt(sid, "work queued while the lane was stopping",
+                             "p-3")
+        body = self.tick_until(governor, passes=upkeep.STOP_LIMIT)
+        # the fixture's own fact: the work of the lane outlived both steps
+        self.assertIsNotNone(fake.sessions[sid].get("turn"),
+                             "the fixture's turn had already ended")
+        self.assertTrue(fake.sessions[sid]["queued"],
+                        "the fixture's queue had already gone")
+        self.assertEqual(body.get("stepped"), "tree",
+                         "the third pass was not the tree: %s" % (body,))
+        failures = [str(one) for one in body.get("failures") or ()]
+        self.assertEqual(body.get("state"), "given_up", body)
+        self.assertTrue([one for one in failures
+                         if sid in one and "activity" in one],
+                        "the read-back does not name the session that "
+                        "survived: %s" % (failures,))
+        self.assertTrue([one for one in failures
+                         if sid in one and "queued" in one],
+                        "the read-back does not name the queued prompt that "
+                        "survived: %s" % (failures,))
+        self.assertEqual([one for one in failures
+                          if "is not a step of a stop" in one], [],
+                         "the pass that reads the tree back reported a "
+                         "refusal of its own word: %s" % (failures,))
+        pages = self.pages(governor)
+        self.assertEqual(len(pages), 1,
+                         "the unproven stop was paged %d times" % len(pages))
+        self.assertIn(sid, pages[0],
+                      "the page does not name the session that survived: %s"
+                      % (pages[0],))
+        self.assertIn("activity", pages[0],
+                      "the page does not name what the session did: %s"
+                      % (pages[0],))
+        self.assertNotIn("is not a step of a stop", pages[0],
+                         "the page names a refusal of the pass's own word: %s"
+                         % (pages[0],))
+
+    def test_the_third_pass_ends_the_process_the_lease_recorded(self):
+        """The tree pass ends the tree the store recorded, and only that.
+
+        The turn ends between the cancel and the tree pass and the helper it
+        started outlives it; the launcher records the helper on the lane's lease
+        (pid with its creation time). The third pass is the one that reads that
+        record and ends it, so the stop closes with the process in its proof —
+        and a process the harness did not record is not touched.
+        """
+        governor = self.governor()
+        sid, lease_id = self.lane_with_a_queue(governor)
+        governor.host.fake.ignore_cancel = True
+        stranger = subprocess.Popen([sys.executable, "-c", SLEEP])
+        self.addCleanup(lambda: (stranger.kill(), stranger.wait(10)))
+        helper = subprocess.Popen([sys.executable, "-c", SLEEP])
+        self.addCleanup(lambda: (helper.kill(), helper.wait(10)))
+        helper_now = ifc.ProcessIdentity(helper.pid,
+                                         ifc.process_creation_time(helper.pid))
+        stranger_now = ifc.ProcessIdentity(
+            stranger.pid, ifc.process_creation_time(stranger.pid))
+        self.assertTrue(stop.alive(helper_now), "the helper never started")
+        self.cancel(governor)
+        self.tick_until(governor, passes=2)
+        # the turn ends by itself; the helper it started is what is left of it,
+        # and the launcher's record of it lands on the lane's lease
+        governor.host.fake.finish(sid, "interrupted")
+        self.assertEqual(governor.host.fake.sessions[sid].get("activity"),
+                         "idle", "the fixture's turn did not end")
+        self.conn.execute(
+            "INSERT INTO lease_processes(lease_id, pid, created_at, role) "
+            "VALUES(?, ?, ?, 'helper')",
+            (lease_id, helper_now.pid, helper_now.created_at))
+        self.conn.commit()
+        self.assertTrue(stop.alive(helper_now),
+                        "the recorded helper had already gone")
+        body = self.tick_until(governor, passes=3)
+        self.assertFalse(stop.alive(helper_now),
+                         "the process the lease recorded survived the third "
+                         "pass: %s" % (body,))
+        self.assertEqual(body.get("stepped"), "tree", body)
+        self.assertEqual(body.get("state"), "closed",
+                         "the third pass did not close the stop it proved: %s"
+                         % (body,))
+        self.assertTrue((body.get("proven") or {}).get("quiet"), body)
+        self.assertIn(helper_now.pid,
+                      [int(one.get("pid")) for one in
+                       (body.get("processes_recorded") or ())],
+                      "the proof does not name the process it ended: %s"
+                      % (body,))
+        self.assertTrue(stop.alive(stranger_now),
+                        "the third pass ended a process the harness did not "
+                        "record")
+        self.assertEqual(self.pages(governor), [],
+                         "a proven stop paged")
+
+
+if __name__ == "__main__":
+    unittest.main()

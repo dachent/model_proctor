@@ -191,7 +191,9 @@ def _process_note(observed):
 #: its abort. The tick takes one pass per tick and never waits; the step the
 #: pass took says how far the stop has got (abort, then cancel, then the tree).
 STOP_ENTITY = "stop"
-STOP_STEPS = ("abort", "cancel", "tree")
+#: The steps a stop takes, in their order — the stop's own list (`gov/stop.py`'s
+#: `STEPS`), one per tick: abort the queue, then cancel, then the tree.
+STOP_STEPS = stop_module.STEPS
 #: Passes before a stop is given up: one per step, and then one page.
 STOP_LIMIT = len(STOP_STEPS)
 #: GOV-4's own wait between the read-back's passes (): a stop's
@@ -342,7 +344,10 @@ def stop_lane(governor, scope, at=None, why="", report=None, episode=None,
 def _page_unproven(governor, scope, body, at, report):
     """One page per unproven stop and its reason (LED-4's key discipline)."""
     failures = [str(one) for one in (body.get("failures") or ())]
-    reason = failures[0] if failures else "the read-back is not quiet"
+    # the page names every survivor — the session, its queue, the process — and
+    # the abort a host refused; the first failure alone hides the rest of what
+    # is still standing (`gov/stop.py`'s read-back lists them all)
+    reason = "; ".join(failures) or "the read-back is not quiet"
     import pages as pages_module
     place = report if report is not None else _Note()
     entry = governor._page("stop_unproven",
