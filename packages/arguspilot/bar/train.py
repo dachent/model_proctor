@@ -325,17 +325,20 @@ def _stderr_peek(path):
 
 
 def read_script(state_root, *, now=None, alive, kill=None, exit_code=None):
-    """`(state, report, why, code)`; the marker stays while the process lives.
+    """`(state, report, why, code)`; the marker stays until the caller forgets it.
 
     `alive(identity)` is the governor's own rule (`gov/stop.alive`: the creation
     time must match and the process must still be running), and `kill(identity)`
     is its job-object kill — one rule, not a copy here. A run past its limit is
-    `timeout` and its **marker stays**: a restarted governor holds no handle, so
-    it neither kills what it did not start nor starts a second train beside it.
+    `timeout`; its marker stays while the process lives, because a restarted
+    governor holds no handle, so it neither kills what it did not start nor
+    starts a second train beside it. The marker itself is `forget`'s to remove,
+    and only the governor's own save may come between: a kill in that window
+    used to lose every number the run had landed.
     A report is `done` from exit 0, and -- a governor restarted beside a run it
     did not start holds no exit code for it -- from the report's own verdict,
-    which is what the script exits on (LED-4#3: a landed batch is read, never
-    left unattributed).
+    which is what the script exits on. The report says done, failed and pages;
+    which members landed is the batch records' own word (`landed`).
     """
     import interfaces as ifc
     marker = os.path.join(state_root, RUN_NAME)
@@ -360,19 +363,20 @@ def read_script(state_root, *, now=None, alive, kill=None, exit_code=None):
     peek = _stderr_peek(str(body.get("stderr") or ""))
     if timed_out:
         body["timed_out"] = True
+        # a run past its limit says whether it has ended, so the caller knows
+        # whether its marker is still another run's to hold
+        body["ended"] = not running
         _write_json(marker, body)
         if running:
             return ("timeout", None,
                     "the train ran past %ss and is still running: no second "
                     "train starts beside it" % int(limit), None)
-        _drop(marker)
         return ("timeout", None,
                 "the train ran past %ss and has ended%s"
                 % (int(limit), ("; stderr: %s" % peek) if peek else ""), None)
     if running:
         return "running", None, "", None
     code = exit_code if exit_code is not None else body.get("exit_code")
-    _drop(marker)
     report_path = str(body.get("report") or "")
     try:
         with open(report_path, encoding="utf-8-sig") as handle:
@@ -411,6 +415,22 @@ def _drop(path):
         os.remove(path)
     except OSError:
         pass
+
+
+def over(state_root):
+    """Has the run this folder's marker names ended? (`read_script`'s own word.)"""
+    try:
+        with open(os.path.join(state_root, RUN_NAME),
+                  encoding="utf-8-sig") as handle:
+            body = json.load(handle)
+    except (OSError, ValueError):
+        return False
+    return isinstance(body, dict) and body.get("ended") is True
+
+
+def forget(state_root):
+    """The run's marker: removed only once the governor has saved what it read."""
+    _drop(os.path.join(state_root, RUN_NAME))
 
 
 RECORDS_NAME = "records"

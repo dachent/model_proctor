@@ -456,12 +456,15 @@ class Hook:
         if state == "running":
             return {"state": "running", "branch": branch, "batches": [],
                     "landed": []}, ()
-        if state in ("done", "failed", "unreadable"):
+        if state in ("done", "failed", "unreadable") or (
+                state == "timeout" and train_module.over(folder)):
             # LED-4: a member is landed when the train's own durable record of
             # its batch says so -- never when the printed report names it. The
             # records are read after every end of a run, clean or not, and what
-            # they say is kept once (a set). A record folder that cannot be read
-            # is held and named, and nothing is claimed.
+            # they say is kept once (a set) and saved before the run's marker
+            # goes: a second kill in between used to take the batch back. A
+            # record folder that cannot be read is held and named, the marker
+            # stays, and nothing is claimed.
             numbers, unread = train_module.landed(body, branch)
             if unread:
                 reason = refusal.make("adapter_unknown", branch, unread)
@@ -471,6 +474,7 @@ class Hook:
                         "pages": [reason.as_dict()]}, (reason,)
             self._landed |= numbers
             self._save()
+            train_module.forget(folder)
         if state in ("timeout", "unreadable", "failed"):
             name = {"timeout": "train_timeout", "failed": "train_failed"}.get(
                 state, "adapter_unknown")
