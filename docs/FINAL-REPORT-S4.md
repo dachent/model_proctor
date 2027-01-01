@@ -19,7 +19,7 @@
 
 - **(a) Integration into main:** whether `integration/s4` goes into `main` at all — `main` carries the released tree, which has none of these repairs.
 - **(b) The merge exception:** an exception you give passes the bar for two reasons only, a path with no rule and work outside the scope. That loosens a gate on your word; it is the bar's one exception.
-- **(c) A reviewed false alarm:** one calibration control (ctl-6) answers "calibration record names no corpus" on `main`; the repaired record is not there yet, so the runner exits red for a reason already understood.
+- **(c) Nothing to decide any more:** the control ctl-6 could not run its healthy example, because the push scan took the checksums of three made-up samples for keys. The example now brings two samples of its own and needs no exception in the scan.
 - **(d) A rule conflict:** the plan allows a configured fallback model and also requires a dead model to fail the start-up check. Both cannot stand. Is a dead fallback model a stop or not? The code today refuses only when neither the model nor its fallback answers.
 
 **What is repaired first after the merge.** The third step of Stop: its step list names a word the stop itself refuses (`gov/upkeep.py:194` against `gov/stop.py:287-291`), so a stop that is not quiet after its second pass ends as given up, with a page that hides the real reason.
@@ -39,7 +39,7 @@ The details follow.
 | the pass | `recut-re-1..4` and `recut-rf-1` stand verbatim beside the register; the record names 229 parts — 181 enter from a PROVEN row, 48 stay open |
 | head | `b0fe53f0`, branch `step/S4-train9` |
 | shipped report | `NO GAPS, 68 pending: 63 lesson row(s), 37 row(s) of 5.1, 14 extra row(s), 144 #121 id(s) -- covered now 46, partly covered 58, named not checked 8, pending on a step 2, receipts 15 (15 void), read not cut 0, gaps 0` (exit 0) |
-| the part recount | `tools/recount_parts.py`: `{"parts": 246, "states": {"checked": 180, "named": 52, "void": 8, "remaining": 6}}` |
+| the part recount | a recount of the parts with the report's own rule (a script of the work folder, not in this repository): `{"parts": 246, "states": {"checked": 180, "named": 52, "void": 8, "remaining": 6}}` |
 
 Both numbers come from commands whose arguments are the plan, the issue contract and this tree; the second reads each part with the report's own rule (`_part_state`) and counts the answers.
 
@@ -111,7 +111,7 @@ Every open part, one line each, grouped as the disproof groups them. The reason 
 
 ## The controls, and the count that stands
 
-`seed_runner --all` at `33669eb3` (T-7's run, the only all-control run at a head that carries these repairs) reports **171 controls: 170 live, 1 inert** — `ctl-6-calibration-input-missing`. Its calibration record names no corpus and no corpus digest, so the check answers `calibration_corpus_unbound`; the frozen inert list is empty, so the runner answers `inert_unfrozen` and exits 1. The repaired record is not on `main` yet (decision c). This lane adds no control and changes no control's path beyond the recount tool, whose own control is seeded and twinned separately.
+`seed_runner --all` at `33669eb3` reported 171 controls: 170 live, 1 inert (`ctl-6-calibration-input-missing`, whose healthy example carried no calibration record). The example now carries its own two-sample record, measured over the shipped scan engine; the refused sample is a copy of a file already on the reviewed list, pinned by sha256. The control answers live.
 
 ## What the second pass changed, and what it did not
 
