@@ -313,12 +313,21 @@ class Cause(Kit):
         self.assertTrue([one for one in named if "cannot be read" in one],
                         "the row does not name the process it could not "
                         "identify: %s" % (named,))
+        report = None
         for _round in range(3):
-            self.tick_later(governor)
+            report = self.tick_later(governor)
         self.assertEqual(self.causes(), [],
                          "the episode was closed while a process whose "
                          "creation time cannot be read was still running: %s"
                          % (self.causes(),))
+        faults = [one for one in (report.stops or {}).get("faults") or ()
+                  if isinstance(one, dict)]
+        self.assertEqual([one.get("scope") for one in faults], [LANE],
+                         "a process nobody can identify is not a fault of the "
+                         "sweep: %s" % (report.stops,))
+        self.assertEqual(faults[0].get("code"), ifc.ADAPTER_UNKNOWN,
+                         "the fault carries no word the interfaces name: %s"
+                         % (faults[0],))
         runs[self.ROOT] = False
         for _round in range(3):
             self.tick_later(governor)
@@ -756,6 +765,59 @@ class SameSecond(Kit):
         self.assertNotIn("closed", self.conditions(governor),
                          "the condition closed while the cause stands: %s"
                          % (self.conditions(governor),))
+
+
+class RecoveryRead(Kit):
+    """A recovery read that failed is the sweep's own fault, named once a tick.
+
+    `_cause_standing` answers facts and the sweep read them as a boolean, so an
+    episode held open by a read that failed (or by a process nobody can
+    identify) stood there silently: no code, no episode, no fault
+    (`read-x-11d.md`, "This change" 3).
+    """
+
+    def test_a_failed_recovery_read_is_named_and_the_cause_survives_it(self):
+        """The queue read fails once; the fault says so and the episode stays open."""
+        governor = self.governor()
+        sid, _lease = self.lane_with_a_queue(governor)
+        governor.host.fake.ignore_cancel = True
+        self.cancel(governor)
+        body = self.tick_until(governor, passes=upkeep.STOP_LIMIT)
+        self.assertEqual(body.get("state"), "given_up", body)
+        self.assertEqual(len(self.pages(governor)), 1,
+                         "the stop did not page: %s" % (body.get("failures"),))
+        fake = governor.host.fake
+        fake.error = (50001, "the queue is unavailable")
+        fake.error_on = "prompts"
+        report = self.tick_later(governor)
+        stops = report.stops if isinstance(report.stops, dict) else {}
+        faults = [one for one in stops.get("faults") or ()
+                  if isinstance(one, dict)]
+        self.assertEqual([one.get("scope") for one in faults], [LANE],
+                         "a failed recovery read was named nowhere: %s"
+                         % (stops,))
+        self.assertIn(faults[0].get("code"), ifc.CODES,
+                      "the fault's code is not one the interfaces name: %s"
+                      % (faults[0],))
+        self.assertIn(sid, str(faults[0].get("detail")),
+                      "the fault does not say which session could not be read: "
+                      "%s" % (faults[0],))
+        self.assertEqual(self.causes(), [],
+                         "an episode was closed on a read that failed: %s"
+                         % (self.causes(),))
+        self.assertEqual(len(self.pages(governor)), 1,
+                         "the failed read paged the episode again: %s"
+                         % (self.pages(governor),))
+        # the read is healthy again and the work ends: the same episode closes
+        fake.finish(sid)
+        fake.finish(sid)
+        for _round in range(4):
+            self.tick_later(governor)
+            if self.causes():
+                break
+        self.assertEqual(len(self.causes()), 1,
+                         "the episode never closed on a healthy read: %s"
+                         % (self.causes(),))
 
 
 if __name__ == "__main__":

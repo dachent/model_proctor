@@ -617,6 +617,34 @@ def _episode_key(one):
     return "%s@%s" % (one["scope"], one["at"])
 
 
+#: The survivors nobody could read: a failed session read, a process (or a
+#: process table) that cannot be identified. An episode held open by one of
+#: these is the sweep's own fault, and is named once a tick.
+UNREAD_KINDS = ("read", "unreadable", "unreadable_row", "table")
+
+
+def _standing_fault(one, standing):
+    """One episode's fault when what holds it open is something nobody could read.
+
+    A failed read and an unidentifiable process keep the episode open, and that
+    is the sweep's fault, not the episode's: the code the interfaces close the
+    list on (the read's own when it has one), the episode, and the ledger's own
+    sentence for each such fact. What else stands — a busy turn, a queue — is
+    the episode's, and is not a fault.
+    """
+    facts = [fact for fact in standing or ()
+             if isinstance(fact, dict) and fact.get("kind") in UNREAD_KINDS]
+    if not facts:
+        return None
+    code = next((fact.get("code") for fact in facts
+                 if fact.get("code") in ifc.CODES), None) or ifc.ADAPTER_UNKNOWN
+    return {"scope": one["scope"],
+            "episode": one["body"].get("episode"),
+            "code": code,
+            "detail": "; ".join(
+                stop_module.describe(fact) for fact in facts)[:300]}
+
+
 def _cause_standing(body, reads, table):
     """What the row named still stands, as `stop.read_tree`'s facts; `[]` is quiet.
 
@@ -741,10 +769,14 @@ def stops(governor, report=None, at=None):
         try:
             body = dict(one["body"])
             body.pop("page", None)
-            if (_page_stood(governor, one["scope"], body)
-                    and not _cause_standing(one["body"], reads, table)):
-                causes_closed.append(_close_cause(governor, one, at))
-                continue
+            if _page_stood(governor, one["scope"], body):
+                standing = _cause_standing(one["body"], reads, table)
+                if not standing:
+                    causes_closed.append(_close_cause(governor, one, at))
+                    continue
+                unread = _standing_fault(one, standing)
+                if unread is not None:
+                    faults.append(unread)
             advanced.append(_page_unproven(governor, one["scope"], body, at,
                                            report))
         except Exception as exc:               # noqa: BLE001 - this episode's
