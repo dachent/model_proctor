@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """scope_gate — the owner's ruling, its directives, its Go and its scope text, at a start.
 
-AUT-3 and AUT-4 name four refusals at dispatch. This module is the one caller
+AUT-3 and AUT-4 name five refusals at dispatch. This module is the one caller
 `closure_scope`'s dispatch rules have in the governor, and
 `gov/dispatch._one_target` calls it once, after the readiness verdict and before
 anything is leased:
@@ -11,6 +11,11 @@ anything is leased:
   * **an untracked "Go"** — the ticket's own text carries a GO the register does
     not back: `go_untracked` (AUT-3, 5.1 #53);
   * **the owner's hold** — a "do not start <key>" line on the ticket: `go_held`;
+  * **a declared path outside the ruled scope** — the item's accepted plan
+    declares the paths it will change (its `SCOPE:` lines) and one of them is
+    not inside the owner's newest scope ruling: `scope_outside` (AUT-4 R11, 5.1
+    #24), and `scope_ruling_missing` for a declared item the owner ruled no
+    scope about — the gate's own comparison, the same call the merge bar makes;
   * **a scope text changed after its approval** — `docs/g0/scopes/<id>.md` at the
     target's own base ref no longer hashes to the G0 pin's digest:
     `scope_changed` (AUT-2's "a scope changed after the G0 manifest is not
@@ -31,12 +36,17 @@ repository is not judged by this pin: its documents are not there, and a pin
 states nothing about them. The twelve reads happen once per base per tick (the
 tick's own `cache`), not once per target.
 
-**What this gate cannot read it does not judge.** The item's change set has no
-reader before a start — the ticket, the plan body, the target and the governor's
-configuration carry no paths, and the frozen `CodeHost` states no diff (its
-`compare` gives ahead/behind only) — so the outside-the-scope direction is not
-answered here. It belongs to the merge bar, which holds the PR's `changed_paths`
-and calls `closure_scope.dispatch_verdict` with them.
+**What this gate cannot read it does not judge, and one thing it can.** The item's
+**change set** has no reader before a start — no diff and no branch content exists
+yet, and the frozen `CodeHost` states no diff (its `compare` gives ahead/behind
+only) — so what the item will *actually* change stays the merge bar's question,
+which holds the PR's `changed_paths` and calls `closure_scope.dispatch_verdict`
+with them. What an item **declares** is a fact of the start: its accepted plan's
+text carries the paths it says it will change (`SCOPE:` lines, the owner's own
+label), and those are compared with the owner's ruled paths by that same
+`dispatch_verdict`. An item that declares nothing is not compared — there is
+nothing outside to find — it starts as it did before this rule, and the tick's
+report names it (`scope_undeclared`).
 
 Stdlib only, Python 3.10.
 """
@@ -63,6 +73,9 @@ SCOPE_CHANGED = "scope_changed"
 #: ruling's own code (a scope approval that is missing), never a new one.
 SCOPE_UNPINNED = "scope_ruling_missing"
 SCOPE_UNREAD = "scope_unread"
+#: An item that declares no path: not a refusal (nothing was found outside) but
+#: the fact that the ruled scope was not compared with anything (AUT-4#2).
+SCOPE_UNDECLARED = "scope_undeclared"
 
 
 class GateRefused(RuntimeError):
@@ -324,6 +337,102 @@ def _refused(target, code, detail, subject):
             "detail": "the scope gate refused it: %s" % (detail,)}
 
 
+# -- what the item declares (AUT-4 R11) -----------------------------------
+
+def _declared_paths(text, ticket):
+    """The paths a plan declares: its `SCOPE:` lines, the owner's own label.
+
+    The parse is `owner_lines`'s and `closure_scope`'s — the two the owner's
+    ruling is read with (`closure_scope.ruled_scope`) — so a plan and a ruling
+    cannot disagree about what a `SCOPE:` line says. A line that names another
+    ticket is not this item's declaration.
+    """
+    import closure_scope
+    import owner_lines
+    values = [act.value for act in owner_lines.acts_in_text(text, whole=False)
+              if act.kind == "SCOPE"
+              and (act.ticket is None or str(act.ticket) == str(ticket))]
+    if not values:
+        # the emphasised label (`**SCOPE:**`) the acts reader skips and the
+        # ruling's own reader keeps
+        values = closure_scope.scope_from_text(text)
+    out = []
+    for value in values:
+        out.extend(owner_lines.scope_paths(value))
+    return out
+
+
+def _plan_text(governor, ticket):
+    """(text, why): the item's accepted plan text, or None and why it is not one.
+
+    "Accepted" is the ledger's own answer: the home's text must hash to the
+    digest `plan_home.current` holds for the ticket, which is the text
+    `plan_publish.dispatchable` binds the start to. A home that cannot be read,
+    a home with no text, and a text that is not the current plan all declare
+    nothing here — each names its why, and the plan gate is what refuses the
+    start itself, by its own code.
+    """
+    import plan_home
+    try:
+        raw = governor.tracker.read_plan(ticket)
+    except Exception as exc:                   # noqa: BLE001 - named, not judged
+        return (None, "the plan home cannot be read (%s: %s), so the paths the "
+                      "item declares are not compared with the ruled scope"
+                % (getattr(exc, "code", None) or type(exc).__name__,
+                   str(getattr(exc, "detail", None) or exc)[:160]))
+    body = getattr(raw, "body", None)
+    if not isinstance(body, str) or not body.strip():
+        return (None, "the plan home holds no text for %s, so the item declares "
+                      "no path" % (ticket,))
+    try:
+        current = plan_home.current(governor.store().connection(), ticket) or {}
+    except Exception as exc:                   # noqa: BLE001 - named, not judged
+        return (None, "the ledger's current plan cannot be read (%s), so the "
+                      "home's text is not shown to be the accepted one"
+                % (type(exc).__name__,))
+    if not current.get("digest") \
+            or plan_home.digest_of(body) != current.get("digest"):
+        return (None, "the home's text is not the plan the ledger holds current "
+                      "for %s, so its SCOPE: lines are not the accepted item's"
+                % (ticket,))
+    return (body, "")
+
+
+def _accepted_plan(governor, ticket, cache):
+    """`_plan_text` once per ticket per tick (the tick's own cache)."""
+    key = ("accepted_plan", ticket)
+    if isinstance(cache, dict) and key in cache:
+        return cache[key]
+    answer = _plan_text(governor, ticket)
+    if isinstance(cache, dict):
+        cache[key] = answer
+    return answer
+
+
+def _undeclared(report, target, ticket, why):
+    """Name an item that declares no path in the tick's own record (AUT-4#2).
+
+    One fact per target per tick, and no page: nothing was found outside, so the
+    owner has nothing to answer — the fact is that the ruled scope was not
+    compared with anything, and why.
+    """
+    fact = {"code": SCOPE_UNDECLARED, "subject": str(ticket),
+            "target": target.key,
+            "detail": why or ("the item declares no path, so the ruled scope of "
+                              "%s is not compared with it before the start"
+                              % (ticket,))}
+    named = getattr(report, "named", None)
+    if isinstance(named, list):
+        named.append(dict(fact))
+    facts = getattr(report, "dispatch", None)
+    if not isinstance(facts, dict):
+        facts = {}
+        report.dispatch = facts
+    dispatch_named = facts.setdefault("named", [])
+    if isinstance(dispatch_named, list):
+        dispatch_named.append(dict(fact))
+
+
 def check(governor, target, *, report=None, at=None, cache=None):
     """None when the item may start; the refusal dict (paged once) otherwise."""
     import closure_scope
@@ -390,6 +499,26 @@ def check(governor, target, *, report=None, at=None, cache=None):
         code, subject, detail = drift
         return _page(governor, target, code, subject, detail, report, at,
                      ticket=ticket)
+    # AUT-4#2 (R11, 5.1 #24): an item whose accepted plan declares the paths it
+    # will change, and declares one outside the owner's ruled scope, is not
+    # dispatched -- the run nobody would accept is not spent. The comparison is
+    # the gate's own (`closure_scope.dispatch_verdict`, the call the merge bar
+    # makes), so its `scope_outside` and its `scope_ruling_missing` are the
+    # codes. An item that declares nothing is not compared, and the report names
+    # it: nothing was found outside, there was nothing to look at.
+    text_of_plan, why = _accepted_plan(governor, ticket, cache)
+    paths = _declared_paths(text_of_plan, ticket) if text_of_plan else []
+    if paths:
+        try:
+            closure_scope.dispatch_verdict(register, ticket, scope_ruling=None,
+                                           changed=list(paths),
+                                           ticket_text=text)
+        except closure_scope.ScopeRefused as exc:
+            code = getattr(exc, "code", None) or ifc.SCHEMA_REFUSED
+            return _page(governor, target, code, ticket,
+                         getattr(exc, "detail", None) or str(exc), report, at)
+    elif report is not None:
+        _undeclared(report, target, ticket, why)
     return None
 
 
