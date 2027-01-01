@@ -151,6 +151,9 @@ class Hook:
         self._merged_from = {}
         self._merged_through = {}
         self._landed = set()
+        #: r1: the pages this tick could not deliver, named in the tick's report
+        #: with the code the page path refused (a page is not silence).
+        self.pages_refused = []
         self.last = {}
 
     # -- the one state file, both bodies ----------------------------------
@@ -399,6 +402,7 @@ class Hook:
                                                     str(exc)[:800])}
         finally:
             self.at = None
+        self._flush_pages(out, report)
         if self.state_path:
             self._save(getattr(self, "_reader", None))
         self.last = out
@@ -635,9 +639,7 @@ class Hook:
                 self._note_read_refused(base, exc)
                 continue
             reasons.extend(train_module.outside_train(
-                landed, rows,
-                page=lambda reason: self._page(
-                    reason, "outside_train:%s" % reason.subject)))
+                landed, rows, page=self._page))
             # every row compared and its pages queued: only now does the
             # watermark move, and it is compared as a time, not as text
             stamps = [hosts_module.stamp(getattr(one, "merged_at", ""))
@@ -654,8 +656,7 @@ class Hook:
         self._page(refusal.make(
             "adapter_unknown", base,
             "the merged side of %r was not read (%s)" % (base,
-                                                        type(exc).__name__)),
-            "outside_train:unreadable:%s" % (base,))
+                                                        type(exc).__name__)))
 
     def _open(self, base):
         listed, why = self._listed(base)
@@ -936,8 +937,7 @@ class Hook:
                     "merged_head_differs", str(number),
                     "merged at %s; the evaluated head was %s"
                     % (merged_head[:12], head[:12]))
-                self._page(reason, "merged_head_differs:%s:%s"
-                           % (number, merged_head))
+                self._page(reason)
                 out.append({"number": int(number), "state": state,
                             "code": reason.code, "head": merged_head})
                 continue
@@ -1292,8 +1292,7 @@ class Hook:
         if answer.state == "revoke_failed":
             self._queue_revoke(number, head, code)
             self._page(refusal.make("revoke_failed", str(number),
-                                    "the host did not show it gone: retried"),
-                       "revoke_failed:%s:%s" % (number, head))
+                                    "the host did not show it gone: retried"))
         else:
             # it landed (or was moot: a later approval of ours stands): the
             # queue holds no copy of this withdrawal any more
@@ -1345,8 +1344,24 @@ class Hook:
             key = "%s:%d" % (key, episode)
         try:
             return self.page(reason, key)
-        except Exception:                          # noqa: BLE001 - the page's own
+        except Exception as exc:                   # noqa: BLE001 - named, not lost
+            # r1: a page that could not be delivered is not silence. The tick's
+            # own report names it, with the code the page path refused, so the
+            # condition that asked for it is never hidden behind a swallow.
+            self.pages_refused = list(getattr(self, "pages_refused", [])) + [{
+                "call": "page",
+                "code": getattr(exc, "code", None) or type(exc).__name__,
+                "detail": str(exc)[:300],
+                "key": key}]
             return None
+
+    def _flush_pages(self, out, report):
+        """Carry the pages this tick could not deliver into its own report."""
+        if not getattr(self, "pages_refused", None):
+            return
+        out["pages_refused"] = list(self.pages_refused)
+        if report is not None:
+            report.named.extend(dict(one) for one in self.pages_refused)
 
     def _outcome_path(self):
         if not self.state_path:

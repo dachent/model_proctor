@@ -322,7 +322,9 @@ class MergedSide(gov_kit.GovCase):
     def hook(self, host, base, state_root, sink):
         config = {"bar": {"account": "acct-gov", "bases": [], "refs": [],
                           "train": {"branch": base, "app": "svc-bvh-gov",
-                                    "remote": "r", "work": "w",
+                                    "remote": "r",
+                                    "work": os.path.join(str(state_root),
+                                                         "train-work"),
                                     "run_cmd": "python -c pass",
                                     "land": False}}}
         return bar_hook.build(json.loads(json.dumps(config)), host=host,
@@ -387,13 +389,23 @@ class MergedSide(gov_kit.GovCase):
              for one in (first["train"] or {}).get("outside_train") or ()],
             [str(number)], "the train's own answer carries it too")
         self.assertEqual(len(sink.keys), 1, sink.keys)
-        self.assertTrue(sink.keys[0].startswith("outside_train:"), sink.keys)
+        # r1: this page used to carry a stem (`outside_train:<n>`) the real
+        # writer refuses; it now carries the gov/ key, and the stem still names
+        # the condition inside it
+        self.assertTrue(sink.keys[0].startswith(
+            "bvh:page:bar:outside_train_merge:"), sink.keys)
         # the watermark is a fact of the state file: a second tick reads from it
         again = self.hook(host, base, state_root, sink)
         second = again.tick(now=self.moment("2026-12-27T01:00:00Z"))
         self.assertEqual(self.lined(second), [str(number)],
                          "the row is read again from the inclusive bound")
         self.assertEqual(len(sink.keys), 1, "and it is never a second page")
+        # r1: the page's key is the gov/ one -- a `bvh:` intent id built from
+        # the reason (`_page_key`), so the writer accepts it; the stem
+        # `outside_train` still names the condition, and the PR it is about
+        # travels in the digest
+        self.assertTrue(sink.keys[0].startswith(
+            "bvh:page:bar:outside_train_merge:"), sink.keys)
 
     def test_github(self):
         self.one_dialect("github")
@@ -476,7 +488,7 @@ class MergedSide(gov_kit.GovCase):
         self.assertEqual(reads, [], "a closed row cost a pr_state read")
 
     def report(self, state_root, folder, batches, name="train-report"):
-        """The train's own record: a marker with exit 0 and a report with `batches`."""
+        """The run's marker and its printed report: what the tick was left with."""
         path = os.path.join(folder, "%s-%d.json" % (name, len(os.listdir(folder))))
         Path(path).write_text(json.dumps(
             {"state": "done", "batches": batches, "landed": []}),
@@ -485,10 +497,25 @@ class MergedSide(gov_kit.GovCase):
             {"pid": 0, "created_at": None, "started_at": 0, "timeout_s": 0,
              "exit_code": 0, "report": path, "stderr": ""}), encoding="utf-8")
 
-    def land(self, state_root, numbers, folder):
-        self.report(state_root, folder,
-                    [{"state": "landed", "merges": [{"number": number}
-                                                    for number in numbers]}])
+    def land(self, state_root, base, numbers, folder):
+        """One landed batch, as the train writes it: a record, and the run's marker.
+
+        LED-4: the record is the evidence, so the fixture writes what the train
+        writes -- `merge_train.RecordStore`, in the folder the shipped command
+        writes it to (`<work>/records`), with the fields the landing sets. The
+        printed report this run left says nothing landed: a report alone must not
+        be a landing here either.
+        """
+        import merge_train as merge_train_module
+        store = merge_train_module.RecordStore(
+            Path(state_root) / "train-work" / "records")
+        store.begin({
+            "batch": 1, "base_ref": base, "base_sha": None, "state": "landed",
+            "landed": True, "void": False, "dry_run": False,
+            "merges": [{"number": number} for number in numbers],
+            "would_merge": list(numbers), "composed_sha": None,
+            "composed_tree": None, "readback": {"on_base": True}})
+        self.report(state_root, folder, [])
 
     def test_a_batch_that_landed_nothing_does_not_claim_its_candidates(self):
         """`merges: []` is the record's own answer: its candidates are not it."""
@@ -514,13 +541,13 @@ class MergedSide(gov_kit.GovCase):
         sink = Sink(os.path.join(folder, "pages.json"))
         hook = self.hook(host, base, state_root, sink)
         hook._merged_from[base] = host_module.iso_at("2026-12-01T00:00:00Z")
-        self.land(state_root, [five], folder)
+        self.land(state_root, base, [five], folder)
         out = hook.tick(now=self.moment("2026-12-03T00:00:00Z"))
         self.assertEqual(self.lined(out), [])
         # a second batch in another process: the state file carries the first
         other = self.hook(host, base, state_root, sink)
         six = self.merge(state, base, "2026-12-04T00:00:00Z")
-        self.land(state_root, [six], folder)
+        self.land(state_root, base, [six], folder)
         out = other.tick(now=self.moment("2026-12-05T00:00:00Z"))
         self.assertEqual(self.lined(out), [], "a landed merge read as outside")
         # a merge by hand, between the batches, is the one page
@@ -546,7 +573,7 @@ class MergedSide(gov_kit.GovCase):
         sink = Sink(os.path.join(folder, "pages.json"))
         hook = self.hook(host, base, state_root, sink)
         hook._merged_from[base] = host_module.iso_at("2026-12-01T00:00:00Z")
-        self.land(state_root, [five], folder)
+        self.land(state_root, base, [five], folder)
         hook.tick(now=self.moment("2026-12-03T00:00:00Z"))
         self.assertEqual(hook._landed, {five},
                          "the batch's record named a merge and it was not kept")
@@ -558,6 +585,29 @@ class MergedSide(gov_kit.GovCase):
         after.tick(now=self.moment("2026-12-03T01:00:00Z"))
         self.assertIn(five, after._landed,
                       "a restarted governor did not read the landed fact back")
+
+    def test_a_landing_printed_only_in_a_report_lands_nothing(self):
+        """r1: the report is not the evidence -- a printed landing is no landing.
+
+        The run below left a report whose batch says `landed` and names a merge,
+        and no batch record on disk. Before LED-4 the report was read and that
+        merge was kept; now the record is the only evidence, so nothing is kept
+        and the merge the report claims is read as one outside the train.
+        """
+        state, host, base = self.world("github")
+        number = self.merge(state, base, "2026-12-28T00:00:00Z")
+        folder, state_root = self.root()
+        sink = Sink(os.path.join(folder, "pages.json"))
+        hook = self.hook(host, base, state_root, sink)
+        hook._merged_from[base] = host_module.iso_at("2026-12-01T00:00:00Z")
+        self.report(state_root, folder,
+                    [{"state": "landed", "merges": [{"number": number}]}])
+        out = hook.tick(now=self.moment("2026-12-27T00:00:00Z"))
+        self.assertEqual(hook._landed, set(),
+                         "a landing printed only in a report was kept: %r"
+                         % (hook._landed,))
+        self.assertEqual(self.lined(out), [str(number)],
+                         "the merge the report claimed is not read as outside")
 
     def test_a_kill_between_the_page_and_the_save_loses_nothing(self):
         """Point 5: the watermark moves after the pages, and the key is stable."""
