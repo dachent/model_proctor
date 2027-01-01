@@ -26,13 +26,24 @@ if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
 
 import test_survivors_tree as tree_tests  # noqa: E402
+from gov_kit import GovCase  # noqa: E402
 
 LANE = tree_tests.LANE
 PARENT = "session_lane"
 SID = "session_helper"
 
 
-class Base(tree_tests.Base):
+class Base(GovCase):
+    """The tree file's own steps, bound by name (no base outside this file)."""
+
+    add = tree_tests.Base.add
+    lease = tree_tests.Base.lease
+    until_closed = tree_tests.Base.until_closed
+    cancel = tree_tests.Base.cancel
+    answer = tree_tests.Base.answer
+    stop_row = tree_tests.Base.stop_row
+    stop_rows = tree_tests.Base.stop_rows
+
     def lane_with_background(self, governor, *, turn=False, queued=False,
                              sid=SID):
         """The lane's session, and a child session under it doing the work.
