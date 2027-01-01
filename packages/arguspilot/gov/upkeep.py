@@ -723,9 +723,9 @@ def stops(governor, report=None, at=None):
     ordinary clear step.
 
     Each owed episode is its own: a fault in one — a page the writer cannot
-    build, a stored row nothing can read — is named in `faults` and the sweep
-    goes on with the next, so one episode's fault never costs another its owed
-    page.
+    build, a read that failed, a process nobody can identify — is named in
+    `faults` and the sweep goes on with the next, so one episode's fault never
+    costs another its owed page.
 
     Known and accepted: new work in the same session keeps the old episode's
     condition open until the session is quiet once.
