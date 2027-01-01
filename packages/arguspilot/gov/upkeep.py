@@ -703,6 +703,7 @@ def stops(governor, report=None, at=None):
     condition open until the session is quiet once.
     """
     import json
+    at = at or governor.now()
     conn = governor.store().connection()
     latest = {}
     for row in conn.execute(
@@ -715,18 +716,23 @@ def stops(governor, report=None, at=None):
     open_scopes = sorted(scope for scope, body in latest.items()
                          if isinstance(body, dict)
                          and body.get("state") == "open")
-    advanced = []
+    advanced, asked = [], set()
     for scope in open_scopes:
         body = latest.get(scope) or {}
-        advanced.append(stop_lane(
-            governor, scope, at=at, report=report,
-            why=body.get("why") or "", episode=body.get("episode")))
+        one = stop_lane(governor, scope, at=at, report=report,
+                        why=body.get("why") or "", episode=body.get("episode"))
+        advanced.append(one)
+        if one.get("state") == "given_up":
+            # this tick's own pass has just asked for this episode's page: one
+            # attempt a tick, never two — the run's own record, not the clock
+            asked.add(_episode_key(dict(one, at=at)))
     closed = _closed_causes(conn)
     causes_closed, faults = [], []
-    # the pass that gave up this same tick has just tried its page (one attempt
-    # a tick, never two), and an episode whose cause already ended is done
+    # an episode whose cause already ended is done, and one this tick's pass has
+    # just paged is not asked again
     owed = [one for one in _unproven_episodes(conn)
-            if _episode_key(one) not in closed and one["at"] != at]
+            if _episode_key(one) not in closed
+            and _episode_key(one) not in asked]
     # one tick's reads, however many episodes name them: each session once, the
     # process table once
     reads = stop_module.Reads(getattr(governor, "host", None))

@@ -85,6 +85,24 @@ class Base(GovCase):
             "entity_id=? ORDER BY seq DESC LIMIT 1", (scope,)).fetchone()
         return json.loads(row[0]) if row is not None else None
 
+    def stop_at(self, governor, scope=LANE):
+        """The newest stop row's own time: the episode's key's other half."""
+        row = self.conn.execute(
+            "SELECT at FROM events WHERE entity_type='stop' AND entity_id=? "
+            "ORDER BY seq DESC LIMIT 1", (scope,)).fetchone()
+        return row[0] if row is not None else None
+
+    def conditions(self, governor, code="stop_unproven"):
+        """The page conditions' states, oldest first."""
+        out = []
+        for row in self.conn.execute(
+                "SELECT entity_id, payload FROM events WHERE "
+                "entity_type='page_condition' ORDER BY seq").fetchall():
+            if not str(row["entity_id"]).startswith(code + ":"):
+                continue
+            out.append(json.loads(row["payload"]).get("state"))
+        return out
+
     def tick_until(self, governor, passes, seconds=120.0, scope=LANE):
         """Tick until the stop has taken `passes` steps; bounded by time."""
         deadline = time.monotonic() + seconds
@@ -689,6 +707,55 @@ class Standing(Kit):
         self.assertEqual(len(self.causes()), 1,
                          "an episode whose page stood at its second occurrence "
                          "was never closed: %s" % (self.causes(),))
+
+
+class SameSecond(Kit):
+    """The tick's own run remembers its page, never the clock.
+
+    "Already tried this tick" was read off a stored timestamp, and a later tick
+    carrying the same UTC second is a different tick: the episode was skipped,
+    the ordinary clear closed its condition, and the next reading opened the
+    next occurrence and sent a second comment for one episode
+    (`read-x-11d.md`, "This change" 2).
+    """
+
+    def test_a_tick_sharing_the_give_up_s_second_is_a_tick_of_its_own(self):
+        """The next tick is at the give-up's own second: one page, one condition."""
+        governor = self.governor()
+        self.lane_with_a_queue(governor)
+        governor.host.fake.ignore_cancel = True
+        self.cancel(governor)
+        body = self.tick_until(governor, passes=upkeep.STOP_LIMIT)
+        self.assertEqual(body.get("state"), "given_up", body)
+        self.assertEqual(len(self.pages(governor)), 1,
+                         "the stop did not page: %s" % (body.get("failures"),))
+        self.assertEqual(self.conditions(governor), ["open"],
+                         "the page's condition is not open: %s"
+                         % (self.conditions(governor),))
+        second = self.stop_at(governor)
+        self.assertTrue(second, "the stop's own row carries no time")
+        clock = governor._clock
+        governor._clock = lambda at=None: second
+        try:
+            self.tick(governor)
+        finally:
+            governor._clock = clock
+        self.assertNotIn("closed", self.conditions(governor),
+                         "a second tick in the give-up's own second closed the "
+                         "condition its page stands for: %s"
+                         % (self.conditions(governor),))
+        self.assertEqual(len(self.pages(governor)), 1,
+                         "a second tick in the give-up's own second paged again: "
+                         "%s" % (self.pages(governor),))
+        # the ticks after it, at times of their own
+        for _round in range(2):
+            self.tick_later(governor)
+        self.assertEqual(len(self.pages(governor)), 1,
+                         "one episode was paged twice: %s"
+                         % (self.pages(governor),))
+        self.assertNotIn("closed", self.conditions(governor),
+                         "the condition closed while the cause stands: %s"
+                         % (self.conditions(governor),))
 
 
 if __name__ == "__main__":
