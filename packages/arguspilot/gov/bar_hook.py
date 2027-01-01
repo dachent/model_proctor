@@ -65,12 +65,18 @@ _SCOPE_CODES = {
 }
 
 
-def _page_key(reason):
-    """The page's key is a `bvh:` intent id, as `pages.page` requires."""
+def _page_key(code, thing):
+    """A page's key: the condition, the thing it is about, and nothing else.
+
+    `pages.page` hands this to `RemoteWriter.begin`, which refuses anything that
+    is not a `bvh:` intent id (INTENT_KEY_REQUIRED). The diagnostic text is not
+    part of it: the same failure described by an exit code read from a handle and
+    by the report's own inferred verdict is one condition about one thing, and it
+    must be one page (decision D).
+    """
     import hashlib
-    digest = hashlib.sha256(("%s|%s|%s" % (reason.code, reason.subject,
-                                           reason.detail)).encode("utf-8"))
-    return "bvh:page:bar:%s:%s" % (reason.code, digest.hexdigest()[:16])
+    digest = hashlib.sha256(("%s|%s" % (code, thing)).encode("utf-8"))
+    return "bvh:page:bar:%s:%s" % (code, digest.hexdigest()[:16])
 
 
 class HookRefused(RuntimeError):
@@ -177,24 +183,37 @@ class Hook:
         return reader
 
     # -- K1: the episode a bar page belongs to -----------------------------
-    def _episode(self, code):
-        """1 + the times this code's condition was cured (from the ledger)."""
-        return 1 + self._clears(code)
+    def _episode(self, code, thing=None):
+        """1 + the times this condition was cured (from the ledger).
 
-    def _clears(self, code):
+        Decision D: a page the bar builds counts its episode per condition **and**
+        thing, so one thing's cure is not every page of that code. The drift's
+        own reader asks by code alone (its keys carry their own occurrence), and
+        keeps the code's count.
+        """
+        return 1 + self._clears(code, thing)
+
+    def _clears(self, code, thing=None):
         if self.conn is None:
             return 0
         try:
+            if thing is None:
+                return int(self.conn.execute(
+                    "SELECT COUNT(*) FROM events WHERE entity_type='bar_drift' "
+                    "AND json_extract(payload, '$.code')=? AND "
+                    "json_extract(payload, '$.state')='cleared'",
+                    (str(code),)).fetchone()[0])
             return int(self.conn.execute(
                 "SELECT COUNT(*) FROM events WHERE entity_type='bar_drift' "
                 "AND json_extract(payload, '$.code')=? AND "
+                "json_extract(payload, '$.subject')=? AND "
                 "json_extract(payload, '$.state')='cleared'",
-                (str(code),)).fetchone()[0])
+                (str(code), str(thing))).fetchone()[0])
         except Exception:                          # noqa: BLE001 - no count, one episode
             return 0
 
     def _clear(self, code, subject):
-        """One record: this condition was cured (the episode is over)."""
+        """One record: this condition about this thing was cured."""
         if self.conn is None or self.ledger is None:
             return None
         entity = "%s|%s" % (code, subject)
@@ -203,7 +222,8 @@ class Hook:
             revision = self.ledger.current_revision(self.conn, "bar_drift",
                                                     entity)
             body = {"code": str(code), "subject": str(subject),
-                    "state": "cleared", "episode": self._episode(code)}
+                    "state": "cleared", "episode": self._episode(code,
+                                                                 subject)}
             self.ledger.append(self.conn, ifc.Event(
                 event_id="bar_drift:%s:cleared:%d" % (entity, revision + 1),
                 kind="state", entity_type="bar_drift", entity_id=entity,
@@ -323,6 +343,7 @@ class Hook:
                "refused": None, "prs_unread": None, "train": None,
                "merged": [], "merged_outside": [], "expiry": None,
                "reliance_revoked": []}
+        self._paged = []                           # one tick sees its own pages
         try:
             reader = self.reader()
             # MRG-4: the register ends every grant past its expiry, once a tick,
@@ -403,6 +424,11 @@ class Hook:
                 seen_now.add((str(reason.code), str(reason.subject)))
             for number, head, code in self.pending_revokes:
                 seen_now.add((str(code), str(number)))
+            # decision D: every path that pages reports itself as seen, with the
+            # thing its page named -- a path that only paged was never cured, so
+            # a returned condition stayed silent
+            for code, subject in getattr(self, "_paged", ()) or ():
+                seen_now.add((str(code), str(subject)))
             for code, subject in getattr(self, "_seen", []) or []:
                 if (code, subject) not in seen_now:
                     self._clear(code, subject)
@@ -510,7 +536,8 @@ class Hook:
                 name = {"timeout": "train_timeout", "failed": "train_failed"}.get(
                     state, "adapter_unknown")
                 failure = refusal.make(name, branch, why)
-                self._page(failure)
+                self._page(failure, thing=train_module.failure_thing(
+                    branch, report, folder))
             # decision B: what landed is saved and its page stands (or was
             # refused and named in the tick's report) -- only then the marker
             # goes, and a kill before this line repeats the step with the same
@@ -527,7 +554,8 @@ class Hook:
             name = {"timeout": "train_timeout", "failed": "train_failed"}.get(
                 state, "adapter_unknown")
             reason = refusal.make(name, branch, why)
-            self._page(reason)
+            self._page(reason, thing=train_module.failure_thing(
+                branch, report, folder))
             answer = {"refused": reason.as_dict(), "batches": [], "landed": [],
                       "pages": [reason.as_dict()], "exit": code}
             if isinstance(report, dict):
@@ -995,7 +1023,9 @@ class Hook:
                     "merged_head_differs", str(number),
                     "merged at %s; the evaluated head was %s"
                     % (merged_head[:12], head[:12]))
-                self._page(reason)
+                # decision D: the thing is the pull request and the head it was
+                # merged at -- never the sentence that describes the difference
+                self._page(reason, thing="%s@%s" % (number, merged_head[:12]))
                 out.append({"number": int(number), "state": state,
                             "code": reason.code, "head": merged_head})
                 continue
@@ -1349,6 +1379,8 @@ class Hook:
         entry.setdefault("stale_revoked", []).append(answer.as_dict())
         if answer.state == "revoke_failed":
             self._queue_revoke(number, head, code)
+            # decision D: the withdrawal is one condition of the pull request, so
+            # two heads of it are one identity and a refusal names it once
             self._page(refusal.make("revoke_failed", str(number),
                                     "the host did not show it gone: retried"))
         else:
@@ -1386,20 +1418,25 @@ class Hook:
             if not (int(one[0]) == int(number)
                     and str(one[1] or "") == str(head or ""))]
 
-    def _page(self, reason, key=None):
+    def _page(self, reason, key=None, thing=None):
+        """One page for one condition about one thing; its episode makes it new.
+
+        Decision D: a page's identity is the condition, the thing it is about (a
+        PR number with its head, a base, or a run) and the episode it stands at --
+        never the diagnostic text. Every path that pages reports itself as seen,
+        so a cure is noticed and a return is a new page.
+        """
         if self.page is None:
             return None
-        # LED-4 (the reader's point 5): a page's key is a `bvh:` intent id, as
-        # every other page path in gov/ builds it. `pages.page` hands it to
-        # `RemoteWriter.begin`, which refuses anything else (INTENT_KEY_REQUIRED)
-        # -- and the refusal was swallowed below, so the owner was never told the
-        # train had failed.
-        key = key or _page_key(reason)
+        thing = str(thing if thing is not None else getattr(reason, "subject", ""))
+        code = getattr(reason, "code", "") or ""
         # K1: the key carries the episode, so a failure that was cured and comes
         # back is another page (the first episode keeps the old key)
-        episode = self._episode(getattr(reason, "code", "") or "")
+        key = key or _page_key(code, thing)
+        episode = self._episode(code, thing)
         if episode not in (None, 1, "1"):
             key = "%s:%d" % (key, episode)
+        self._paged_seen(code, thing)
         try:
             return self.page(reason, key)
         except Exception as exc:                   # noqa: BLE001 - named, not lost
@@ -1413,13 +1450,30 @@ class Hook:
                 "key": key}]
             return None
 
+    def _paged_seen(self, code, thing):
+        """This tick saw the condition: a cure is what a later return is measured by."""
+        rows = getattr(self, "_paged", None)
+        if not isinstance(rows, list):
+            rows = []
+        if (code, thing) not in rows:
+            rows.append((code, thing))
+        self._paged = rows
+
     def _flush_pages(self, out, report):
         """Carry the pages this tick could not deliver into its own report."""
         if not getattr(self, "pages_refused", None):
             return
-        out["pages_refused"] = list(self.pages_refused)
+        # decision D: one refused page is named once per tick -- two pending
+        # heads of one PR reached one identity and were named twice
+        named, seen = [], set()
+        for one in self.pages_refused:
+            if str(one.get("key") or "") in seen:
+                continue
+            seen.add(str(one.get("key") or ""))
+            named.append(dict(one))
+        out["pages_refused"] = named
         if report is not None:
-            report.named.extend(dict(one) for one in self.pages_refused)
+            report.named.extend(dict(one) for one in named)
         self.pages_refused = []                    # one tick names its own only
 
     def _outcome_path(self):

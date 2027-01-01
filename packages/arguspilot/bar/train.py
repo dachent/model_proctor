@@ -451,6 +451,44 @@ def over(state_root):
     return isinstance(body, dict) and body.get("ended") is True
 
 
+def run_of(state_root):
+    """The run this folder's marker names: its process and the instant it began.
+
+    Decision D: a train's failure is about the **run** — two runs that fail are
+    two pages — and this is what names one run across ticks and restarts. It is
+    read from the marker, never from the diagnostic text.
+    """
+    try:
+        with open(os.path.join(state_root, RUN_NAME),
+                  encoding="utf-8-sig") as handle:
+            body = json.load(handle)
+    except (OSError, ValueError):
+        return ""
+    if not isinstance(body, dict):
+        return ""
+    pid, started = body.get("pid"), body.get("started_at")
+    if pid is None and started is None:
+        return ""
+    return "%s@%s" % (pid, started)
+
+
+def failure_thing(branch, report, state_root):
+    """What one ended run's failure is about: the run, or the base it never worked.
+
+    A refusal **before any work** — a lease another process holds — is one
+    condition of the base, and it stays one page until it is cured. Every other
+    failure is the run's own: two runs that fail are two pages, and the same run
+    read again — while it is still running past its limit, and after it ends — is
+    the same page. The reading is the run's own report and marker, never the
+    sentence that describes the failure, and never the exit code's provenance.
+    """
+    if isinstance(report, dict) and not (report.get("batches")
+                                         or report.get("records")):
+        return str(branch)
+    run = run_of(state_root)
+    return "%s@run:%s" % (branch, run) if run else str(branch)
+
+
 def forget(state_root):
     """The run's marker: removed only once the governor has saved what it read."""
     _drop(os.path.join(state_root, RUN_NAME))
