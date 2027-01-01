@@ -49,11 +49,13 @@ class Base(GovCase):
     """One lane with a session, its lease and its slot; a queue on request."""
 
     def lane_with_a_queue(self, governor, lane=LANE, sid=SID, queued=True,
-                          prefix="p"):
+                          prefix="p", text="the work of the lane"):
         """One live session for the lane, a running turn and a queued prompt.
 
         `prefix` names the fixture's prompt ids: a prompt id is the **host's**,
         not one session's, so two lanes' fixtures must not share one.
+        `text` is the work the running turn was given: its last line decides
+        whether the turn ends on a question (GOV-2).
         """
         governor.host.fake.add(sid, ">> " + lane, metadata={"bvh_lane": lane})
         lease = governor.leases().acquire(
@@ -67,8 +69,7 @@ class Base(GovCase):
         self.conn.commit()
         # host 2.10.1's own behaviour: a cancel starts the next queued prompt
         governor.host.fake.drop_queue_on_cancel = False
-        answer = governor.host.prompt(sid, "the work of the lane",
-                                      "%s-1" % prefix)
+        answer = governor.host.prompt(sid, text, "%s-1" % prefix)
         self.assertEqual(getattr(answer, "state", None), "done",
                          "the fixture's turn did not start: %s" % (answer,))
         if queued:
@@ -163,11 +164,14 @@ class Base(GovCase):
                    ruling="r-1", directive="d-1"):
         """The owner's directive for the ticket, as the register holds it.
 
-        The two rows are the register's own (`rulings`, `directives`, the
-        directive written back), the shape a governor that may wake the lane
-        would read: `gov/reasons.py::_new_input` records it as `directive:<id>`.
+        The rows are the register's own (`rulings`, `directives`, the directive
+        written back) and the directive's **ledger event** is written with them,
+        so its age is the row it came to be in (`gov/reasons.py::_input_seq`) and
+        not a fallback (X-15's hardening): `gov/reasons.py::_new_input` records
+        it as `directive:<id>`.
         """
         import hashlib
+        import ledger as ledger_module
         stamp = governor.now()
         self.conn.execute(
             "INSERT INTO rulings(id, kind, text, text_hash, source_id, "
@@ -180,6 +184,10 @@ class Base(GovCase):
             "VALUES(?, ?, ?, 'go', ?, ?, 'jira:comment:1')",
             (directive, ruling, ticket, stamp, stamp))
         self.conn.commit()
+        ledger_module.Ledger(conn=self.conn).append(self.conn, ifc.Event(
+            event_id="directive:%s:create:1" % directive, kind="ruling",
+            entity_type="directive", entity_id=directive, at=stamp,
+            ticket_key=ticket, payload={"source": "jira:comment:1"}), 0)
         return "directive:%s" % directive
 
 

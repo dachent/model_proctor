@@ -242,37 +242,51 @@ def stop_state(conn, scope):
     return body
 
 
-def stop_point(conn, sessions):
+def stop_point(governor, sessions):
     """The newest stop row that named one of these sessions, or None (GOV-4).
 
     A stop's row names the sessions it covered (`sessions_named`, the lane's
-    whole tree), so a session a row names is a session a stop took the work of.
-    The row's own ledger `seq` is the order it is read by, never a clock: what
-    a lane was owed **before** that row is the stop's to settle, and what was
-    recorded after it is new work. `state` travels with it (`open`, `closed`,
-    `given_up`) — every pass of an episode is a stop of that lane.
+    whole tree) and the work each was running when it began (`active`, read on
+    the episode's first pass). A session a row names is a session a stop took
+    the work of, so the row is the stop's own record of what it ended.
+
+    **One query, newest first**: the naming test runs in SQL
+    (`json_each` over `sessions_named`), so nothing but the matched row is
+    decoded and a history of thousands of stop rows costs the reader no Python
+    work (X-15's hardening). The row's own ledger `seq` is the order it is read
+    by, never a clock: what a lane was owed **before** that row is the stop's to
+    settle, and what came after it is new work. A malformed row raises: a read
+    that cannot tell what a stop named is held and named by its caller.
     """
     import json
-    names = {str(one) for one in (sessions or ()) if one}
+    conn = governor.store().connection()
+    names = [str(one) for one in (sessions or ()) if one]
     if not names:
         return None
-    found = None
-    for row in conn.execute(
-            "SELECT seq, id, at, payload FROM events WHERE entity_type=? "
-            "ORDER BY seq", (STOP_ENTITY,)).fetchall():
-        try:
-            body = json.loads(row["payload"] or "{}")
-        except ValueError:
-            continue
-        if not isinstance(body, dict):
-            continue
-        if not names & {str(one)
-                        for one in (body.get("sessions_named") or ())}:
-            continue
-        found = {"seq": int(row["seq"]), "event": row["id"], "at": row["at"],
-                 "state": body.get("state"), "episode": body.get("episode"),
-                 "scope": body.get("scope")}
-    return found
+    marks = ", ".join("?" for _one in names)
+    row = conn.execute(
+        "SELECT seq, id, at, payload FROM events WHERE entity_type=? AND "
+        "EXISTS (SELECT 1 FROM json_each(json_extract(events.payload, "
+        "'$.sessions_named')) AS one WHERE one.value IN (%s)) "
+        "ORDER BY seq DESC LIMIT 1" % marks,
+        tuple([STOP_ENTITY] + names)).fetchone()
+    if row is None:
+        return None
+    try:
+        body = json.loads(row["payload"] or "{}")
+    except ValueError:
+        body = {}
+    body = body if isinstance(body, dict) else {}
+    episode = str(body.get("episode") or "")
+    kind = ("cancel" if episode.startswith("cancel:") else
+            "hold" if episode.startswith("hold:") else "stop")
+    return {"seq": int(row["seq"]), "event": row["id"], "at": row["at"],
+            "state": body.get("state"), "episode": episode,
+            "scope": body.get("scope"), "kind": kind,
+            "sessions": [str(one) for one in (body.get("sessions_named") or ())
+                         if one],
+            "active": [one for one in (body.get("active") or ())
+                       if isinstance(one, dict)]}
 
 
 def stop_lane(governor, scope, at=None, why="", report=None, episode=None,
@@ -346,7 +360,7 @@ def stop_lane(governor, scope, at=None, why="", report=None, episode=None,
             host, sessions, observed=recorded(conn, sessions),
             kill_started=killer if tree_now else None,
             steps=(step,), wait_seconds=0.0,
-            deadline_s=STOP_DEADLINE_S)
+            deadline_s=STOP_DEADLINE_S, naming=passes_done == 0)
         quiet = bool(one.get("quiet"))
         failures = list(one.get("failures") or ())
         aborted = list(one.get("aborted") or ())
@@ -362,6 +376,11 @@ def stop_lane(governor, scope, at=None, why="", report=None, episode=None,
         survivors = list(one.get("survivors") or ())
         refusals = list(one.get("abort_refusals") or ())
     passes_done += 1
+    # the work the episode found on its first pass, carried by every later row
+    # of it: the turn a stop ended is that one, never one a later hand ends
+    active = one.get("named")
+    if active is None and same:
+        active = previous.get("active")
     # a refusal from an earlier pass of this episode still stands while its
     # prompt is still in the queue, so the episode keeps it (`_page_text`)
     if same:
@@ -375,6 +394,7 @@ def stop_lane(governor, scope, at=None, why="", report=None, episode=None,
             "why": why, "episode": episode, "passes": passes_done,
             "stepped": step, "sessions_named": [x["sid"] for x in sessions],
             "aborted": [_plain(one) for one in aborted],
+            "active": [_plain(one) for one in (active or ())],
             "readback": {sid: _plain(one) for sid, one in readback.items()},
             # the store's identities, as data: the spool's answer is a file, and
             # a ProcessIdentity is not JSON
