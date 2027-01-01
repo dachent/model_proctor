@@ -160,9 +160,11 @@ class Kit(Base):
 
     #: Two numbers no process on the machine has: the store recorded them, and
     #: the fixture's own reads answer for them, so the case is the governor's
-    #: rule and not a race with the operating system.
-    ROOT = 4104
-    CHILD = 4108
+    #: rule and not a race with the operating system. They sit at the top of the
+    #: range: the process table under them is the machine's own, and a small
+    #: number (4104) can be a real process there, with real children.
+    ROOT = 4294967280
+    CHILD = 4294967284
 
     def lane_quiet(self, governor, lane=LANE, sid=SID):
         """One live session of the lane with nothing running in it."""
