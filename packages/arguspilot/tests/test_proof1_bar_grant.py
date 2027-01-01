@@ -60,12 +60,8 @@ class Merge(unittest.TestCase):
         self.base = __import__("test_bar_approval").fake.BASE_REF
 
     def read(self):
-        """The bed's own read, with the bar's one refused reason: an unruled path."""
-        import refusal
-        read = self.bed.read()
-        reasons = (refusal.make("paths_unruled", PATH,
-                                "a T3 path no owner's ruling names"),)
-        return read._replace(reasons=reasons)
+        """The bed's own read: the host's pull request, run and rule as they are."""
+        return self.bed.read()
 
     def cfg(self, register=True, **over):
         import inventory
@@ -73,7 +69,7 @@ class Merge(unittest.TestCase):
             "inventory": inventory.read(self.bed.host, self.base),
             "agent_accounts": ("agent-bot",), "owner_accounts": ("owner-acct",),
             "governor_accounts": ("governor",), "accounts_given": True,
-            "contains": True, "diff_paths": (), "texts": (), "receipts": (),
+            "contains": True, "diff_paths": (PATH,), "texts": (), "receipts": (),
             "check_authors": {}, "rulings": (),
             "repository": self.repo, "bases": (self.base,),
         }
