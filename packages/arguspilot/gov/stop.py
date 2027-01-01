@@ -319,20 +319,31 @@ class Reads:
         return value
 
 
+def _read_failed(exc):
+    """A failed read: the ledger's sentence, and the code under its own name."""
+    return ("failed", f"{type(exc).__name__}: {exc}",
+            getattr(exc, "code", None) or type(exc).__name__)
+
+
 def _read_state(host, sid):
     """One session's state as the host's own answer says it.
 
     A failed read answers its **code** beside the text: the text is the ledger's
-    (`describe`), and a page may carry only the code (`gov/upkeep.py`).
+    (`describe`), and a page may carry only the code (`gov/upkeep.py`). Only the
+    **session** read may say the session is gone: a queue the host does not have
+    for a session it has just answered is a failed read, never an absent
+    session.
     """
     try:
         record = host.session(sid)
+    except Exception as exc:
+        if getattr(exc, "code", None) == ifc.KEY_LOOKUP_MISSING:
+            return ("gone",)
+        return _read_failed(exc)
+    try:
         queue = host.prompts(sid)
     except Exception as exc:
-        code = getattr(exc, "code", None) or type(exc).__name__
-        if code == ifc.KEY_LOOKUP_MISSING:
-            return ("gone",)
-        return ("failed", f"{type(exc).__name__}: {exc}", code)
+        return _read_failed(exc)
     return ("ok", record.activity, bool(getattr(queue, "active", None)),
             tuple(getattr(queue, "queued", ()) or ()))
 

@@ -507,5 +507,53 @@ class OneRead(Kit):
                          % (counts, report.stops))
 
 
+class MissingQueue(Kit):
+    """Only the session read may say the session is gone (`gov/stop.py:297`).
+
+    The two reads shared one missing-key handler, so a host that answered "no
+    such queue" for a session it had just described was read as a session that
+    is gone: the stop read the lane as quiet and closed it over a queue it never
+    saw (`read-x-11c.md`, the older defect; it also fed the closure).
+    """
+
+    def missing_queue(self, governor, sid):
+        """The host has the session and answers no such queue for it."""
+        real = governor.host.prompts
+
+        def prompts(one, **kwargs):
+            if one == sid:
+                raise ifc.InterfaceRefused("Host", "prompts",
+                                          ifc.KEY_LOOKUP_MISSING,
+                                          "no such queue")
+            return real(one, **kwargs)
+
+        governor.host.prompts = prompts
+        self.addCleanup(lambda: setattr(governor.host, "prompts", real))
+
+    def test_a_missing_queue_of_a_session_that_is_there_is_a_failed_read(self):
+        """The session answers; its queue does not. The stop is not quiet."""
+        governor = self.governor()
+        sid, _lease = self.lane_with_a_queue(governor)
+        governor.host.fake.ignore_cancel = True
+        self.missing_queue(governor, sid)
+        self.cancel(governor)
+        first = self.tick_until(governor, passes=1)
+        self.assertNotEqual(first.get("state"), "closed",
+                            "a missing queue was read as a session that is gone: "
+                            "%s" % (first,))
+        body = self.tick_until(governor, passes=upkeep.STOP_LIMIT)
+        self.assertEqual(body.get("state"), "given_up", body)
+        row = (body.get("readback") or {}).get(sid) or {}
+        self.assertEqual(row.get("read"), "failed", row)
+        self.assertEqual(row.get("code"), ifc.KEY_LOOKUP_MISSING, row)
+        pages = self.pages(governor)
+        self.assertEqual(len(pages), 1,
+                         "the unproven stop was paged %d times: %s"
+                         % (len(pages), body.get("failures")))
+        self.assertIn(ifc.KEY_LOOKUP_MISSING, self.text_of(pages[0]),
+                      "the page does not name the failed read's code: %s"
+                      % (self.text_of(pages[0]),))
+
+
 if __name__ == "__main__":
     unittest.main()
