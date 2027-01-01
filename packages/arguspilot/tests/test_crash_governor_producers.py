@@ -172,8 +172,11 @@ class BarWorld(kit.World):
             json.dumps(project, sort_keys=True).encode("utf-8")).hexdigest()
         body["repo_checkout"] = str(self.checkout_repo)
         body["page_ticket"] = mission_runner.BAR_TICKET
-        body["roster"] = []
-        body.pop("seats", None)
+        body["roster"] = ["fake/one"]
+        # a seat table, so the tick's roster read is the table's own and not the
+        # workstation's model catalog: the settle the restart makes is inside the
+        # dispatch, and a catalog nobody can read stops the tick before it
+        body["seats"] = kit.SEAT
         body["bar"] = {
             "account": "gh-app:%s" % platform_double.APP,
             "bases": [base_ref], "refs": [base_ref],
@@ -428,7 +431,7 @@ class Producers(unittest.TestCase):
                 return True
             return False
 
-        if not kit.wait_for(landed, 180):
+        if not kit.wait_for(landed, 90):
             note = world.finish(proc, timeout=60)
             raise AssertionError("the plan was not published: %s"
                                  % (json.dumps({"rc": note["returncode"],
@@ -443,7 +446,7 @@ class Producers(unittest.TestCase):
                        "receipt_at_kill": receipt, "killed": killed,
                        "objects": objects, "digest": digest}
 
-    def kill_on_the_host(self, world, kind, object_now, timeout=240):
+    def kill_on_the_host(self, world, kind, object_now, timeout=120):
         """Kill the child by its own pid, after the host holds the object.
 
         The window is the platform's: the file host saves the object and holds
