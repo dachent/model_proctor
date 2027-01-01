@@ -51,7 +51,6 @@ class Floor(unittest.TestCase):
                                                        items=ITEMS)
         finally:
             shutil.rmtree(root, ignore_errors=True)
-        self.assertTrue(passed, report)
         ticks = report["per_tick"]
         seen = report["dispatch"]
         self.assertEqual(len(ticks), TICKS, ticks)
@@ -65,6 +64,7 @@ class Floor(unittest.TestCase):
                 "and a cap of %s (%s)"
                 % (tick["tick"], tick["busy"], len(ran["started"]),
                    tick["ready"], tick["cap"], ran))
+        self.assertTrue(passed, report)
 
 
 if __name__ == "__main__":
