@@ -378,8 +378,39 @@ def _declared_paths(text, ticket):
             values.append(value)
     out = []
     for value in values:
-        out.extend(owner_lines.scope_paths(value))
+        out.extend(_kept_paths(value))
     return out
+
+
+def _masked(value):
+    """The value with every comma inside `{}` or `[]` replaced by `_MASK`.
+
+    A brace or bracket expression holds commas that belong to one name, not
+    separators between names: `docs/{a,b,c}.md` is one declaration.
+    """
+    out = []
+    depth = 0
+    for char in str(value or ""):
+        if char in "{[":
+            depth += 1
+        elif char in "}]" and depth:
+            depth -= 1
+        elif char == "," and depth:
+            char = _MASK
+        out.append(char)
+    return "".join(out)
+
+
+def _kept_paths(value):
+    """The paths one `SCOPE:` value names, a brace expression kept in one piece.
+
+    The splitter is the owner's (`owner_lines.scope_paths`: its commas, each
+    trimmed); only the commas inside `{}`/`[]` are masked before it and put back
+    after, so the middle member of `docs/{a,b,c}.md` is never a path of its own.
+    """
+    import owner_lines
+    return [one.replace(_MASK, ",") for one in
+            owner_lines.scope_paths(_masked(value))]
 
 
 def _spelling(name):
@@ -415,6 +446,9 @@ def _is_pattern(name):
 #: reads `*`, `**` and `?` only). A declaration carrying one of these is not
 #: compared and is not guessed at: it is named in the tick's report.
 _UNREADABLE = "[]{}"
+#: The placeholder a comma inside a brace expression travels the owner's splitter
+#: under: no path holds it, and it is put back at once (`_kept_paths`).
+_MASK = "\x01"
 
 
 def _unreadable(name):
@@ -444,17 +478,39 @@ def _suffix(pattern):
     return re.split(r"[*?]", pattern.rpartition("/")[2])[-1]
 
 
+def _one_level_ending(entry):
+    """The literal ending a ruling proves for one folder's files, or None.
+
+    Only `<literal folder>/*<literal ending>` is such a proof: the ruling's last
+    segment is one `*` and a literal ending, so every path it names is a file of
+    that folder ending with that text and nothing else constrains the name.
+    `docs/a*.md` proves nothing of the sort (`docs/b.md` is outside it), and
+    `docs/?.md` constrains the name's length instead of its ending. A folder
+    that carries a wildcard is no proof either: `d*s/*.md` names other folders.
+    """
+    folder, _sep, last = entry.rpartition("/")
+    if last.count("*") != 1 or not last.startswith("*"):
+        return None
+    if any(char in folder for char in "*?"):
+        return None
+    ending = last[1:]
+    return None if any(char in ending for char in "*?") else ending
+
+
 def _covers(entry, pattern):
     """Does one ruled pattern provably cover every path a declared one names?
 
     Three shapes, and each is a proof: the same pattern; a ruled `<folder>/**`
     standing above the declaration's fixed front part (every path the declaration
-    can name starts with that front, so it is under the folder); and two
-    single-level patterns of one folder, where every name the declaration can
-    make ends with a suffix the ruling's own last segment ends with. A ruled
-    `docs/*` covers `docs/note.md` and **not** `docs/**`; `docs/*.md` covers
-    `docs/a*.md` and **not** `docs/*`. Both sides are read in one spelling
-    (`_spelling`), so a Windows or `./` spelling of either is the same pattern.
+    can name starts with that front, so it is under the folder); and a ruled
+    `<literal folder>/*<literal ending>` covering a declaration of that same
+    literal folder whose own literal suffix ends with the ending — one folder's
+    `*`-files, all of which end that way. A ruled `docs/*` covers `docs/note.md`
+    and **not** `docs/**`; `docs/*.md` covers `docs/a*.md` and **not** `docs/*`;
+    a ruling that letters its names (`docs/a*.md`) or counts their characters
+    (`docs/?.md`) proves nothing about a wider declaration. Both sides are read
+    in one spelling (`_spelling`), so a Windows or `./` spelling of either is the
+    same pattern.
     """
     entry = _spelling(entry)
     pattern = _spelling(pattern)
@@ -466,9 +522,12 @@ def _covers(entry, pattern):
             return True                   # `**` is every path
         front = _fixed_front(pattern)
         return front == folder or front.startswith(folder + "/")
-    if _single_level(entry) and _single_level(pattern) \
-            and entry.rpartition("/")[0] == pattern.rpartition("/")[0]:
-        return _suffix(pattern).endswith(_suffix(entry))
+    ending = _one_level_ending(entry)
+    if ending is not None and _single_level(pattern):
+        folder = pattern.rpartition("/")[0]
+        if not any(char in folder for char in "*?") \
+                and folder == entry.rpartition("/")[0]:
+            return _suffix(pattern).endswith(ending)
     return False
 
 

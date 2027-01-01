@@ -271,6 +271,56 @@ class Patterns(Base):
         self.assertEqual(self.sessions(), 0, "a refused item opened a session")
 
 
+    def test_a_ruling_that_letters_its_names_does_not_cover_a_wider_one(self):
+        """`docs/a*.md` names the `a` files; a `docs/*.md` declaration names all.
+
+        The coverage arm compared the two patterns' endings only, so a ruling
+        that constrains the name itself (`a`) was read as covering every name
+        with the same ending -- and `docs/b.md`, which the ruling does not admit,
+        would have started. A ruling proves a declaration only when its last
+        segment is one `*` and a literal ending.
+        """
+        self.ruled("docs/a*.md")
+        self.declared("docs/*.md")
+        report = self.tick(self.governor)
+        started, refused = self.answer(report)
+        self.assertEqual(started, [], report.dispatch)
+        self.assertEqual([one["code"] for one in refused],
+                         [closure_scope.SCOPE_OUTSIDE], report.dispatch)
+        self.assertEqual(self.sessions(), 0, "a refused item opened a session")
+
+    def test_a_ruling_of_single_characters_does_not_cover_longer_names(self):
+        """`docs/?.md` names one character; `docs/long*.md` names long ones."""
+        self.ruled("docs/?.md")
+        self.declared("docs/long*.md")
+        report = self.tick(self.governor)
+        started, refused = self.answer(report)
+        self.assertEqual(started, [], report.dispatch)
+        self.assertEqual([one["code"] for one in refused],
+                         [closure_scope.SCOPE_OUTSIDE], report.dispatch)
+        self.assertEqual(self.sessions(), 0, "a refused item opened a session")
+
+    def test_a_three_member_brace_expression_is_one_declaration(self):
+        """`docs/{a,b,c}.md` is one unreadable declaration, not three names.
+
+        The splitter took the expression at both commas, and the middle member
+        (`b`) carries no brace: it was judged as a plain path, found outside, and
+        refused the item by a name the owner never wrote.
+        """
+        self.ruled("docs/**")
+        self.declared("docs/{a,b,c}.md")
+        report = self.tick(self.governor)
+        started, refused = self.answer(report)
+        self.assertEqual(refused, [], report.dispatch)
+        self.assertEqual(started, [TARGET], (report.dispatch, report.pages))
+        self.assertEqual(self.sessions(), 1,
+                         "an unreadable declaration did not start")
+        facts = self.named(report, UNREADABLE)
+        self.assertEqual(len(facts), 1, report.named)
+        self.assertIn("docs/{a,b,c}.md", facts[0]["detail"], facts[0])
+        self.assertEqual(self.pages(report, UNREADABLE), [], report.pages)
+
+
 class Protected(Base):
     """J-4: a wildcard never reaches workflows, verification or a frozen file."""
 
