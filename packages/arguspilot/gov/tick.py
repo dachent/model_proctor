@@ -248,7 +248,16 @@ class Governor:
         self.heartbeat_ticket = config.get("heartbeat_ticket")
         self.retry_config = config.get("retry") if isinstance(
             config.get("retry"), dict) else {}
-        self.targets = config.get("targets") or ()
+        # BC-1: the target's base is normalised once, here where the config's
+        # targets are loaded, so every reader after this one sees the bare
+        # branch name; a spelling no branch name can be read from refuses the
+        # configuration by name instead of being carried to the owner channel.
+        import targets as targets_module
+        try:
+            self.targets = targets_module.load_all(config.get("targets") or (),
+                                                   call="config")
+        except targets_module.TargetRefused as exc:
+            raise GovRefused("config", exc.code, exc.detail) from None
         self.cap_config = config.get("cap")
         self.policy = config.get("policy")
         # AJ-1: the first tick a schema change runs on the copy is a rehearsal.
