@@ -456,6 +456,41 @@ class Containment(unittest.TestCase):
             out.extend(level)
         return out
 
+    def answer(self, declared, *ruled):
+        import scope_gate
+        example, _met, decided = scope_gate._outside_example(
+            scope_gate._glob_machine(declared, beneath=False),
+            scope_gate._glob_machine(list(ruled)), reach=False)
+        return example, decided
+
+    def test_a_folder_is_outside_a_single_level_ruling(self):
+        """`*` and `**` differ by the separator, which neither spells."""
+        example, _decided = self.answer("**", "*")
+        self.assertIn("/", example or "", "`**` was read as inside `*`")
+
+    def test_a_name_no_file_can_have_refuses_nothing(self):
+        """An empty segment is no path: these rulings cover every real file."""
+        self.assertEqual(self.answer("docs/*", "docs/?*"), (None, True))
+        self.assertEqual(self.answer("docs/*/*.md", "docs/?*/*.md"),
+                         (None, True))
+
+    def test_many_overlapping_rulings_are_decided(self):
+        """Thirty overlapping globs: inside by one of them, outside by a name."""
+        import scope_gate
+        topics = ("api schema review build test auth cache queue store lease "
+                  "train page plan scope stop turn host gate bar model route "
+                  "retry watch hook merge diff note risk log").split()
+        ruled = ["docs/**/*%s*.md" % one for one in topics]
+        example, decided = self.answer("docs/**/*.md", *ruled)
+        self.assertTrue(decided and example, (example, decided))
+        import types
+        from unittest import mock
+        with mock.patch("closure_scope.ruled_scope",
+                        return_value=(ruled + ["docs/**/*.md"], None)):
+            refusal, _contained, undecided = scope_gate._outside(
+                types.SimpleNamespace(), "T-1", ["docs/**/*.md"])
+        self.assertEqual((refusal, undecided), (None, []))
+
     def test_the_answer_is_exact_on_a_seeded_sample(self):
         """Every short path the declaration has and the ruling has not: outside.
 
@@ -471,7 +506,8 @@ class Containment(unittest.TestCase):
         rng = random.Random(self.SEED)
         globs = self.words(self.GLOB_LETTERS, self.LONGEST)
         declarations = [one for one in globs if "*" in one or "?" in one]
-        paths = [one for one in self.words(self.PATH_LETTERS, self.LONGEST) if one]
+        paths = [one for one in self.words(self.PATH_LETTERS, self.LONGEST)
+                 if all(one.split("/"))]          # a file's name: no empty segment
         outside_seen = inside_seen = 0
         for _ in range(self.SAMPLE):
             declared = rng.choice(declarations)

@@ -103,9 +103,9 @@ SCOPE_PROTECTED_CONTAINED = "scope_protected_contained"
 #: The place `closure_scope._protected_path` protects by prefix. A ruling that
 #: names it, or names the declaration itself, is the owner's own word for it.
 WORKFLOWS = ".github/workflows"
-#: The most product pairs the containment walk may visit before it gives up: a
+#: The most points the containment walk may visit before it gives up: a
 #: declaration that needs more is named in the report, never guessed at.
-_WALK_BOUND = 20000
+_WALK_BOUND = 3000
 
 
 class GateRefused(RuntimeError):
@@ -546,62 +546,108 @@ def _glob_machine(patterns, *, beneath=True):
     return steps, 0, accept
 
 
-def _reach(steps, states, char=None):
-    """The states a set reaches: by one character, or by none (its closure)."""
-    out = set(states) if char is None else set()
-    todo = list(states)
-    while todo:
-        for test, target in steps[todo.pop()]:
-            if char is None:
-                if test is not _EPS:
-                    continue
-            elif not (test is _ANY or (test is _NOT_SLASH and char != "/")
-                      or (isinstance(test, str) and test == char)):
-                continue
-            if target not in out:
-                out.add(target)
-                if char is None:
+def _moves(machine, letters):
+    """(the start, {char: where each state goes}) as bit masks, closures taken."""
+    steps = machine[0]
+    closed = []
+    for state in range(len(steps)):
+        mask, todo = 1 << state, [state]
+        while todo:
+            for test, target in steps[todo.pop()]:
+                if test is _EPS and not mask >> target & 1:
+                    mask |= 1 << target
                     todo.append(target)
-    return frozenset(out)
+        closed.append(mask)
+    table = {}
+    for char in letters:
+        row = table[char] = []
+        for step in steps:
+            mask = 0
+            for test, target in step:
+                if test is _ANY or (test is _NOT_SLASH and char != "/") \
+                        or test == char:
+                    mask |= closed[target]
+            row.append(mask)
+    return closed[machine[1]], table
 
 
-def _outside_example(declared, ruled, *, bound=_WALK_BOUND):
+def _ahead(row, mask):
+    """Every state one character leads to from a set of them."""
+    out = 0
+    while mask:
+        low = mask & -mask
+        out |= row[low.bit_length() - 1]
+        mask ^= low
+    return out
+
+
+def _segment(seen, char):
+    """The path's last segment after one more character: "", ".", ".." or "x"."""
+    if char == "/":
+        return ""
+    return seen + char if seen + char in (".", "..") else "x"
+
+
+def _outside_example(declared, ruled, *, reach=True):
     """(a path outside the others, a path inside them, decided).
 
     The declaration's machine is walked beside the other's, over the characters
     both hold, `/`, and one letter for every other character (a machine reads a
     character class at a time, so one unnamed letter stands for all of them). A
     reachable point where the declaration accepts and the other does not is a
-    path outside; one where both accept is a path it reaches into. (None, None,
-    False) is "it ran past `bound` pairs": nothing is claimed, and the report
-    names it like an unreadable pattern.
+    path outside; one where both accept is a path it reaches into (looked for
+    only with `reach`). Only names a file can have are walked: no empty, `.` or
+    `..` segment, so an example is never a path that cannot exist. (None, None,
+    False) is "it ran past `_WALK_BOUND` points": nothing is claimed, and the
+    report names it like an unreadable pattern.
+
+    The declaration's own letters are walked first: a path outside is mostly an
+    ordinary name of its own, and many overlapping ruled globs make the whole
+    walk large.
     """
-    letters = sorted({test for step in declared[0] + ruled[0]
-                      for test, _target in step if isinstance(test, str)})
+    own = {test for step in declared[0] for test, _target in step
+           if isinstance(test, str)} | {"/"}
+    every = own | {test for step in ruled[0] for test, _target in step
+                   if isinstance(test, str)}
     other = next(char for char in "bcdfghjklmnpqrstvwxz0123456789"
-                 if char not in letters)
-    start = (_reach(declared[0], [declared[1]]),
-             _reach(ruled[0], [ruled[1]]))
+                 if char not in every)
+    if not reach and own != every:
+        outside, met, decided = _walk(declared, ruled, sorted(own) + [other],
+                                      reach)
+        if decided and outside:
+            return outside, met, True
+    return _walk(declared, ruled, sorted(every) + [other], reach)
+
+
+def _walk(declared, ruled, letters, reach):
+    """`_outside_example` over one alphabet."""
+    (first, mine_by), (second, theirs_by) = (_moves(declared, letters),
+                                             _moves(ruled, letters))
+    accepts, covers = (sum(1 << one for one in side[2])
+                       for side in (declared, ruled))
+    start = (first, second, "")
     seen, outside, met = {start: None}, None, None
-    todo = [(start, 0)]
+    todo = [start]
     while todo:
-        pair, depth = todo.pop()
-        mine, theirs = pair
-        if depth and mine & declared[2]:
-            if outside is None and not theirs & ruled[2]:
-                outside = _walked(seen, pair)
-            if met is None and theirs & ruled[2]:
-                met = _walked(seen, pair)
-            if outside is not None and met is not None:
+        point = todo.pop()
+        mine, theirs, segment = point
+        if segment == "x" and mine & accepts:
+            if theirs & covers:
+                met = met or _walked(seen, point)
+            else:
+                outside = outside or _walked(seen, point)
+            if outside and (met or not reach):
                 return outside, met, True
-        for char in letters + [other]:
-            ahead = (_reach(declared[0], _reach(declared[0], mine, char)),
-                     _reach(ruled[0], _reach(ruled[0], theirs, char)))
+        for char in letters:
+            if char == "/" and segment != "x":
+                continue
+            ahead = (_ahead(mine_by[char], mine),
+                     _ahead(theirs_by[char], theirs), _segment(segment, char))
             if ahead[0] and ahead not in seen:
-                if len(seen) >= bound:
+                if len(seen) >= _WALK_BOUND:
                     return None, None, False
-                seen[ahead] = (pair, char)
-                todo.append((ahead, depth + 1))
+                seen[ahead] = (point, char)
+                todo.append(ahead)
     return outside, met, True
 
 
@@ -654,14 +700,22 @@ def _outside(register, ticket, names):
     if not patterns:
         return (None, [], [])
     ruled, _row = closure_scope.ruled_scope(register, None, ticket=ticket)
-    inside = _glob_machine([_spelling(one) for one in ruled])
+    spelled = [_spelling(one) for one in ruled]
+    inside = _glob_machine(spelled)
+    singles = [_glob_machine(one) for one in spelled]
     protected = _glob_machine([WORKFLOWS + "/**"]
                               + list(closure_scope._frozen_files()),
                               beneath=False)
     contained, undecided = [], []
     for one in patterns:
         machine = _glob_machine(_spelling(one), beneath=False)
-        example, _met, decided = _outside_example(machine, inside)
+        # one ruling that covers it alone settles it cheaply; the union of many
+        # overlapping globs is the walk that can grow
+        example, decided = None, True
+        if not any(_outside_example(machine, single, reach=False)[::2]
+                   == (None, True) for single in singles):
+            example, _met, decided = _outside_example(machine, inside,
+                                                      reach=False)
         if not decided:
             undecided.append(one)
             continue
