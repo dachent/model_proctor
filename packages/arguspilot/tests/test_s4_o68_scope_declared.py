@@ -333,5 +333,72 @@ class Protected(Base):
         self.assertEqual(self.pages(report, CONTAINED), [], report.pages)
 
 
+class Wake(Base):
+    """A started lane is asked again at its next wake (the lead's decision)."""
+
+    def start_lane(self):
+        self.ruled("docs/**")
+        self.declared("docs/note.md")
+        first = self.tick(self.governor)
+        self.assertEqual(self.answer(first)[0], [TARGET], first.dispatch)
+        sid = list(self.governor.host.fake.sessions)[0]
+        self.governor.host.fake.finish(sid, "completed")
+        return sid
+
+    def test_a_ruling_narrowed_before_the_wake_stops_the_next_turn(self):
+        """The lane was started, the owner narrowed the scope, and the wake is due.
+
+        The declaration is inside the ruling the item started under and outside
+        the one the owner wrote since. The gate asks again: the turn does not
+        start, the owner is paged once, and the session stays where it is — a
+        narrowing the gate did not apply to work already running would let the
+        run go on claiming a scope the owner had withdrawn.
+        """
+        import pages as pages_module
+        self.start_lane()
+        self.narrow("docs/never.md")
+        second = self.tick(self.governor)
+        started, refused = self.answer(second)
+        self.assertEqual(started, [], second.dispatch)
+        self.assertEqual(second.dispatch["woken"], [], second.dispatch)
+        self.assertEqual([one["code"] for one in refused],
+                         [closure_scope.SCOPE_OUTSIDE], second.dispatch)
+        self.assertEqual(
+            len(self.pages(second, closure_scope.SCOPE_OUTSIDE)), 1, second.pages)
+        self.assertEqual(self.sessions(), 1, "the refused wake opened a session")
+        # a third tick neither wakes it nor opens a second condition
+        third = self.tick(self.governor)
+        self.assertEqual(self.answer(third)[0], [], third.dispatch)
+        self.assertEqual(third.dispatch["woken"], [], third.dispatch)
+        self.assertEqual(len(pages_module.open_conditions(
+            self.conn, code=closure_scope.SCOPE_OUTSIDE)), 1, "a second condition")
+
+    def test_the_same_wake_under_the_same_ruling_wakes(self):
+        """The control: nothing narrowed, so the lane's next turn is prompted."""
+        self.start_lane()
+        second = self.tick(self.governor)
+        self.assertEqual(self.answer(second)[1], [], second.dispatch)
+        self.assertEqual([one["target"] for one in second.dispatch["woken"]],
+                         [TARGET], second.dispatch)
+        self.assertEqual(self.pages(second, closure_scope.SCOPE_OUTSIDE), [],
+                         second.pages)
+
+
+class Nothing(Base):
+    """An item that declares nothing starts, as it did before the rule."""
+
+    def test_an_item_that_declares_nothing_starts_and_the_report_names_it(self):
+        self.ruled("docs/**")
+        report = self.tick(self.governor)
+        self.assertEqual(self.answer(report)[0], [TARGET], report.dispatch)
+        facts = self.named(report, UNDECLARED)
+        self.assertEqual(len(facts), 1, report.named)
+        self.assertEqual(facts[0]["target"], TARGET, facts[0])
+        self.assertEqual(facts[0]["subject"], TICKET, facts[0])
+        self.assertEqual(self.pages(report, UNDECLARED), [], report.pages)
+        self.assertEqual(self.named(report, UNREADABLE), [], report.named)
+        self.assertEqual(self.named(report, CONTAINED), [], report.named)
+
+
 if __name__ == "__main__":
     unittest.main()
