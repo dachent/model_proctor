@@ -33,6 +33,7 @@ for _path in (os.path.join(_REPO, "core"), _HERE):
 
 import interfaces as ifc  # noqa: E402
 import child_sessions  # noqa: E402
+import lease_store  # noqa: E402
 import stop as stop_module  # noqa: E402
 
 INTERFACE = "Upkeep"
@@ -598,31 +599,26 @@ def _episode_key(one):
 
 
 def _cause_standing(governor, body):
-    """Does anything the row named still stand? No kill, abort or cancel.
+    """What the row named still stands, as `stop.read_tree`'s facts; `[]` is quiet.
 
-    The row's own list: the sessions it named and the processes it recorded. A
-    session's answer is `gov/stop.py`'s `standing` (a failed read is never
-    quiet); a process is `alive`'s (pid with its creation time). A session of the
-    lane that the row did not name is not this cause: new work of the lane does
-    not hold an old episode open.
+    The pass's own read-back over the row's own list: the sessions it named and
+    the processes it recorded — a recorded root's children with it, and a
+    process whose creation time cannot be read counted as alive. A failed read
+    and an unreadable process table are survivors too, never quiet. A session of
+    the lane the row did not name is not this cause: new work of the lane does
+    not hold an old episode open. Nothing here kills, aborts or cancels.
     """
-    host = getattr(governor, "host", None)
-    for sid in body.get("sessions_named") or ():
-        if host is None:
-            return True                    # nothing can be read: it stands
-        if stop_module.standing(host, sid) is not False:
-            return True
+    watched = {}
     for one in body.get("processes_recorded") or ():
-        if not isinstance(one, dict):
-            continue
         try:
-            identity = ifc.ProcessIdentity(int(one.get("pid")),
-                                          one.get("created_at"))
-        except (TypeError, ValueError):
-            return True
-        if stop_module.alive(identity):
-            return True
-    return False
+            identity = ifc.ProcessIdentity(int((one or {}).get("pid")),
+                                           (one or {}).get("created_at"))
+        except (TypeError, ValueError, AttributeError):
+            return [{"kind": "unreadable"}]
+        watched[identity.pid] = identity
+    return stop_module.read_tree(getattr(governor, "host", None),
+                                 body.get("sessions_named") or (), watched,
+                                 None, lease_store._process_table())
 
 
 def _close_cause(governor, one, at):

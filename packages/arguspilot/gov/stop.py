@@ -408,22 +408,6 @@ def describe(one):
     return f"an unreadable survivor ({kind})"
 
 
-def standing(host, sid):
-    """Does work of one named session still stand? `None` when it cannot be read.
-
-    The cause read-back of a stop that gave up (`gov/upkeep.py`) asks only this:
-    idle with nothing active and nothing queued is `False`, a gone session is
-    `False`, and still working or queued is `True`. A failed read is `None`,
-    which is never quiet — the same rule `lives()` reads.
-    """
-    state = _read_state(host, sid)
-    if state[0] == "gone":
-        return False
-    if state[0] != "ok":
-        return None
-    return bool(state[1] != "idle" or state[2] or state[3])
-
-
 def lives(host, settled, watched, verdicts, table, passes=2, creation_time=None,
           running=None):
     """Everything of the tree that still lives, named; `[]` means quiet (H4)."""
