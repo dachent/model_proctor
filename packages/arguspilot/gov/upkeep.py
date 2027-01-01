@@ -224,10 +224,10 @@ def _stop_event(governor, scope, at, body, suffix):
 
 
 def stop_state(conn, scope):
-    """The newest stop row for a scope, as data, or None."""
+    """The newest stop row for a scope, as data, or None (its ledger `seq` too)."""
     import json
     row = conn.execute(
-        "SELECT id, at, payload FROM events WHERE entity_type=? AND "
+        "SELECT id, seq, at, payload FROM events WHERE entity_type=? AND "
         "entity_id=? ORDER BY seq DESC LIMIT 1", (STOP_ENTITY, str(scope))
     ).fetchone()
     if row is None:
@@ -238,6 +238,7 @@ def stop_state(conn, scope):
         body = {}
     body = dict(body if isinstance(body, dict) else {})
     body["event"] = row["id"]
+    body["seq"] = int(row["seq"])
     body.setdefault("at", row["at"])
     return body
 
@@ -254,8 +255,9 @@ def stop_point(governor, sessions):
     (`json_each` over `sessions_named`), so nothing but the matched row is
     decoded and a history of thousands of stop rows costs the reader no Python
     work (X-15's hardening). The row's own ledger `seq` is the order it is read
-    by, never a clock: what a lane was owed **before** that row is the stop's to
-    settle, and what came after it is new work. A malformed row raises: a read
+    by, never a clock; `opened` is the **episode's** first row — its beginning,
+    not its latest pass — so what the owner writes while the stop still runs is
+    kept (`gov/upkeep.py:stop_lane` carries it). A malformed row raises: a read
     that cannot tell what a stop named is held and named by its caller.
     """
     import json
@@ -281,6 +283,7 @@ def stop_point(governor, sessions):
     kind = ("cancel" if episode.startswith("cancel:") else
             "hold" if episode.startswith("hold:") else "stop")
     return {"seq": int(row["seq"]), "event": row["id"], "at": row["at"],
+            "opened": int(body.get("opened") or row["seq"]),
             "state": body.get("state"), "episode": episode,
             "scope": body.get("scope"), "kind": kind,
             "sessions": [str(one) for one in (body.get("sessions_named") or ())
@@ -381,6 +384,12 @@ def stop_lane(governor, scope, at=None, why="", report=None, episode=None,
     active = one.get("named")
     if active is None and same:
         active = previous.get("active")
+    # the episode's own beginning: the seq of its **first** row. Every pass
+    # writes a newer row, and what the owner writes while the stop still runs is
+    # after that beginning — kept, never read as older than the stop (GOV-4)
+    opened = None
+    if same:
+        opened = previous.get("opened") or previous.get("seq")
     # a refusal from an earlier pass of this episode still stands while its
     # prompt is still in the queue, so the episode keeps it (`_page_text`)
     if same:
@@ -395,6 +404,7 @@ def stop_lane(governor, scope, at=None, why="", report=None, episode=None,
             "stepped": step, "sessions_named": [x["sid"] for x in sessions],
             "aborted": [_plain(one) for one in aborted],
             "active": [_plain(one) for one in (active or ())],
+            "opened": opened,
             "readback": {sid: _plain(one) for sid, one in readback.items()},
             # the store's identities, as data: the spool's answer is a file, and
             # a ProcessIdentity is not JSON

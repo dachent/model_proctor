@@ -1964,15 +1964,18 @@ def _reason_turn(reason):
 
 
 def _before_the_stop(conn, reason, point):
-    """Is this reason's work older than the stop's own row? (GOV-4)
+    """Is this reason's work older than the stop's own beginning? (GOV-4)
 
-    An input's age is the row it came to be in — `gov/reasons.py`'s
+    The stop's moment is the **first** row of its episode (`point["opened"]`),
+    not its latest pass: a stop takes several passes, and an owner's line or a
+    plan written while it still runs is after that beginning and is kept
+    (r2). An input's age is the row it came to be in — `gov/reasons.py`'s
     `_input_seq`, the same order a hold is released by — so a plan or a
-    directive the owner wrote after the stop is newer than it and wakes the
-    lane, while one the governor was about to pass on before the stop is the
-    stop's to settle. A reason with no input row of its own is read by its own
-    `seq`; the lane's **first** prompt is the start's order, which the stop
-    covers whatever tick the governor notices it was never sent.
+    directive the owner wrote after the stop began is newer than it and wakes
+    the lane, while one the governor was about to pass on is the stop's to
+    settle. A reason with no input row of its own is read by its own `seq`; the
+    lane's **first** prompt is the start's order, which the stop covers whatever
+    tick the governor notices it was never sent.
     """
     reason_id = str(reason.get("reason_id") or "")
     if reason_id.startswith("first:"):
@@ -1985,7 +1988,7 @@ def _before_the_stop(conn, reason, point):
                                  reason_id[len("directive:"):])
     if seq is None:
         seq = int(reason.get("seq") or 0)
-    return seq <= int(point.get("seq") or 0)
+    return seq <= int(point.get("opened") or point.get("seq") or 0)
 
 
 def _wake_with_reason(governor, target, view, stamp, model=None, plan=None):
