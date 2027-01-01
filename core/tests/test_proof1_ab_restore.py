@@ -133,8 +133,10 @@ class Restore(unittest.TestCase):
         ours = []
         for one in sorted(beside.glob("ab-shared-state-*.json.restored")):
             found = json.loads(one.read_text(encoding="utf-8"))
-            if os.path.normcase(found.get("path") or "") == \
-                    os.path.normcase(str(state)):
+            # the record holds the resolved path; an 8.3 temp folder is the same
+            # folder (GitHub's RUNNER~1), so both sides are resolved here
+            if os.path.realpath(found.get("path") or "") == \
+                    os.path.realpath(str(state)):
                 ours.append(found)
         self.assertEqual(len(ours), 1, ours)
         body = ours[0]
