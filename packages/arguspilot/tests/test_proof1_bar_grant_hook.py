@@ -86,6 +86,10 @@ class Bed(test_bar_b.Base):
     def start(self, host):
         self.ruling()
         self.bed.receipt("tree-head")
+        return self.fresh(host)
+
+    def fresh(self, host):
+        """One more hook over the same store and state: the one after a restart."""
         body = self.bed.config(host)[0]["bar"]
         body["db"] = str(self.bed.roots.db)
         body["project"] = self.project()
@@ -131,6 +135,12 @@ class Merge(Bed):
         self.assertEqual(self.grant_row()[1],
                          "bvh:bar-approve:1:%s" % HEAD,
                          "the grant was spent by a request it does not name")
+        # a hook built after a restart: the same head stands on its spent
+        # grant, nothing is sent twice, and nothing is withdrawn
+        after = self.answer(self.fresh(host).tick())
+        self.assertTrue(after["approved"], after)
+        self.assertEqual(after["stale_revoked"], [], after)
+        self.assertEqual(len(self.sent(host, 1)), 1, host.writes)
 
 
 if __name__ == "__main__":
