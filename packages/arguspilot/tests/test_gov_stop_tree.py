@@ -347,5 +347,81 @@ class PageBody(Base):
                              % len(page))
 
 
+class Delivery(Base):
+    """A page the tracker refused is a delivery still owed (GOV-4, LED-4)."""
+
+    def refuse_one_comment(self, governor, needle="stop_unproven"):
+        """The tracker refuses the first comment whose key names `needle`."""
+        tracker = governor._raw_tracker
+        real = tracker.comment
+        state = {"refused": False}
+
+        def comment(key, body, intent_key):
+            if not state["refused"] and needle in str(intent_key):
+                state["refused"] = True
+                raise ifc.InterfaceRefused("TrackerAdapter", "comment",
+                                           ifc.ADAPTER_REFUSED,
+                                           "the tracker is not taking it now")
+            return real(key, body, intent_key)
+
+        tracker.comment = comment
+        self.addCleanup(lambda: setattr(tracker, "comment", real))
+        return state
+
+    def conditions(self, governor, code="stop_unproven"):
+        """The page conditions' states, oldest first."""
+        out = []
+        for row in self.conn.execute(
+                "SELECT entity_id, payload FROM events WHERE "
+                "entity_type='page_condition' ORDER BY seq").fetchall():
+            if not str(row["entity_id"]).startswith(code + ":"):
+                continue
+            out.append(json.loads(row["payload"]).get("state"))
+        return out
+
+    def test_a_refused_page_is_delivered_by_a_later_tick_and_one_episode_is_one_page(self):
+        """A refused page is retried; the condition stays open while it stands.
+
+        The tracker refuses the comment at give-up. The stop is over, so no
+        later pass can owe the page — a later ordinary tick must deliver it, and
+        a second one must not post it again while the cause stands; a tick that
+        opened no condition because the page was lost is closed by the next
+        tick, which would take the standing cause for a cure.
+
+        The fixture does not wait the writer's own settle window (120 s) for a
+        write it refused: the window is the writer's, and the retry is the
+        stop's.
+        """
+        governor = self.governor()
+        self.lane_with_a_queue(governor)
+        governor.host.fake.ignore_cancel = True
+        governor.writer().settle_seconds = 0.0
+        refused = self.refuse_one_comment(governor)
+        self.cancel(governor)
+        body = self.tick_until(governor, passes=upkeep.STOP_LIMIT)
+        self.assertEqual(body.get("state"), "given_up", body)
+        self.assertTrue(refused["refused"],
+                        "the fixture's page was never refused")
+        self.assertEqual(self.pages(governor), [],
+                         "the fixture's page was delivered after all")
+        for _round in range(4):
+            self.tick(governor)
+            if self.pages(governor):
+                break
+        self.assertEqual(len(self.pages(governor)), 1,
+                         "the ticks after the refused page did not deliver it: "
+                         "%s" % (self.pages(governor),))
+        self.tick(governor)
+        self.assertEqual(len(self.pages(governor)), 1,
+                         "one stop episode was paged twice: %s"
+                         % (self.pages(governor),))
+        self.assertNotIn("closed", self.conditions(governor),
+                         "an ordinary tick closed the page's condition while "
+                         "the cause stands: %s" % (self.conditions(governor),))
+        self.assertEqual(self.conditions(governor)[-1:], ["open"],
+                         "the page's condition is not open: %s"
+                         % (self.conditions(governor),))
+
+
 if __name__ == "__main__":
     unittest.main()

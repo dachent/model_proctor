@@ -435,13 +435,19 @@ def _page_text(scope, body):
 
 
 def _page_unproven(governor, scope, body, at, report):
-    """One page per unproven stop and its reason (LED-4's key discipline)."""
+    """One page per unproven stop and its reason (LED-4's key discipline).
+
+    The key is the **episode** (the hold's id, the operator's request id), never
+    the text of the moment: a page that is refused and tried again, and a cause
+    whose survivors changed between two ticks, are still one page — and a new
+    stop of the same lane is another episode and another page.
+    """
     import pages as pages_module
     place = report if report is not None else _Note()
     entry = governor._page("stop_unproven",
-                           pages_module.digest_of([("scope", scope),
-                                                   ("why", _page_text(scope,
-                                                                      body))]),
+                           pages_module.digest_of(
+                               [("scope", scope),
+                                ("episode", body.get("episode") or "stop")]),
                            _page_text(scope, body), place, at=at)
     body["page"] = entry
     if report is not None and isinstance(entry, dict):
@@ -483,7 +489,15 @@ def cancel(governor, report=None, at=None):
 
 
 def stops(governor, report=None, at=None):
-    """Every open stop takes its next pass (the tick's own call; no waiting)."""
+    """Every open stop takes its next pass; every given-up one owes its page.
+
+    A pass is a step; a page is a **delivery**. A stop that gave up is not
+    advanced again — its steps are done — but its page is still owed: the
+    condition is re-opened on every tick (so `gov/pages.py`'s clear step cannot
+    close a cause that still stands) and the page is asked for again, which
+    answers from the store once it stands, so one episode stays one page and a
+    refused delivery is retried until it stands.
+    """
     import json
     conn = governor.store().connection()
     latest = {}
@@ -497,12 +511,22 @@ def stops(governor, report=None, at=None):
     open_scopes = sorted(scope for scope, body in latest.items()
                          if isinstance(body, dict)
                          and body.get("state") == "open")
+    # a stop that gave up this same tick has just tried its page: one attempt a
+    # tick, never two
+    given_up = sorted(scope for scope, body in latest.items()
+                      if isinstance(body, dict)
+                      and body.get("state") == "given_up"
+                      and body.get("at") != at)
     advanced = []
     for scope in open_scopes:
         body = latest.get(scope) or {}
         advanced.append(stop_lane(
             governor, scope, at=at, report=report,
             why=body.get("why") or "", episode=body.get("episode")))
+    for scope in given_up:
+        body = dict(latest.get(scope) or {})
+        body.pop("page", None)
+        advanced.append(_page_unproven(governor, scope, body, at, report))
     return {"open": len(open_scopes),
             "closed": [one["scope"] for one in advanced
                        if one.get("state") == "closed"],
