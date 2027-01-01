@@ -629,7 +629,7 @@ def _cause_standing(body, reads, table):
             identity = ifc.ProcessIdentity(int((one or {}).get("pid")),
                                            (one or {}).get("created_at"))
         except (TypeError, ValueError, AttributeError):
-            return [{"kind": "unreadable"}]
+            return [{"kind": "unreadable_row"}]
         watched[identity.pid] = identity
     return stop_module.read_tree(reads, body.get("sessions_named") or (),
                                  watched, None, table)
@@ -668,8 +668,6 @@ def _owed_unread(governor, scope, body, at, report):
     same episode is paged twice.
     """
     import pages as pages_module
-    body = dict(body)
-    body.pop("page", None)
     opened = pages_module.open_condition(
         governor.store(), governor.store().connection(), "stop_unproven",
         _page_digest(scope, body), at=at)
@@ -718,6 +716,8 @@ def stops(governor, report=None, at=None):
             why=body.get("why") or "", episode=body.get("episode")))
     closed = _closed_causes(conn)
     causes_closed, faults = [], []
+    # the pass that gave up this same tick has just tried its page (one attempt
+    # a tick, never two), and an episode whose cause already ended is done
     owed = [one for one in _unproven_episodes(conn)
             if _episode_key(one) not in closed and one["at"] != at]
     # one tick's reads, however many episodes name them: each session once, the

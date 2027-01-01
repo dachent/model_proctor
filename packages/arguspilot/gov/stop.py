@@ -320,7 +320,7 @@ class Reads:
 
 
 def _read_failed(exc):
-    """A failed read: the ledger's sentence, and the code under its own name."""
+    """A failed read: the ledger's sentence, and the code beside it."""
     return ("failed", f"{type(exc).__name__}: {exc}",
             getattr(exc, "code", None) or type(exc).__name__)
 

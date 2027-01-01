@@ -32,11 +32,95 @@ _HERE = Path(__file__).resolve().parent
 if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
 
-from test_gov_stop_tree import Base, LANE, SID  # noqa: E402
+from gov_kit import GovCase  # noqa: E402
 
+import gov_kit  # noqa: E402
 import interfaces as ifc  # noqa: E402
 import lease_store  # noqa: E402
+import state_service  # noqa: E402
 import upkeep  # noqa: E402
+
+LANE = "s7a/lane-a"
+SID = "session_tree"
+
+
+class Base(GovCase):
+    """A lane, its sessions and its processes; the names one case shares.
+
+    The same fixtures `test_gov_stop_tree` uses, written here: a test module of
+    this suite stands on `gov_kit` alone (`scripts/count_tests.py` refuses a base
+    it cannot resolve to a class of this tree).
+    """
+
+    def lane_with_a_queue(self, governor, lane=LANE, sid=SID, key=None):
+        """One live session of the lane, a running turn and a queued prompt."""
+        governor.host.fake.add(sid, ">> " + lane, metadata={"bvh_lane": lane})
+        lease = governor.leases().acquire(
+            "session", key or lane + "/stop", "governor/" + lane,
+            (ifc.ProcessIdentity.current(),), 3600)
+        governor.leases().acquire_slot(lane, sid, None, 3600, lease.lease_id)
+        self.conn.execute(
+            "INSERT INTO sessions(sid, name, state, lane, lease_id) "
+            "VALUES(?, ?, 'active', ?, ?)", (sid, ">> " + lane, lane,
+                                             lease.lease_id))
+        self.conn.commit()
+        # host 2.10.1's own behaviour: a cancel starts the next queued prompt
+        governor.host.fake.drop_queue_on_cancel = False
+        governor.host.prompt(sid, "the work of the lane", "p-1")
+        governor.host.prompt(sid, "the queued one", "p-2")
+        return sid, lease.lease_id
+
+    def cancel(self, governor, lane=LANE, request_id="stop-tree-1"):
+        """The operator's cancel of one lane, written into the spool."""
+        request = ifc.StateRequest(
+            request_id=request_id, sid="ops", verb="cancel",
+            register_revision=0, payload={"scope": lane})
+        state_service.write_request(Path(governor.spool), request)
+        return request
+
+    def stop_body(self, governor, scope=LANE):
+        """The newest row of the stop's own episode, as data."""
+        row = self.conn.execute(
+            "SELECT payload FROM events WHERE entity_type='stop' AND "
+            "entity_id=? ORDER BY seq DESC LIMIT 1", (scope,)).fetchone()
+        return json.loads(row[0]) if row is not None else None
+
+    def tick_until(self, governor, passes, seconds=120.0, scope=LANE):
+        """Tick until the stop has taken `passes` steps; bounded by time."""
+        deadline = time.monotonic() + seconds
+        while True:
+            self.tick(governor)
+            body = self.stop_body(governor, scope=scope) or {}
+            if int(body.get("passes") or 0) >= passes:
+                return body
+            left = deadline - time.monotonic()
+            if left <= 0:
+                self.fail("the stop took %s of %d passes in %.0fs: %s"
+                          % (body.get("passes"), passes, seconds, body))
+            time.sleep(min(2.0, left))
+
+    def pages(self, governor):
+        """Every page the governor posted for an unproven stop."""
+        return [str(one.body) for one in governor._raw_tracker.comments.get(
+            gov_kit.adapter_doubles.TICKET, ()) if "stop_unproven" in str(one.body)]
+
+    def refuse_one_comment(self, governor, needle="stop_unproven"):
+        """The tracker refuses the first comment whose key names `needle`."""
+        tracker = governor._raw_tracker
+        real = tracker.comment
+        state = {"refused": False}
+
+        def comment(key, body, intent_key):
+            if not state["refused"] and needle in str(intent_key):
+                state["refused"] = True
+                raise ifc.InterfaceRefused("TrackerAdapter", "comment",
+                                           ifc.ADAPTER_REFUSED,
+                                           "the tracker is not taking it now")
+            return real(key, body, intent_key)
+
+        tracker.comment = comment
+        self.addCleanup(lambda: setattr(tracker, "comment", real))
+        return state
 
 
 class Kit(Base):
