@@ -53,8 +53,15 @@ class Base(GovCase):
     """
 
     def lane_with_a_queue(self, governor, lane=LANE, sid=SID, key=None):
-        """One live session of the lane, a running turn and a queued prompt."""
-        governor.host.fake.add(sid, ">> " + lane, metadata={"bvh_lane": lane})
+        """One live session of the lane, a running turn and a queued prompt.
+
+        The two prompts are landed in the fake host's own state (`land_prompt`),
+        not sent over the loopback wire: a send a starved host drops leaves the
+        session without the turn or the queue the cases are about, and no test
+        can tell that from the state it meant to make.
+        """
+        fake = governor.host.fake
+        fake.add(sid, ">> " + lane, metadata={"bvh_lane": lane})
         lease = governor.leases().acquire(
             "session", key or lane + "/stop", "governor/" + lane,
             (ifc.ProcessIdentity.current(),), 3600)
@@ -65,9 +72,16 @@ class Base(GovCase):
                                              lease.lease_id))
         self.conn.commit()
         # host 2.10.1's own behaviour: a cancel starts the next queued prompt
-        governor.host.fake.drop_queue_on_cancel = False
-        governor.host.prompt(sid, "the work of the lane", "p-1")
-        governor.host.prompt(sid, "the queued one", "p-2")
+        fake.drop_queue_on_cancel = False
+        fake.land_prompt(sid, "p-1", "the work of the lane")
+        fake.land_prompt(sid, "p-2", "the queued one")
+        self.assertTrue(fake.sessions[sid].get("turn"),
+                        "the fixture has no running turn: %s"
+                        % (fake.sessions[sid],))
+        self.assertEqual([one["prompt_id"] for one in
+                          fake.sessions[sid]["queued"]], ["p-2"],
+                         "the fixture's queue is not the one it made: %s"
+                         % (fake.sessions[sid],))
         return sid, lease.lease_id
 
     def cancel(self, governor, lane=LANE, request_id="stop-tree-1"):
@@ -641,11 +655,31 @@ class MissingQueue(Kit):
         governor.host.prompts = prompts
         self.addCleanup(lambda: setattr(governor.host, "prompts", real))
 
+    def local_session(self, governor, sid, activity="turn"):
+        """The host's answer for one session, from the fixture: no wire at all.
+
+        The case is about how a **queue's** missing key is read. The session's
+        own answer is the fixture's, so a loopback call the host drops cannot
+        make the session read — rather than the queue's — the failure measured.
+        """
+        real = governor.host.session
+        record = types.SimpleNamespace(activity=activity, last_turn_outcome=None,
+                                       metadata={"bvh_lane": LANE})
+
+        def session(one, **kwargs):
+            if one == sid:
+                return record
+            return real(one, **kwargs)
+
+        governor.host.session = session
+        self.addCleanup(lambda: setattr(governor.host, "session", real))
+
     def test_a_missing_queue_of_a_session_that_is_there_is_a_failed_read(self):
         """The session answers; its queue does not. The stop is not quiet."""
         governor = self.governor()
         sid, _lease = self.lane_with_a_queue(governor)
         governor.host.fake.ignore_cancel = True
+        self.local_session(governor, sid)
         self.missing_queue(governor, sid)
         self.cancel(governor)
         first = self.tick_until(governor, passes=1)

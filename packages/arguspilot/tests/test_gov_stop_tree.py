@@ -52,8 +52,15 @@ class Base(GovCase):
                  "python fixture_worker.py --stage review")
 
     def lane_with_a_queue(self, governor, lane=LANE, sid=SID, key=None):
-        """One live session of the lane, a running turn and a queued prompt."""
-        governor.host.fake.add(sid, ">> " + lane, metadata={"bvh_lane": lane})
+        """One live session of the lane, a running turn and a queued prompt.
+
+        The prompts are landed in the fake host's own state (`land_prompt`), not
+        sent over the loopback wire: a send a starved host drops leaves the
+        session without the turn or the queue this fixture says it made, and the
+        cases below cannot tell that from the state they meant to build.
+        """
+        fake = governor.host.fake
+        fake.add(sid, ">> " + lane, metadata={"bvh_lane": lane})
         lease = governor.leases().acquire(
             "session", key or lane + "/stop", "governor/" + lane,
             (ifc.ProcessIdentity.current(),), 3600)
@@ -64,9 +71,16 @@ class Base(GovCase):
                                              lease.lease_id))
         self.conn.commit()
         # host 2.10.1's own behaviour: a cancel starts the next queued prompt
-        governor.host.fake.drop_queue_on_cancel = False
-        governor.host.prompt(sid, "the work of the lane", "p-1")
-        governor.host.prompt(sid, "the queued one", "p-2")
+        fake.drop_queue_on_cancel = False
+        fake.land_prompt(sid, "p-1", "the work of the lane")
+        fake.land_prompt(sid, "p-2", "the queued one")
+        self.assertTrue(fake.sessions[sid].get("turn"),
+                        "the fixture has no running turn: %s"
+                        % (fake.sessions[sid],))
+        self.assertEqual([one["prompt_id"] for one in
+                          fake.sessions[sid]["queued"]], ["p-2"],
+                         "the fixture's queue is not the one it made: %s"
+                         % (fake.sessions[sid],))
         return sid, lease.lease_id
 
     def cancel(self, governor, lane=LANE, request_id="stop-tree-1"):
@@ -161,8 +175,9 @@ class Base(GovCase):
                 "VALUES(?, ?, 'active', ?, ?)",
                 (sid, ">> " + lane, lane, lease.lease_id))
             for number in range(prompts):
-                governor.host.prompt(sid, "work %d" % number,
-                                     "%s-p%d" % (sid, number))
+                # the host's own state, not a wire send a starved host may drop
+                governor.host.fake.land_prompt(
+                    sid, "%s-p%d" % (sid, number), "work %d" % number)
             ids.append(sid)
         self.conn.commit()
         governor.host.fake.ignore_cancel = True
@@ -187,9 +202,10 @@ class TreeStep(Base):
         first = self.tick_until(governor, passes=1)
         self.assertEqual(first.get("stepped"), "abort", first)
         # the work the lane still queues behind its running turn, after the
-        # abort step has had its one turn (the host starts queued work at once)
-        governor.host.prompt(sid, "work queued while the lane was stopping",
-                             "p-3")
+        # abort step has had its one turn (the host starts queued work at once);
+        # it is landed in the host's own state, so the queue the case asserts on
+        # is the one it made
+        fake.land_prompt(sid, "p-3", "work queued while the lane was stopping")
         body = self.tick_until(governor, passes=upkeep.STOP_LIMIT)
         # the fixture's own fact: the work of the lane outlived both steps
         self.assertIsNotNone(fake.sessions[sid].get("turn"),
