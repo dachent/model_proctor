@@ -54,3 +54,51 @@ class FailedSchema(fixture.Fixture):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+RAISING = '''
+CONTROL_MIGRATIONS = tuple(CONTROL_MIGRATIONS) + (
+    Migration(5, "the fixture's failing fifth", (
+        "ALTER TABLE schema_meta ADD COLUMN proof3_probe TEXT",
+        "ALTER TABLE no_such_table ADD COLUMN x TEXT",
+    )),
+)
+CONTROL_VERSION = 5
+'''
+
+
+class RaisingMigration(fixture.Fixture):
+    """A schema change that raises mid-migration keeps the old release.
+
+    The fixture's own fifth migration succeeds; the reader's objection was that
+    no case exercised release selection after a migration **exception**. This
+    release's fifth writes one column and then fails, so preparation itself
+    refuses, and the old release must stay the one in force.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        schema = cls.source / "core" / "state_schema.py"
+        schema.write_text(schema.read_text(encoding="utf-8") + RAISING,
+                          encoding="utf-8")
+        fixture.git(["add", "-A"], cls.source)
+        fixture.git(["-c", "user.email=fixture@example.invalid",
+                     "-c", "user.name=fixture", "commit", "-q", "-m",
+                     "a failing fifth migration"], cls.source)
+        cls.rev_fail = fixture.git(["rev-parse", "HEAD"], cls.source).strip()
+
+    def test_a_migration_exception_keeps_the_old_release(self):
+        self.old_store()
+        self.install_rev1()
+        before_record = self.pointer.read_bytes()
+        before_store = fixture.digest(self.store)
+        run, body = self.install(revision=self.rev_fail)
+        self.assertNotEqual(run.returncode, 0,
+                            (run.stdout or "")[-800:] + (run.stderr or "")[-800:])
+        self.assertEqual(fixture.governor(self.pointer), self.rev1, body)
+        self.assertEqual(self.pointer.read_bytes(), before_record,
+                         "the failed migration moved the release record")
+        self.assertEqual(fixture.digest(self.store), before_store,
+                         "the failed migration wrote the old store")
+        self.tick_of_the_record()
