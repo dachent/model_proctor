@@ -5,7 +5,7 @@ the report accepts only some of them, because a review row can be refused (no
 whole row, no cut, a verdict that does not accept) or because the code it cut
 moved after the row was written. The recount writes down, per part, which of the
 two it is: an entry, or a part left open with the half it is missing named. Its
-record is `docs/traceability/recount-r52.json`; `scripts/recount_o52.py` writes
+record is `docs/traceability/recount-r52.json`; `docs/traceability/recount_o52.py` writes
 the registry from it. This file holds the three promises that make that a result
 rather than a claim:
 
@@ -24,7 +24,7 @@ from pathlib import Path
 
 CORE = Path(__file__).resolve().parents[1]
 ROOT = CORE.parent
-for path in (CORE, ROOT / "scripts"):
+for path in (CORE, ROOT / "docs" / "traceability"):
     if str(path) not in sys.path:
         sys.path.insert(0, str(path))
 
