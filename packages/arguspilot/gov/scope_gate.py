@@ -53,7 +53,10 @@ item per tick. An item that declares nothing is not compared — there is nothin
 outside to find — it starts as it did before this rule, and the tick's report
 names it (`scope_undeclared`). The comparison is over paths only: the owner's Go
 and hold words are the ticket's text (`check` asks them there), so a plan that
-quotes them is prose, never an instruction.
+quotes them is prose, never an instruction. A declaration in syntax the matcher
+does not read (brackets, braces) is named in the report too
+(`scope_unreadable_pattern`) and is not compared: only what can be shown outside
+refuses.
 
 Stdlib only, Python 3.10.
 """
@@ -84,6 +87,9 @@ SCOPE_UNREAD = "scope_unread"
 #: An item that declares no path: not a refusal (nothing was found outside) but
 #: the fact that the ruled scope was not compared with anything (AUT-4#2).
 SCOPE_UNDECLARED = "scope_undeclared"
+#: A declaration in glob syntax the tree's matcher does not read (brackets,
+#: braces): named in the tick's report and not compared, so it never refuses.
+SCOPE_UNREADABLE_PATTERN = "scope_unreadable_pattern"
 
 
 class GateRefused(RuntimeError):
@@ -400,6 +406,17 @@ def _is_pattern(name):
     return any(char in str(name) for char in "*?")
 
 
+#: Glob syntax the tree's one matcher does not know (`decisions.glob_to_regex`
+#: reads `*`, `**` and `?` only). A declaration carrying one of these is not
+#: compared and is not guessed at: it is named in the tick's report.
+_UNREADABLE = "[]{}"
+
+
+def _unreadable(name):
+    """A declared name whose syntax this tree's matcher cannot read."""
+    return any(char in str(name) for char in _UNREADABLE)
+
+
 def _fixed_front(pattern):
     """The folder a declared pattern's literal prefix already fixes.
 
@@ -412,27 +429,42 @@ def _fixed_front(pattern):
     return head.rsplit("/", 1)[0] if "/" in head else ""
 
 
+def _single_level(pattern):
+    """A pattern whose wildcards stay inside one folder's last segment."""
+    return "**" not in pattern
+
+
+def _suffix(pattern):
+    """The literal end of a single-level pattern's last segment (`*.md` -> `.md`)."""
+    return re.split(r"[*?]", pattern.rpartition("/")[2])[-1]
+
+
 def _covers(entry, pattern):
     """Does one ruled pattern provably cover every path a declared one names?
 
-    Two shapes only, and both are a proof: the same pattern, and a ruled
-    `<folder>/**` standing above the declaration's fixed front part — every path
-    the declaration can name starts with that front, so it is under the folder.
-    A ruled `docs/*` covers `docs/note.md` and **not** `docs/**`. Both sides are
-    read in one spelling (`_spelling`), so a Windows or `./` spelling of either
-    is the same pattern.
+    Three shapes, and each is a proof: the same pattern; a ruled `<folder>/**`
+    standing above the declaration's fixed front part (every path the declaration
+    can name starts with that front, so it is under the folder); and two
+    single-level patterns of one folder, where every name the declaration can
+    make ends with a suffix the ruling's own last segment ends with. A ruled
+    `docs/*` covers `docs/note.md` and **not** `docs/**`; `docs/*.md` covers
+    `docs/a*.md` and **not** `docs/*`. Both sides are read in one spelling
+    (`_spelling`), so a Windows or `./` spelling of either is the same pattern.
     """
     entry = _spelling(entry)
     pattern = _spelling(pattern)
     if entry == pattern:
         return True
-    if not entry.endswith("/**"):
-        return False
-    folder = entry[:-3]
-    if not folder:
-        return True                       # `**` is every path
-    front = _fixed_front(pattern)
-    return front == folder or front.startswith(folder + "/")
+    if entry.endswith("/**"):
+        folder = entry[:-3]
+        if not folder:
+            return True                   # `**` is every path
+        front = _fixed_front(pattern)
+        return front == folder or front.startswith(folder + "/")
+    if _single_level(entry) and _single_level(pattern) \
+            and entry.rpartition("/")[0] == pattern.rpartition("/")[0]:
+        return _suffix(pattern).endswith(_suffix(entry))
+    return False
 
 
 def _outside(register, ticket, names):
@@ -484,17 +516,11 @@ def _outside(register, ticket, names):
     return None
 
 
-def _undeclared(report, target, ticket):
-    """Name an item that declares no path in the tick's own record (AUT-4#2).
-
-    One fact per target per tick, and no page: nothing was found outside, so the
-    owner has nothing to answer — the fact is that the ruled scope was not
-    compared with anything.
-    """
-    fact = {"code": SCOPE_UNDECLARED, "subject": str(ticket),
-            "target": target.key,
-            "detail": "the item declares no path, so the ruled scope of %s is "
-                      "not compared with it before the start" % (ticket,)}
+def _fact(report, code, target, ticket, detail):
+    """One record in the tick's own report: the copy that survives the tick, and
+    the one a caller reading the dispatch body sees."""
+    fact = {"code": code, "subject": str(ticket), "target": target.key,
+            "detail": detail}
     named = getattr(report, "named", None)
     if isinstance(named, list):
         named.append(dict(fact))
@@ -507,6 +533,31 @@ def _undeclared(report, target, ticket):
         dispatch_named.append(dict(fact))
 
 
+def _undeclared(report, target, ticket):
+    """Name an item that declares no path in the tick's own record (AUT-4#2).
+
+    One fact per target per tick, and no page: nothing was found outside, so the
+    owner has nothing to answer — the fact is that the ruled scope was not
+    compared with anything.
+    """
+    _fact(report, SCOPE_UNDECLARED, target, ticket,
+          "the item declares no path, so the ruled scope of %s is not compared "
+          "with it before the start" % (ticket,))
+
+
+def _unreadable_declaration(report, target, ticket, names):
+    """Name the declared syntax this gate cannot read, once, and page nobody.
+
+    A bracket or a brace is not in the tree's glob grammar, so nothing can be
+    shown about the paths it names — and nothing is guessed at. The item starts
+    as it did at the base; the report carries the words that were not read.
+    """
+    _fact(report, SCOPE_UNREADABLE_PATTERN, target, ticket,
+          "%d declared name(s) use glob syntax this tree's matcher does not read "
+          "(%s), so the ruled scope of %s is not compared with them"
+          % (len(names), names, ticket))
+
+
 def check_declared(governor, target, plan, *, report=None, at=None):
     """AUT-4#2: an item whose declared paths fall outside the ruled scope does not start.
 
@@ -515,15 +566,21 @@ def check_declared(governor, target, plan, *, report=None, at=None):
     start costs no read, and the text judged here is the plan gate's own read
     (`wiring.plan`'s `body`) — this gate never reads the plan home a second time.
     `None` when the item may start; the refusal dict (paged once) otherwise. A
-    plan that declares no path is not compared, and the tick's report names it.
+    plan that declares no path is not compared, and the tick's report names it;
+    a declaration in syntax the matcher does not read is named there too and is
+    not compared, so only what can be shown outside refuses.
     """
     import closure_scope
     ticket = target.tracker_ticket
     body = (plan or {}).get("body") if isinstance(plan, dict) else None
     text = body if isinstance(body, str) else ""
     names = _declared_paths(text, ticket) if text.strip() else []
+    unreadable = [one for one in names if _unreadable(one)]
+    if unreadable and report is not None:
+        _unreadable_declaration(report, target, ticket, unreadable)
+    names = [one for one in names if not _unreadable(one)]
     if not names:
-        if report is not None:
+        if report is not None and not unreadable:
             _undeclared(report, target, ticket)
         return None
     register = governor.register()

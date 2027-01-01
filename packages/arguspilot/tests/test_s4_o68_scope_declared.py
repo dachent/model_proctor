@@ -189,5 +189,87 @@ class Prose(Base):
         self.assertEqual(self.sessions(), 0, "a held item opened a session")
 
 
+class Patterns(Base):
+    """A declaration is refused only when it can be shown outside (fault 2)."""
+
+    def test_a_single_level_declaration_under_a_single_level_ruling_starts(self):
+        """`docs/a*.md` names one level of `docs`; so does the ruling `docs/*.md`.
+
+        Every member of the declaration is admitted by the ruling — the same
+        folder, and a suffix the ruling's own suffix ends with — but coverage was
+        asked only as "the same pattern, or a ruled `<folder>/**` above it", so
+        an in-scope declaration was refused.
+        """
+        self.ruled("docs/*.md")
+        self.declared("docs/a*.md")
+        report = self.tick(self.governor)
+        started, refused = self.answer(report)
+        self.assertEqual(refused, [], report.dispatch)
+        self.assertEqual(started, [TARGET], (report.dispatch, report.pages))
+        self.assertEqual(self.sessions(), 1, "an in-scope pattern did not start")
+
+    def test_a_recursive_declaration_under_a_single_level_ruling_is_not_started(self):
+        """The other side of it: `docs/*` names one level, `docs/**` all below."""
+        self.ruled("docs/*")
+        self.declared("docs/**")
+        report = self.tick(self.governor)
+        started, refused = self.answer(report)
+        self.assertEqual(started, [], report.dispatch)
+        self.assertEqual([one["code"] for one in refused],
+                         [closure_scope.SCOPE_OUTSIDE], report.dispatch)
+        self.assertEqual(self.sessions(), 0, "a refused item opened a session")
+
+    def test_a_bracket_pattern_is_named_and_starts(self):
+        """`docs/[ab]*.md` is syntax the tree's matcher does not know.
+
+        Its members all stay in `docs` and end `.md` whether the brackets are a
+        character class or two literal characters, so nothing is shown outside.
+        The gate does not guess at what it cannot read: it names the declaration
+        once in the tick's report and the item starts, as it did at the base.
+        """
+        self.ruled("docs/*.md")
+        self.declared("docs/[ab]*.md")
+        report = self.tick(self.governor)
+        started, refused = self.answer(report)
+        self.assertEqual(refused, [], report.dispatch)
+        self.assertEqual(started, [TARGET], (report.dispatch, report.pages))
+        facts = self.named(report, UNREADABLE)
+        self.assertEqual(len(facts), 1, report.named)
+        self.assertIn("docs/[ab]*.md", facts[0]["detail"], facts[0])
+        self.assertEqual(self.pages(report, UNREADABLE), [], report.pages)
+        self.assertEqual(self.named(report, UNDECLARED), [], report.named)
+
+    def test_a_brace_declaration_is_not_split_into_a_false_name(self):
+        """`docs/{a,b}.md` under `docs/**`: two unreadable names, not an outside one.
+
+        The declaration reader splits a `SCOPE:` line at its commas, so the brace
+        expression arrives as `docs/{a` and `b}.md`. The second is no path the
+        owner wrote, and refusing on it refused the item by a name nobody ruled
+        about.
+        """
+        self.ruled("docs/**")
+        self.declared("docs/{a,b}.md")
+        report = self.tick(self.governor)
+        started, refused = self.answer(report)
+        self.assertEqual(refused, [], report.dispatch)
+        self.assertEqual(started, [TARGET], (report.dispatch, report.pages))
+        self.assertEqual(self.sessions(), 1,
+                         "an unreadable declaration did not start")
+        self.assertEqual(len(self.named(report, UNREADABLE)), 1, report.named)
+        self.assertEqual(self.pages(report, UNREADABLE), [], report.pages)
+
+    def test_an_outside_path_beside_an_unreadable_pattern_still_refuses(self):
+        """Not reading syntax is not reading nothing: the path still refuses."""
+        self.ruled("docs/**")
+        self.declared("vendor/x.py, docs/{a,b}.md")
+        report = self.tick(self.governor)
+        started, refused = self.answer(report)
+        self.assertEqual(started, [], report.dispatch)
+        self.assertEqual([one["code"] for one in refused],
+                         [closure_scope.SCOPE_OUTSIDE], report.dispatch)
+        self.assertIn("vendor/x.py", refused[0]["detail"], refused[0])
+        self.assertEqual(self.sessions(), 0, "a refused item opened a session")
+
+
 if __name__ == "__main__":
     unittest.main()
