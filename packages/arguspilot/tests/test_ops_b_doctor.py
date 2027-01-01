@@ -184,9 +184,17 @@ class CleanStore(GovCase):
         self.tick(governor)
         scratch = self.roots.tmp / "scratch"
         scratch.mkdir(parents=True, exist_ok=True)
+        # the two host homes this case's probes may try, in the case's own
+        # folder: the product takes them as roots, and a folder that is not
+        # there is UNKNOWN rather than a clean row
+        home = self.roots.tmp / "home"
+        (home / ".claude").mkdir(parents=True, exist_ok=True)
+        (home / ".kimi-code").mkdir(parents=True, exist_ok=True)
         ops.probes(str(self.roots.state), roots={
             "state": str(self.roots.state), "custody": str(self.roots.custody),
-            "gov": str(self.roots.gov), "scratch": str(scratch)},
+            "gov": str(self.roots.gov), "scratch": str(scratch),
+            "claude_home": str(home / ".claude"),
+            "kimi_home": str(home / ".kimi-code")},
             out=str(self.roots.state / "probes.json"),
             stop="auto")
         body = self._doctor()

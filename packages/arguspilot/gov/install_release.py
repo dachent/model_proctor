@@ -1478,6 +1478,8 @@ def write_shims(root, folder, python=None):
     own interpreter and `console.py`, so `arguspilot status --state <s>` works in
     a shell without a launcher script. They sit outside the locked release: the
     release is read-only after the lock, the two names must follow the next one.
+    A file that already holds the body is not written again, so a repeat install
+    that agrees with the record writes nothing (BA-1).
     `root` is the root the caller has already resolved (the install entry is the
     one place the write-path policy applies).
     """
@@ -1491,9 +1493,14 @@ def write_shims(root, folder, python=None):
         target.parent.mkdir(parents=True, exist_ok=True)
         body = ('@echo off\r\n"%s" "%s" --as %s %%*\r\n'
                 % (interpreter, console, name))
-        temporal = target.with_suffix(".cmd.tmp")
-        temporal.write_text(body, encoding="utf-8", newline="")
-        os.replace(str(temporal), str(target))
+        try:
+            same = target.read_bytes() == body.encode("utf-8")
+        except OSError:
+            same = False
+        if not same:
+            temporal = target.with_suffix(".cmd.tmp")
+            temporal.write_text(body, encoding="utf-8", newline="")
+            os.replace(str(temporal), str(target))
         names[name] = str(target)
     return names
 
@@ -1590,11 +1597,8 @@ def _lock_and_finish(record, root, sha, principal, first_tick, at=None,
                                  store=store))
         # AJ-3: the operator's names and the definition follow the pointer; a
         # failed or deferred run above never reaches this line
-        record["shims"] = write_shims(root, final, python=_shim_python(final))
         record["config"] = str(config_file)
-        record["task"] = task_definition(
-            final, principal, config=_pointer_config(state_home, config_file))
-        record["definition"] = _write_definition(root, record["task"])
+        _settle_names(record, root, principal, state_home)
         return record
     return _maybe_first_tick(record, root, sha, principal, first_tick, at,
                              lock=lock, owed=owed, store=store, body=body,
@@ -1618,6 +1622,10 @@ def _finish_ready(record, root, sha, principal, first_tick, at=None,
         # the same install runs nothing and writes nothing. A fixture's install
         # without a tick ("installed") repeats the same way.
         record["repeat"] = True
+        # BA-1: a crash behind the switch can leave the three files on the old
+        # release; the repeat compares them with the record and puts right only
+        # what differs, so a repeat that agrees still writes nothing
+        _settle_names(record, root, principal, state_home)
         return record
     if not first_tick:
         if owed:
@@ -1639,23 +1647,64 @@ def _finish_ready(record, root, sha, principal, first_tick, at=None,
                                  state_home=state_home, config=config_file,
                                  store=store))
         # AJ-3: the operator's names and the definition follow the pointer
-        record["shims"] = write_shims(root, final, python=_shim_python(final))
         record["config"] = str(config_file)
-        record["task"] = task_definition(
-            final, principal, config=_pointer_config(state_home, config_file))
-        record["definition"] = _write_definition(root, record["task"])
+        _settle_names(record, root, principal, state_home)
         return record
     return _maybe_first_tick(record, root, sha, principal, first_tick, at,
                              lock=lock, owed=owed, store=store, body=body,
                              state_home=state_home)
 def _write_definition(root, definition):
-    """The task definition beside the release: built and compared, never registered."""
+    """The task definition beside the release: built and compared, never registered.
+
+    A file that already holds the definition is not written again (BA-1): the
+    repeat install compares before it puts anything right.
+    """
     target = Path(root) / "task.json"
+    text = json.dumps(definition, indent=2, sort_keys=True) + "\n"
+    try:
+        if target.read_text(encoding="utf-8") == text:
+            return str(target)
+    except OSError:
+        pass
     temporal = target.with_suffix(".json.tmp")
-    temporal.write_text(json.dumps(definition, indent=2, sort_keys=True) + "\n",
-                        encoding="utf-8")
+    temporal.write_text(text, encoding="utf-8")
     os.replace(str(temporal), str(target))
     return str(target)
+
+
+def _definition_principal(root):
+    """The principal the definition beside the release already names, if any."""
+    try:
+        body = json.loads((Path(root) / "task.json").read_text(
+            encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return body.get("principal") if isinstance(body, dict) else None
+
+
+def _settle_names(record, root, principal, state_home):
+    """Put the operator's names and the definition on the release the record names.
+
+    BA-1: a crash behind the switch leaves `arguspilot.cmd`, `runproctor.cmd`
+    and `task.json` on the old release, and a repeat of the same install used to
+    return before anything looked at them. Every install, a repeat included,
+    asks the record and writes only what differs, so a repeat that agrees writes
+    nothing (K-4c) and a repeat that does not puts them right. A caller that
+    names no principal keeps the one the definition already names.
+    """
+    body = _pointer(Path(state_home)) or {}
+    revision = body.get("revision")
+    if not revision:
+        return record
+    folder = Path(root) / RELEASES_DIR / revision
+    if principal is None:
+        principal = _definition_principal(root)
+    record["shims"] = write_shims(root, folder, python=_shim_python(folder))
+    record["task"] = task_definition(
+        folder, principal,
+        config=_pointer_config(Path(state_home), body.get("config")))
+    record["definition"] = _write_definition(root, record["task"])
+    return record
 
 
 def _release_schema(folder):
@@ -1880,7 +1929,6 @@ def _maybe_first_tick(record, root, sha, principal, first_tick, at=None,
             store_upgrade.drop_probe(state_home)
         raise
     # AJ-3: after the pointer, never before it
-    record["shims"] = write_shims(root, folder, python=_shim_python(folder))
     try:
         _write_switch(root, sha, previous, switched=True, at=at)
     except OSError as exc:
@@ -1889,9 +1937,7 @@ def _maybe_first_tick(record, root, sha, principal, first_tick, at=None,
         record["switch_record"] = "unwritten: %s: %s" % (type(exc).__name__, exc)
     record.update(state=("upgraded" if previous is not None else "installed"),
                   config=str(config_file), store=str(db), authorized=sha)
-    record["task"] = task_definition(
-        folder, principal, config=_pointer_config(state_home, config_file))
-    record["definition"] = _write_definition(root, record["task"])
+    _settle_names(record, root, principal, state_home)
     return record
 
 
