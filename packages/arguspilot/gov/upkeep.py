@@ -534,10 +534,17 @@ def _page_unproven(governor, scope, body, at, report):
 
 
 def _page_stood(governor, scope, body):
-    """Has this episode's page a receipt in the store? (no write, no condition)"""
+    """Has any occurrence of this episode's page a receipt? (no write, no condition)
+
+    The receipt is the page. A condition that closed and came back stands at its
+    next occurrence (`pages.key_for`), and the receipt under that key is this
+    episode's page: asking only for the first occurrence would leave an episode
+    whose page the tracker already has open for ever.
+    """
     import pages as pages_module
-    key = pages_module.key_for("stop_unproven", _page_digest(scope, body))
-    return pages_module.posted(governor.store().connection(), key) is not None
+    return pages_module.posted_any(
+        governor.store().connection(), "stop_unproven",
+        _page_digest(scope, body)) is not None
 
 
 # -- the operator's cancel --------------------------------------------------

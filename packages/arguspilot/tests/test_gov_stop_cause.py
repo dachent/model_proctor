@@ -639,5 +639,57 @@ class MissingQueue(Kit):
                       % (self.text_of(pages[0]),))
 
 
+class Standing(Kit):
+    """A page stands once any occurrence of the episode's key has its receipt.
+
+    A condition that closed and came back (a tick without the page ticket, then
+    delivery) pages under its next occurrence (`pages.key_for`). Asking only for
+    the first occurrence's key reads that receipt as no receipt, so the episode
+    is never closed and the page is never sent again: one comment, no closure,
+    for ever (`read-x-11d.md`, "This change" 1).
+    """
+
+    def test_a_page_that_stood_at_its_second_occurrence_still_closes(self):
+        """Refused first delivery, one tick without the ticket, then the cause ends."""
+        governor = self.governor()
+        sid, _lease = self.lane_with_a_queue(governor)
+        governor.host.fake.ignore_cancel = True
+        governor.writer().settle_seconds = 0.0
+        refused = self.refuse_one_comment(governor)
+        self.cancel(governor)
+        body = self.tick_until(governor, passes=upkeep.STOP_LIMIT)
+        self.assertEqual(body.get("state"), "given_up", body)
+        self.assertTrue(refused["refused"],
+                        "the fixture's first page was never refused")
+        self.assertEqual(self.pages(governor), [],
+                         "the refused page was delivered after all")
+        # one tick with the optional page ticket unset: the page is not asked
+        # for, so the ordinary clear closes the condition it stands for
+        ticket = governor.page_ticket
+        governor.page_ticket = None
+        self.tick_later(governor)
+        governor.page_ticket = ticket
+        for _round in range(4):
+            self.tick_later(governor)
+            if self.pages(governor):
+                break
+        self.assertEqual(len(self.pages(governor)), 1,
+                         "the episode's page was never delivered: %s"
+                         % (self.pages(governor),))
+        # the work of the lane ends: only the cause read can keep it open
+        governor.host.fake.finish(sid)
+        governor.host.fake.finish(sid)
+        for _round in range(4):
+            self.tick_later(governor)
+            if self.causes():
+                break
+        self.assertEqual(len(self.pages(governor)), 1,
+                         "one episode was paged twice: %s"
+                         % (self.pages(governor),))
+        self.assertEqual(len(self.causes()), 1,
+                         "an episode whose page stood at its second occurrence "
+                         "was never closed: %s" % (self.causes(),))
+
+
 if __name__ == "__main__":
     unittest.main()

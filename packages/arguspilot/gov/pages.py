@@ -458,6 +458,31 @@ def posted(conn, key):
                 payload.get("at", ""), True)
 
 
+def posted_any(conn, code, digest):
+    """The page **any** occurrence of this condition has in the ledger, or None.
+
+    `posted` asks for one occurrence's key. A condition that closed and came
+    back stands at its next occurrence (`key_for`), and the receipt under that
+    key is the same condition's page: a reader that asks only for the first
+    occurrence's key reads a delivered page as undelivered for ever.
+    """
+    _text(code, "posted_any", "code")
+    _text(digest, "posted_any", "digest")
+    head = "page:%s%s:%s" % (KEY_PREFIX, code, digest[:16])
+    row = conn.execute(
+        "SELECT entity_id, payload FROM events WHERE id >= ? AND id < ? "
+        "ORDER BY id LIMIT 1", (head, head + ";")).fetchone()
+    if row is None:
+        return None
+    try:
+        payload = json.loads(row["payload"] or "{}")
+    except ValueError:
+        payload = {}
+    return Page(row["entity_id"], payload.get("ticket", ""), "delivered",
+                payload.get("comment_id", ""), payload.get("remote_id", ""),
+                payload.get("at", ""), True)
+
+
 # -- the spill -------------------------------------------------------------
 def _root(state_root):
     if not isinstance(state_root, (str, os.PathLike)) or not str(state_root):
