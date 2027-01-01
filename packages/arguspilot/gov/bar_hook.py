@@ -151,6 +151,12 @@ class Hook:
         self._merged_from = {}
         self._merged_through = {}
         self._landed = set()
+        #: MRG-3 (decision C): the members of a record the train has not settled
+        #: (a merge without its read-back): the train's own, named as waiting.
+        self._waiting = set()
+        #: True while this base's records cannot be read: nothing is known about
+        #: what the train merged, so no merge is paged as an outside one.
+        self._own_unread = False
         #: r1: the pages this tick could not deliver, named in the tick's report
         #: with the code the page path refused (a page is not silence).
         self.pages_refused = []
@@ -370,12 +376,19 @@ class Hook:
             train_reasons = ()
             if self.train is not None:
                 out["train"], train_reasons = self._train()
+                waiting = sorted(int(one) for one in
+                                 getattr(self, "_waiting", ()) or ())
+                if waiting and isinstance(out["train"], dict):
+                    # decision C: named in the tick's report as waiting for the
+                    # train's read-back, whatever the run's own state is
+                    out["train"] = dict(out["train"], waiting=waiting)
             # MRG-3: the merged side is read on every tick no train is running
             # in — one listing per base, bounded by the two stored facts
             # while a train runs its landed merge is in no record yet: the read
             # waits for the record, and the bound stays where it is
             running = (out.get("train") or {}).get("state") == "running"
-            outside = self._outside(now=now, hold=running)
+            outside = self._outside(
+                now=now, hold=running or bool(getattr(self, "_own_unread", False)))
             if outside:
                 out["merged_outside"] = [one.as_dict() for one in outside]
                 if isinstance(out.get("train"), dict):
@@ -467,23 +480,30 @@ class Hook:
             self._page(reason)
             return {"state": "held", "refused": reason.as_dict(), "batches": [],
                     "landed": [], "pages": [reason.as_dict()]}, (reason,)
+        # MRG-3 (decision C): what a record of this base says about the train's
+        # own merges is read on **every** tick, not only when a run ends: a
+        # record the train left at `merged` names the members whose merge stands
+        # without its read-back, and those are never an outside merge.
+        numbers, waiting, unread = train_module.own(body, branch)
+        self._waiting = set(waiting or ())
+        self._own_unread = bool(unread)
+        if unread:
+            reason = refusal.make("adapter_unknown", branch, unread)
+            self._page(reason)
+            if state in ("done", "failed", "unreadable") or (
+                    state == "timeout" and train_module.over(folder)):
+                return {"state": "held", "refused": reason.as_dict(),
+                        "batches": [], "landed": [],
+                        "pages": [reason.as_dict()]}, (reason,)
+        else:
+            self._landed |= set(numbers or ())
         if state in ("done", "failed", "unreadable") or (
                 state == "timeout" and train_module.over(folder)):
             # LED-4: a member is landed when the train's own durable record of
             # its batch says so -- never when the printed report names it. The
             # records are read after every end of a run, clean or not, and what
             # they say is kept once (a set) and saved before the run's marker
-            # goes: a second kill in between used to take the batch back. A
-            # record folder that cannot be read is held and named, the marker
-            # stays, and nothing is claimed.
-            numbers, unread = train_module.landed(body, branch)
-            if unread:
-                reason = refusal.make("adapter_unknown", branch, unread)
-                self._page(reason)
-                return {"state": "held", "refused": reason.as_dict(),
-                        "batches": [], "landed": [],
-                        "pages": [reason.as_dict()]}, (reason,)
-            self._landed |= numbers
+            # goes: a second kill in between used to take the batch back.
             self._save()
             failure = None
             if state in ("timeout", "unreadable", "failed"):
@@ -555,8 +575,18 @@ class Hook:
         queue = train_module.queue_of(entries)
         document = train_module.queue_document(queue)
         if not document.get("prs"):
-            return {"state": "idle", "branch": branch, "batches": [],
-                    "landed": []}, ()
+            answer = {"state": "idle", "branch": branch, "batches": [],
+                      "landed": []}
+            if self._waiting:
+                # decision C: the record waits for the train's read-back, and
+                # the shipped command cannot be started for it alone -- an empty
+                # `prs` list is refused (`no 'prs' list`), and the reconcile that
+                # would settle it runs only inside a start. What is missing is
+                # named rather than guessed at.
+                answer["not_started"] = (
+                    "the shipped train refuses an empty queue (no 'prs' list), "
+                    "so the record waits for the next run that has work")
+            return answer, ()
         queue_path = os.path.join(folder, "train-queue.json")
         _write_json(queue_path, document)
         started = train_module.start_script(
@@ -616,8 +646,9 @@ class Hook:
         `list_prs` answers the open side, so a merge is never in that feed: the
         merged side is `host.merged_into(base, since=bound)`, read **once per
         tick per base**, except while a train runs (its own merge is in no record
-        yet) — a merge made between trains is the case the rule is for. Two facts keep the read bounded, both
-        in the state file:
+        yet) and while this base's records cannot be read (nothing is known about
+        what the train did) — a merge made between trains is the case the rule
+        is for. Two facts keep the read bounded, both in the state file:
 
         * `merged_from` — the instant this hook began watching the base, written
           on the first read and never re-taken. The first read therefore pages
@@ -630,7 +661,9 @@ class Hook:
 
         Cost per tick: one listing per base, and one `pr_state` per row merged
         since the bound. A landed merge is compared with everything the train's
-        own record ever said it landed (`_landed`), not with this report alone.
+        own record ever said it landed, and a record left at `merged` names its
+        members as waiting (`bar/train.own`) — decision C: they are the train's
+        own, never an outside merge.
         """
         import hosts as hosts_module
         import train as train_module
@@ -639,7 +672,8 @@ class Hook:
         if isinstance(self.train, dict) and branch:
             bases.append(branch)
         reasons = []
-        landed = {"landed": [sorted(self._landed)] if self._landed else []}
+        ours = set(self._landed) | set(getattr(self, "_waiting", ()) or ())
+        landed = {"landed": [sorted(ours)] if ours else []}
         for base in bases:
             start = self._merged_from.get(base)
             if not start:

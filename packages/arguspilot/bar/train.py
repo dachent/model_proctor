@@ -494,6 +494,51 @@ def _landed_record(record):
     return isinstance(readback, dict) and readback.get("on_base") is True
 
 
+def own(body, branch):
+    """`(landed, waiting, why)`: what this base's own records say.
+
+    `landed` is every member a record of this base says stands on it
+    (`_landed_record`). `waiting` is every member of a record the train has **not
+    settled** -- the merge happened and its read-back did not, or the run died
+    before the merge was decided. Those members are the train's own: the tick
+    names them as waiting for the train's read-back and never pages them as an
+    outside merge, and the next train's own reconcile settles them as it does
+    today. `why` is set when the records cannot be read at all.
+    """
+    import merge_train as merge_train_module
+    folder = records_of(body)
+    if not folder or not os.path.isdir(folder):
+        return set(), set(), None
+    try:
+        store = merge_train_module.RecordStore(folder)
+        records = store.all_records()
+        pending = store.pending()
+    except (merge_train_module.TrainRefused, OSError) as exc:
+        return None, None, "the train's batch records cannot be read (%s)" % (exc,)
+    landed, waiting = set(), set()
+    for record in records:
+        if str(record.get("base_ref") or "") != str(branch or ""):
+            continue
+        if _landed_record(record):
+            landed |= _numbers_of(record)
+    for record in pending:
+        if str(record.get("base_ref") or "") != str(branch or ""):
+            continue
+        waiting |= _numbers_of(record)
+    return landed, waiting, None
+
+
+def _numbers_of(record):
+    """The PR numbers one record's batch names."""
+    out = set()
+    for one in _batch_numbers(record):
+        try:
+            out.add(int(one))
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
 def landed(body, branch):
     """`(numbers, why)`: the members the train's own records say landed.
 
@@ -507,26 +552,8 @@ def landed(body, branch):
     so; `why` is set when the records cannot be read at all, and then nothing is
     claimed.
     """
-    import merge_train as merge_train_module
-    folder = records_of(body)
-    if not folder or not os.path.isdir(folder):
-        return set(), None
-    try:
-        records = merge_train_module.RecordStore(folder).all_records()
-    except (merge_train_module.TrainRefused, OSError) as exc:
-        return None, "the train's batch records cannot be read (%s)" % (exc,)
-    numbers = set()
-    for record in records:
-        if str(record.get("base_ref") or "") != str(branch or ""):
-            continue
-        if not _landed_record(record):
-            continue
-        for one in _batch_numbers(record):
-            try:
-                numbers.add(int(one))
-            except (TypeError, ValueError):
-                continue
-    return numbers, None
+    numbers, _waiting, why = own(body, branch)
+    return numbers, why
 
 
 def _write_json(path, body):

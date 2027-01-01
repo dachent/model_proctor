@@ -1861,7 +1861,11 @@ class MergeTrain:
                                             "composed_sha": composed})
                 continue
             tree = _call(self.host, "tree_of", composed)
-            record["readback"] = {"head": head, "tree": tree, "recovered": True}
+            # a settle names the read-back `_land` names: the tested commit is an
+            # ancestor of this base, so it is on the base -- without that fact a
+            # recovered landing is invisible to the bar's own reader (decision C)
+            record["readback"] = {"head": head, "tree": tree, "recovered": True,
+                                  "on_base": True}
             state = ("landed" if tree == record.get("composed_tree")
                      else "readback_mismatch")
             if state != "landed":
