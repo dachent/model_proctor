@@ -27,6 +27,7 @@ for _path in (_HERE, _PKG, str(_PKG / "bar"), str(_REPO / "core")):
 
 import admission  # noqa: E402
 import test_bar_approval as fixture  # noqa: E402
+import test_bar_b as tick_fixture  # noqa: E402
 
 
 class WaiverOnly(unittest.TestCase):
@@ -48,6 +49,47 @@ class WaiverOnly(unittest.TestCase):
                      for number in range(1, 6)})
         self.assertFalse(one.approved, one.as_dict())
         self.assertIn("verdict_missing", one.codes, one.as_dict())
+
+
+class WaiverAtTheTick(tick_fixture.Admission):
+    """The governor's own decision (`gov/bar_hook.py`), with a stored waiver.
+
+    The hook hands `admission.check` a `Judged` record and no waivers; a waiver
+    row that stands in the store for another sprint's verdict must not make the
+    hook approve an admission that has no verdict of its own.
+    """
+
+    def stored_waiver(self):
+        import json
+        for run, arm in (("A-9", "A"), ("A-8", "A"), ("B-9", "B")):
+            self.bed.conn.execute(
+                "INSERT INTO ab_runs(id, arm, sprint, attempt_no, tree_sha, "
+                "manifest_hash, status) VALUES(?,?,?,?,?,?,?)",
+                (run, arm, "s9", 1 if run != "A-8" else 2,
+                 "tree-main" if arm == "A" else "tree-other", "m" * 64,
+                 "complete"))
+        self.bed.conn.execute(
+            "INSERT INTO ab_verdicts(id, sprint, a_run, a_repeat_run, b_run, "
+            "a_tree_sha, b_tree_sha, attempt_no, verdict, planted_checked, "
+            "compared_paths, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            ("V-9", "s9", "A-9", "A-8", "B-9", "tree-main", "tree-other", 1,
+             "PASS", 1, json.dumps([]), "2026-12-20T10:00:00Z"))
+        self.bed.conn.execute(
+            "INSERT INTO waivers(id, verdict_id, item, owner_source_id, text, "
+            "created_at) VALUES(?,?,?,?,?,?)",
+            ("W-9", "V-9", "a comparison", "jira:comment:900",
+             "the owner waived one item of another sprint", "2026-12-20T10:00:00Z"))
+        self.bed.conn.commit()
+
+    def test_a_waiver_standing_elsewhere_does_not_approve_the_admission(self):
+        host = self.host(verdict=None)
+        self.stored_waiver()
+        one = self.answer(self.tick_main(host))
+        self.assertFalse(one["approved"], one)
+        self.assertIn("verdict_missing", one["codes"], one)
+        self.assertEqual(host.writes, [],
+                         "a stored waiver was taken for the run")
+
 
 if __name__ == "__main__":
     unittest.main()
