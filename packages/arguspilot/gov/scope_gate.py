@@ -56,7 +56,9 @@ and hold words are the ticket's text (`check` asks them there), so a plan that
 quotes them is prose, never an instruction. A declaration in syntax the matcher
 does not read (brackets, braces) is named in the report too
 (`scope_unreadable_pattern`) and is not compared: only what can be shown outside
-refuses.
+refuses. A declared pattern whose reach holds a file J-4 protects while its own
+front does not sit in a protected place is named as well
+(`scope_protected_contained`), and a pattern whose front does is refused.
 
 Stdlib only, Python 3.10.
 """
@@ -90,6 +92,9 @@ SCOPE_UNDECLARED = "scope_undeclared"
 #: A declaration in glob syntax the tree's matcher does not read (brackets,
 #: braces): named in the tick's report and not compared, so it never refuses.
 SCOPE_UNREADABLE_PATTERN = "scope_unreadable_pattern"
+#: A declared pattern whose reach holds a path J-4 protects while its own front
+#: does not: nothing is shown outside, so it starts and the report states it.
+SCOPE_PROTECTED_CONTAINED = "scope_protected_contained"
 
 
 class GateRefused(RuntimeError):
@@ -467,6 +472,66 @@ def _covers(entry, pattern):
     return False
 
 
+def _protected_front(pattern):
+    """The fixed front a declared pattern shares with a protected place, or None.
+
+    J-4's places are `closure_scope._protected_path`'s answer, and a front is a
+    folder: the question is whether a path *under* that folder is protected —
+    which is how `.github/workflows` is a place and `.github` is not. The front's
+    own entry is a folder, so its answer is read one path below it.
+    """
+    import closure_scope
+    front = _fixed_front(_spelling(pattern))
+    probe = (front + "/x") if front else "x"
+    return front if closure_scope._protected_path(probe) else None
+
+
+def _named_pattern(pattern, ruled):
+    """Does the ruling name this declaration literally (J-4's only exception)?
+
+    A scope entry that is the declaration itself names it, and a scope entry with
+    no glob that is the declaration's fixed front names the place it stays in.
+    Anything else is a wildcard reaching a workflow, verification or a frozen
+    file, which J-4 does not let a wildcard do.
+    """
+    text = _spelling(pattern)
+    front = _fixed_front(text)
+    for entry in ruled:
+        entry = _spelling(entry)
+        if entry == text:
+            return True
+        if any(char in entry for char in "*?"):
+            continue
+        if front and entry == front:
+            return True
+    return False
+
+
+#: One path under the place `closure_scope._protected_path` protects by prefix.
+#: A declaration that can name it can name a workflow: J-4's reach, which the
+#: report states and does not refuse.
+WORKFLOW_PROBE = ".github/workflows/ci.yml"
+
+
+def _protected_reached(patterns):
+    """[(pattern, the protected paths it reaches)] for the declarations that do.
+
+    The frozen files are `closure_scope`'s own list; the workflows place is read
+    by one path under it, the same way `_protected_front` reads the front.
+    """
+    import closure_scope
+    import decisions
+    out = []
+    for one in patterns:
+        reached = [path for path in closure_scope._frozen_files()
+                   if decisions.in_scope(path, [one])]
+        if decisions.in_scope(WORKFLOW_PROBE, [one]):
+            reached.append(WORKFLOW_PROBE)
+        if reached:
+            out.append((one, reached))
+    return out
+
+
 def _outside(register, ticket, names):
     """(code, detail) for the first declaration this gate will not admit, or None.
 
@@ -482,7 +547,9 @@ def _outside(register, ticket, names):
     Only paths are compared. The owner's Go and hold words are the ticket's
     (`check` asks them there, on the ticket's own text), so the shared call is
     handed no text at all: a plan that quotes "do not start" or a Go example is
-    declaring paths, and prose in a plan is not an instruction.
+    declaring paths, and prose in a plan is not an instruction. A pattern whose
+    fixed front stays inside a place a wildcard may not reach (J-4) is refused
+    like the plain name, unless the ruling names it.
     """
     import closure_scope
     absolute = [one for one in names if _absolute(one)]
@@ -506,6 +573,15 @@ def _outside(register, ticket, names):
                     getattr(exc, "detail", None) or str(exc))
     if patterns:
         ruled, _row = closure_scope.ruled_scope(register, None, ticket=ticket)
+        protected = [one for one in patterns
+                     if _protected_front(one)
+                     and not _named_pattern(one, ruled)]
+        if protected:
+            return (closure_scope.SCOPE_OUTSIDE,
+                    "%d declared pattern(s) stay inside a place a wildcard may "
+                    "not reach (J-4: a workflow, verification or a frozen file) "
+                    "and the ruling does not name them literally: %s"
+                    % (len(protected), protected))
         uncovered = [one for one in patterns
                      if not any(_covers(entry, one) for entry in ruled)]
         if uncovered:
@@ -558,6 +634,23 @@ def _unreadable_declaration(report, target, ticket, names):
           % (len(names), names, ticket))
 
 
+def _contained_declaration(report, target, ticket, names):
+    """Name a declared pattern whose reach holds a file J-4 protects (no page).
+
+    Refusing it is not possible: its fixed front is not inside a protected place,
+    so no path of it is shown outside. The owner is told the reach instead — what
+    the run actually changes stays the merge bar's question.
+    """
+    patterns = [one for one in names if _is_pattern(one)]
+    reached = _protected_reached(patterns) if patterns else []
+    if not reached:
+        return
+    _fact(report, SCOPE_PROTECTED_CONTAINED, target, ticket,
+          "%d declared pattern(s) reach a path a wildcard may not change (J-4: a "
+          "workflow, verification or a frozen file): %s"
+          % (len(reached), ["%s -> %s" % (one, paths) for one, paths in reached]))
+
+
 def check_declared(governor, target, plan, *, report=None, at=None):
     """AUT-4#2: an item whose declared paths fall outside the ruled scope does not start.
 
@@ -590,6 +683,8 @@ def check_declared(governor, target, plan, *, report=None, at=None):
         refusal = (getattr(exc, "code", None) or ifc.SCHEMA_REFUSED,
                    getattr(exc, "detail", None) or str(exc))
     if refusal is None:
+        if report is not None:
+            _contained_declaration(report, target, ticket, names)
         return None
     code, detail = refusal
     return _page(governor, target, code, ticket, detail, report, at)

@@ -271,5 +271,67 @@ class Patterns(Base):
         self.assertEqual(self.sessions(), 0, "a refused item opened a session")
 
 
+class Protected(Base):
+    """J-4: a wildcard never reaches workflows, verification or a frozen file."""
+
+    def test_a_declared_pattern_in_the_workflows_folder_is_not_started(self):
+        """`.github/workflows/*` stays inside a place a wildcard may not reach.
+
+        The ruling `.github/**` covers every path there, so coverage alone admits
+        the declaration. J-4 is the owner's separate word: no wildcard reaches a
+        workflow, and only a scope entry that names it does.
+        """
+        self.ruled(".github/**")
+        self.declared(".github/workflows/*")
+        report = self.tick(self.governor)
+        started, refused = self.answer(report)
+        self.assertEqual(started, [], report.dispatch)
+        self.assertEqual([one["code"] for one in refused],
+                         [closure_scope.SCOPE_OUTSIDE], report.dispatch)
+        self.assertIn(".github/workflows", refused[0]["detail"], refused[0])
+        self.assertEqual(
+            len(self.pages(report, closure_scope.SCOPE_OUTSIDE)), 1, report.pages)
+        self.assertEqual(self.sessions(), 0, "a refused item opened a session")
+
+    def test_a_pattern_the_ruling_names_literally_starts(self):
+        """The exception: the owner named this declaration in the ruling itself."""
+        self.ruled(".github/workflows/*")
+        self.declared(".github/workflows/*")
+        report = self.tick(self.governor)
+        started, refused = self.answer(report)
+        self.assertEqual(refused, [], report.dispatch)
+        self.assertEqual(started, [TARGET], (report.dispatch, report.pages))
+
+    def test_a_plain_protected_name_is_refused_as_before(self):
+        """The rule a pattern is now judged by, on the name it was written for."""
+        self.ruled(".github/**")
+        self.declared(".github/workflows/ci.yml")
+        report = self.tick(self.governor)
+        started, refused = self.answer(report)
+        self.assertEqual(started, [], report.dispatch)
+        self.assertEqual([one["code"] for one in refused],
+                         [closure_scope.SCOPE_OUTSIDE], report.dispatch)
+        self.assertIn(".github/workflows/ci.yml", refused[0]["detail"],
+                      refused[0])
+
+    def test_a_wide_pattern_that_contains_protected_files_starts_and_is_named(self):
+        """`core/**` under `core/**` cannot be shown outside; the report says why.
+
+        The frozen files live under `core/`, so the pattern's reach holds them,
+        but its fixed front (`core`) is not inside a protected place: nothing is
+        refused, and the tick names the declaration's reach instead.
+        """
+        self.ruled("core/**")
+        self.declared("core/**")
+        report = self.tick(self.governor)
+        started, refused = self.answer(report)
+        self.assertEqual(refused, [], report.dispatch)
+        self.assertEqual(started, [TARGET], (report.dispatch, report.pages))
+        facts = self.named(report, CONTAINED)
+        self.assertEqual(len(facts), 1, report.named)
+        self.assertIn("core/state_schema.py", facts[0]["detail"], facts[0])
+        self.assertEqual(self.pages(report, CONTAINED), [], report.pages)
+
+
 if __name__ == "__main__":
     unittest.main()
