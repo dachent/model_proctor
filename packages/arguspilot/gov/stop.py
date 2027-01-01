@@ -451,14 +451,6 @@ def describe(one):
     return f"an unreadable survivor ({kind})"
 
 
-def lives(host, settled, watched, verdicts, table, passes=2, creation_time=None,
-          running=None):
-    """Everything of the tree that still lives, named; `[]` means quiet (H4)."""
-    return [describe(one) for one in
-            read_tree(host, settled, watched, verdicts, table, passes,
-                      creation_time, running)]
-
-
 def _readback(host, sid):
     """One session's state as the report's `readback` carries it.
 
@@ -483,10 +475,10 @@ def stop(host, sessions, *, observed=(), kill_started=None, wait=None,
 
     Each pass asks every session of the tree — children first — to drop its
     queue (`abort` per id) and cancel; **any answer or fault is noted and the
-    next session follows**. Then `lives()` is read (after the last cancel, twice
+    next session follows**. Then `read_tree()` is read (after the last cancel, twice
     for the states, the recorded roots and their descendants, and the job's
     verdicts), and a pass that leaves work standing is repeated until the
-    deadline. Quiet is `lives()` answering `[]`.
+    deadline. Quiet is `read_tree()` answering `[]`.
 
     `steps` is a subset of `STEPS`: `abort` and `cancel` are the verbs, and
     `tree` is the read-back alone — the tree the store recorded is ended (a
