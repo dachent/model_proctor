@@ -1243,6 +1243,27 @@ def _one_target(governor, target, views, active_holds, stamp, models=None,
     if not ok:
         return {"target": target.key, "state": "refused", "code": plan.code,
                 "detail": "the plan gate failed: %s" % plan.detail}
+    # AUT-4#2 (R11, 5.1 #24): the paths the item's accepted plan declares, asked
+    # here -- after the cheap gates above (the lane view, the cap, holds, the
+    # seat) and on the plan gate's own read, so an item that cannot start costs
+    # no read of the plan home and a plan home is read once per item per tick
+    ok, declared = _guarded("declared %s" % target.key,
+                            scope_gate.check_declared, governor, target, plan,
+                            report=report, at=stamp)
+    if not ok:
+        # READ7-B: a gate that could not answer this tick is not a cure for what
+        # it paged at the last tick -- its conditions stay open
+        import pages as pages_module
+        for one in pages_module.open_conditions(
+                governor.store().connection(), part=("target", target.key)):
+            if report is not None and one["entity"] \
+                    not in report.conditions_blind:
+                report.conditions_blind.append(one["entity"])
+        return {"target": target.key, "state": "refused", "code": declared.code,
+                "detail": "the scope gate could not answer: %s"
+                          % declared.detail}
+    if declared is not None:
+        return declared
     ok, _round = _guarded("council %s" % target.key, _council_round, governor,
                           target, plan)
     if not ok:

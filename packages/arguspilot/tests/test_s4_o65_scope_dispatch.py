@@ -396,6 +396,63 @@ class Unread(Base):
         self.assertEqual(self.sessions(), 0, "a refused item opened a session")
 
 
+#: Fifty ready tickets, one lane allowed: the fixture of the read-count node.
+READY_TICKETS = 50
+#: One slot, so forty-nine of the fifty items cannot start.
+CAP_ONE = dict(gov_kit.CAP, provider_max_in_flight=1)
+#: The plan-home reads that tick made at the base `69e86d1f` (measured there, on
+#: this fixture): the tick's own stages read each ready ticket twice, and the
+#: plan gate of the item that started reads once. 2 * 50 + 1.
+BASE_READS = 101
+
+
+class OneRead(Base):
+    """One plan read per item and tick, after the cheap gates (the reader's 5)."""
+
+    def targets(self):
+        """Fifty distinct ready tickets: nothing in the kit's own list, no edges."""
+        out = []
+        for number in range(1, READY_TICKETS + 1):
+            ticket = "PROJ-%d" % (100 + number)
+            body = dict(gov_kit.TARGET)
+            body.update(key="t-%d" % number, lane="s7a/lane-%d" % number,
+                        tracker_ticket=ticket, selection={"keys": [ticket]})
+            out.append(body)
+        return out
+
+    def counted(self):
+        """The tracker's own `read_plan`, counted: the tick's plan-home reads."""
+        tracker = self.governor._raw_tracker
+        real = tracker.read_plan
+        calls = {"read": 0}
+
+        def read_plan(key):
+            calls["read"] += 1
+            return real(key)
+
+        tracker.read_plan = read_plan
+        return calls
+
+    def test_fifty_ready_tickets_and_one_slot_cost_no_extra_plan_read(self):
+        """One lane starts; the forty-nine that cannot start cost no read.
+
+        The gate read the plan home for every target before the cap was asked, so
+        a tick that could start one lane made fifty extra reads -- each one a
+        comment listing on a live tracker. The read belongs to the plan gate,
+        which only items that can start ever reach.
+        """
+        self._gov = GovCase.governor(self, targets=self.targets(), cap=CAP_ONE)
+        calls = self.counted()
+        report = self.tick(self.governor)
+        started = [one["target"] for one in report.dispatch["started"]]
+        self.assertEqual(len(started), 1, report.dispatch)
+        self.assertLessEqual(
+            calls["read"], BASE_READS,
+            "the tick read %d plan home(s) for %d ready tickets and one slot; "
+            "the base gate read %d"
+            % (calls["read"], READY_TICKETS, BASE_READS))
+
+
 def die_after_the_refusal(config_path, plan_file):
     """The child of `test_a_kill_after_the_refusal_leaves_nothing_withdrawn`.
 

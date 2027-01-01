@@ -3,8 +3,9 @@
 
 AUT-3 and AUT-4 name five refusals at dispatch. This module is the one caller
 `closure_scope`'s dispatch rules have in the governor, and
-`gov/dispatch._one_target` calls it once, after the readiness verdict and before
-anything is leased:
+`gov/dispatch._one_target` calls it twice — `check` once, after the readiness
+verdict and before anything is leased, and `check_declared` after the plan gate
+(on its read of the plan home):
 
   * **an unwritten directive** — an owner directive of the ticket with no
     write-back row: `directive_unwritten` (AUT-3, 5.1 #33);
@@ -15,7 +16,7 @@ anything is leased:
     declares the paths it will change (its `SCOPE:` lines) and one of them is
     not inside the owner's newest scope ruling: `scope_outside` (AUT-4 R11, 5.1
     #24), and `scope_ruling_missing` for a declared item the owner ruled no
-    scope about — the gate's own comparison, the same call the merge bar makes;
+    scope about — `check_declared`, after the plan gate;
   * **a scope text changed after its approval** — `docs/g0/scopes/<id>.md` at the
     target's own base ref no longer hashes to the G0 pin's digest:
     `scope_changed` (AUT-2's "a scope changed after the G0 manifest is not
@@ -44,9 +45,13 @@ which holds the PR's `changed_paths` and calls `closure_scope.dispatch_verdict`
 with them. What an item **declares** is a fact of the start: its accepted plan's
 text carries the paths it says it will change (`SCOPE:` lines, the owner's own
 label), and those are compared with the owner's ruled paths by that same
-`dispatch_verdict`. An item that declares nothing is not compared — there is
-nothing outside to find — it starts as it did before this rule, and the tick's
-report names it (`scope_undeclared`).
+`dispatch_verdict` (plain names) and by coverage of the ruled patterns (declared
+patterns). `check_declared` asks it, **after** the plan gate and after the cheap
+local gates (`dispatch._one_target`), on the plan gate's own read of the plan
+home, so an item that cannot start costs no read and a plan home is read once per
+item per tick. An item that declares nothing is not compared — there is nothing
+outside to find — it starts as it did before this rule, and the tick's report
+names it (`scope_undeclared`).
 
 Stdlib only, Python 3.10.
 """
@@ -364,58 +369,6 @@ def _declared_paths(text, ticket):
     return out
 
 
-def _plan_text(governor, ticket):
-    """(text, why): the item's accepted plan text, or None and why it is not one.
-
-    "Accepted" is the ledger's own answer: the home's text must hash to the
-    digest `plan_home.current` holds for the ticket, which is the text
-    `plan_publish.dispatchable` binds the start to. A home with no text and a
-    text that is not the current plan declare nothing here — each names its why,
-    and the plan gate is what refuses that start, by its own code. A **read that
-    failed** is neither: the gate could not answer, so it refuses (the item does
-    not start, and the next tick reads again) rather than reading a failed read
-    as "declares nothing".
-    """
-    import plan_home
-    try:
-        raw = governor.tracker.read_plan(ticket)
-    except Exception as exc:                   # noqa: BLE001 - one refusal
-        raise GateRefused(
-            "plan", getattr(exc, "code", None) or ifc.ADAPTER_UNKNOWN,
-            "the plan home cannot be read (%s: %s), so the paths the item "
-            "declares are not compared with the ruled scope"
-            % (getattr(exc, "code", None) or type(exc).__name__,
-               str(getattr(exc, "detail", None) or exc)[:160])) from None
-    body = getattr(raw, "body", None)
-    if not isinstance(body, str) or not body.strip():
-        return (None, "the plan home holds no text for %s, so the item declares "
-                      "no path" % (ticket,))
-    try:
-        current = plan_home.current(governor.store().connection(), ticket) or {}
-    except Exception as exc:                   # noqa: BLE001 - one refusal
-        raise GateRefused(
-            "plan", ifc.SCHEMA_REFUSED,
-            "the ledger's current plan cannot be read (%s), so the home's text "
-            "is not shown to be the accepted one" % (type(exc).__name__,)) from None
-    if not current.get("digest") \
-            or plan_home.digest_of(body) != current.get("digest"):
-        return (None, "the home's text is not the plan the ledger holds current "
-                      "for %s, so its SCOPE: lines are not the accepted item's"
-                % (ticket,))
-    return (body, "")
-
-
-def _accepted_plan(governor, ticket, cache):
-    """`_plan_text` once per ticket per tick (the tick's own cache)."""
-    key = ("accepted_plan", ticket)
-    if isinstance(cache, dict) and key in cache:
-        return cache[key]
-    answer = _plan_text(governor, ticket)
-    if isinstance(cache, dict):
-        cache[key] = answer
-    return answer
-
-
 def _spelling(name):
     """One spelling of a path or a pattern: `closure_scope`'s own normaliser.
 
@@ -524,18 +477,17 @@ def _outside(register, ticket, names, text):
     return None
 
 
-def _undeclared(report, target, ticket, why):
+def _undeclared(report, target, ticket):
     """Name an item that declares no path in the tick's own record (AUT-4#2).
 
     One fact per target per tick, and no page: nothing was found outside, so the
     owner has nothing to answer — the fact is that the ruled scope was not
-    compared with anything, and why.
+    compared with anything.
     """
     fact = {"code": SCOPE_UNDECLARED, "subject": str(ticket),
             "target": target.key,
-            "detail": why or ("the item declares no path, so the ruled scope of "
-                              "%s is not compared with it before the start"
-                              % (ticket,))}
+            "detail": "the item declares no path, so the ruled scope of %s is "
+                      "not compared with it before the start" % (ticket,)}
     named = getattr(report, "named", None)
     if isinstance(named, list):
         named.append(dict(fact))
@@ -546,6 +498,37 @@ def _undeclared(report, target, ticket, why):
     dispatch_named = facts.setdefault("named", [])
     if isinstance(dispatch_named, list):
         dispatch_named.append(dict(fact))
+
+
+def check_declared(governor, target, plan, *, report=None, at=None):
+    """AUT-4#2: an item whose declared paths fall outside the ruled scope does not start.
+
+    `dispatch._one_target` calls this **after** the plan gate and after the cheap
+    local gates (the lane view, the cap, holds, the seat): an item that cannot
+    start costs no read, and the text judged here is the plan gate's own read
+    (`wiring.plan`'s `body`) — this gate never reads the plan home a second time.
+    `None` when the item may start; the refusal dict (paged once) otherwise. A
+    plan that declares no path is not compared, and the tick's report names it.
+    """
+    import closure_scope
+    ticket = target.tracker_ticket
+    body = (plan or {}).get("body") if isinstance(plan, dict) else None
+    text = body if isinstance(body, str) else ""
+    names = _declared_paths(text, ticket) if text.strip() else []
+    if not names:
+        if report is not None:
+            _undeclared(report, target, ticket)
+        return None
+    register = governor.register()
+    try:
+        refusal = _outside(register, ticket, names, text)
+    except closure_scope.ScopeRefused as exc:
+        refusal = (getattr(exc, "code", None) or ifc.SCHEMA_REFUSED,
+                   getattr(exc, "detail", None) or str(exc))
+    if refusal is None:
+        return None
+    code, detail = refusal
+    return _page(governor, target, code, ticket, detail, report, at)
 
 
 def check(governor, target, *, report=None, at=None, cache=None):
@@ -614,26 +597,6 @@ def check(governor, target, *, report=None, at=None, cache=None):
         code, subject, detail = drift
         return _page(governor, target, code, subject, detail, report, at,
                      ticket=ticket)
-    # AUT-4#2 (R11, 5.1 #24): an item whose accepted plan declares the paths it
-    # will change, and declares one outside the owner's ruled scope, is not
-    # dispatched -- the run nobody would accept is not spent. The comparison is
-    # the gate's own (`closure_scope.dispatch_verdict`, the call the merge bar
-    # makes), so its `scope_outside` and its `scope_ruling_missing` are the
-    # codes. An item that declares nothing is not compared, and the report names
-    # it: nothing was found outside, there was nothing to look at.
-    text_of_plan, why = _accepted_plan(governor, ticket, cache)
-    names = _declared_paths(text_of_plan, ticket) if text_of_plan else []
-    if names:
-        try:
-            refusal = _outside(register, ticket, names, text)
-        except closure_scope.ScopeRefused as exc:
-            refusal = (getattr(exc, "code", None) or ifc.SCHEMA_REFUSED,
-                       getattr(exc, "detail", None) or str(exc))
-        if refusal is not None:
-            code, detail = refusal
-            return _page(governor, target, code, ticket, detail, report, at)
-    elif report is not None:
-        _undeclared(report, target, ticket, why)
     return None
 
 

@@ -125,15 +125,21 @@ class Publication(object):
 
 
 class Dispatch(object):
-    """The plan one dispatch may code: the digest the run starts on (R4)."""
+    """The plan one dispatch may code: the digest the run starts on (R4).
 
-    __slots__ = ("ticket_key", "digest", "locator", "version")
+    `body` is the text this answer was read from — the plan gate's own read, so a
+    caller that must judge the text (the scope gate's declared paths, AUT-4#2)
+    reads it once, here, and never asks the plan home again.
+    """
 
-    def __init__(self, ticket_key, digest, locator, version):
+    __slots__ = ("ticket_key", "digest", "locator", "version", "body")
+
+    def __init__(self, ticket_key, digest, locator, version, body=None):
         self.ticket_key = ticket_key
         self.digest = digest
         self.locator = locator
         self.version = version
+        self.body = body
 
     def as_dict(self):
         return {"schema": SCHEMA, "ticket_key": self.ticket_key,
@@ -585,7 +591,8 @@ def dispatchable(conn, adapter, ticket, *, store=None):
                           "`PLAN <KEY> <digest>` line, or a council PASS for "
                           "exactly this artifact is required" % (home.digest,),
                           call="dispatchable")
-    return Dispatch(ticket, home.digest, home.locator, home.version)
+    return Dispatch(ticket, home.digest, home.locator, home.version,
+                    body=home.body)
 
 
 # -- the CLI ---------------------------------------------------------------
