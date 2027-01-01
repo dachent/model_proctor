@@ -445,7 +445,7 @@ class Hook:
             reason = refusal.make("train_unwired", "state",
                                   "the train needs the hook's state root for its "
                                   "queue and its report")
-            self._page(reason, "train:no_state")
+            self._page(reason)
             return {"refused": reason.as_dict(), "batches": [], "landed": [],
                     "pages": [reason.as_dict()]}, (reason,)
         state, report, why, code = train_module.read_script(
@@ -458,7 +458,7 @@ class Hook:
             name = {"timeout": "train_timeout", "failed": "train_failed"}.get(
                 state, "adapter_unknown")
             reason = refusal.make(name, branch, why)
-            self._page(reason, "train:%s" % name)
+            self._page(reason)
             answer = {"refused": reason.as_dict(), "batches": [], "landed": [],
                       "pages": [reason.as_dict()], "exit": code}
             if isinstance(report, dict):
@@ -478,12 +478,12 @@ class Hook:
         stop = train_module.guard_regeneration(
             None, bool(body.get("derived")))
         if stop is not None:
-            self._page(stop, "train:regenerated_in_governor")
+            self._page(stop)
             return {"refused": stop.as_dict(), "batches": [], "landed": [],
                     "pages": [stop.as_dict()]}, (stop,)
         problem = train_module.config_problem(body)
         if problem is not None:
-            self._page(problem, "train:%s" % problem.code)
+            self._page(problem)
             return {"refused": problem.as_dict(), "batches": [], "landed": [],
                     "pages": [problem.as_dict()]}, (problem,)
         listed, listing_why = self._listed(branch)
@@ -491,7 +491,7 @@ class Hook:
             reason = refusal.make("adapter_unknown", branch,
                                   "the PRs of the train branch were not read (%s)"
                                   % listing_why)
-            self._page(reason, "train:prs_unread")
+            self._page(reason)
             return {"refused": reason.as_dict(), "batches": [], "landed": [],
                     "pages": [reason.as_dict()]}, (reason,)
         entries = []
@@ -1317,9 +1317,15 @@ class Hook:
             if not (int(one[0]) == int(number)
                     and str(one[1] or "") == str(head or ""))]
 
-    def _page(self, reason, key):
+    def _page(self, reason, key=None):
         if self.page is None:
             return None
+        # LED-4 (the reader's point 5): a page's key is a `bvh:` intent id, as
+        # every other page path in gov/ builds it. `pages.page` hands it to
+        # `RemoteWriter.begin`, which refuses anything else (INTENT_KEY_REQUIRED)
+        # -- and the refusal was swallowed below, so the owner was never told the
+        # train had failed.
+        key = key or _page_key(reason)
         # K1: the key carries the episode, so a failure that was cured and comes
         # back is another page (the first episode keeps the old key)
         episode = self._episode(getattr(reason, "code", "") or "")
