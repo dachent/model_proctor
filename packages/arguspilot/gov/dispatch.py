@@ -1832,6 +1832,65 @@ def first_reason(governor, lane, sid, at=None):
     return "first:%s" % sid
 
 
+def _settled_by_a_stop(governor, lane, sid, at=None):
+    """The lane's reasons the stop settled, by id (GOV-4, GAP-1).
+
+    A stop leaves 0 tasks: a reason whose work is **older** than the stop and
+    not yet sent is settled by it, on its own row (`reasons.drop`), and never
+    sent after it. What the owner or a plan writes after the stop is not this
+    rule's and is sent as before. The order is the ledger's own `seq`, never a
+    clock: an input's age is its own row (the directive's `create`, the plan's
+    publish), and a reason the governor records about work that already stood
+    — its own order prompt, a turn of a lane it stopped — is older than the
+    stop that covered it.
+    """
+    import upkeep
+    conn = governor.store().connection()
+    waiting = [one for one in reasons.pending(conn, lane)
+               if one.get("reason_id")]
+    if not waiting:
+        return []
+    point = upkeep.stop_point(conn, (sid,))
+    if point is None:
+        return []
+    settled = []
+    for one in waiting:
+        if not _before_the_stop(conn, one, point):
+            continue
+        reasons.drop(governor.store(), conn, lane, one["reason_id"],
+                     "a stop of the lane settled it (%s)"
+                     % (point.get("event") or point.get("state") or "a pass"),
+                     at=at)
+        settled.append({"lane": lane, "reason_id": one["reason_id"],
+                        "stop": point.get("event")})
+    return settled
+
+
+def _before_the_stop(conn, reason, point):
+    """Is this reason's work older than the stop's own row? (GOV-4)
+
+    An input's age is the row it came to be in — `gov/reasons.py`'s
+    `_input_seq`, the same order a hold is released by — so a plan or a
+    directive the owner wrote after the stop is newer than it and wakes the
+    lane, while one the governor was about to pass on before the stop is the
+    stop's to settle. A reason with no input row of its own is read by its own
+    `seq`; the lane's **first** prompt is the start's order, which the stop
+    covers whatever tick the governor notices it was never sent.
+    """
+    reason_id = str(reason.get("reason_id") or "")
+    if reason_id.startswith("first:"):
+        return True
+    seq = None
+    if reason_id.startswith("plan:"):
+        seq = reasons._input_seq(conn, "plan", reason_id[len("plan:"):])
+    elif reason_id.startswith("directive:"):
+        seq = reasons._input_seq(conn, "directive",
+                                 reason_id[len("directive:"):])
+    if seq is None:
+        seq = int(reason.get("seq") or 0)
+    return seq <= int(point.get("seq") or 0)
+
+
 def _wake_with_reason(governor, target, view, stamp, model=None, plan=None):
     """An idle lane is prompted only with a recorded reason (W6, N9).
 
@@ -1885,9 +1944,21 @@ def _wake_with_reason(governor, target, view, stamp, model=None, plan=None):
         # quiet here (X1): the reason carries the start's own prompt id
         first_reason(governor, target.lane, view.session_id, at=stamp)
         waiting = reasons.due(conn, target.lane, stamp)
+    # GOV-4: a stop leaves 0 tasks. What the lane was owed before the stop is
+    # settled by it and never sent after it; what was recorded after it — the
+    # owner's line, a plan, new work — is sent as before (GAP-1)
+    ok, settled = _guarded("stop %s" % target.lane, _settled_by_a_stop,
+                           governor, target.lane, view.session_id, stamp)
+    if not ok:
+        return {"target": target.key, "state": "refused", "code": settled.code,
+                "detail": "the stop of this lane cannot be read, so nothing "
+                          "is sent after it: %s" % settled.detail}
+    waiting = [one for one in waiting
+               if one.get("reason_id") not in
+               {row["reason_id"] for row in settled}]
     if not waiting:
         return {"target": target.key, "state": "no_start", "lane": target.lane,
-                "reason_id": None,
+                "reason_id": None, "settled": settled,
                 "detail": "no reason to wake this lane, so its slot goes back"}
     reason = waiting[0]
     return _wake(governor, target, view, reason, stamp, model=model,

@@ -242,6 +242,39 @@ def stop_state(conn, scope):
     return body
 
 
+def stop_point(conn, sessions):
+    """The newest stop row that named one of these sessions, or None (GOV-4).
+
+    A stop's row names the sessions it covered (`sessions_named`, the lane's
+    whole tree), so a session a row names is a session a stop took the work of.
+    The row's own ledger `seq` is the order it is read by, never a clock: what
+    a lane was owed **before** that row is the stop's to settle, and what was
+    recorded after it is new work. `state` travels with it (`open`, `closed`,
+    `given_up`) — every pass of an episode is a stop of that lane.
+    """
+    import json
+    names = {str(one) for one in (sessions or ()) if one}
+    if not names:
+        return None
+    found = None
+    for row in conn.execute(
+            "SELECT seq, id, at, payload FROM events WHERE entity_type=? "
+            "ORDER BY seq", (STOP_ENTITY,)).fetchall():
+        try:
+            body = json.loads(row["payload"] or "{}")
+        except ValueError:
+            continue
+        if not isinstance(body, dict):
+            continue
+        if not names & {str(one)
+                        for one in (body.get("sessions_named") or ())}:
+            continue
+        found = {"seq": int(row["seq"]), "event": row["id"], "at": row["at"],
+                 "state": body.get("state"), "episode": body.get("episode"),
+                 "scope": body.get("scope")}
+    return found
+
+
 def stop_lane(governor, scope, at=None, why="", report=None, episode=None,
               passes=1):
     """One pass of a stop that goes on; the answer is what that pass proved.

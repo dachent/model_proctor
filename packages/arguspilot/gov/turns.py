@@ -180,6 +180,10 @@ def _one_turn(governor, lane, sid, at):
     # whatever its text (the empty-text branch used to write before this check)
     if _already_checked(governor, sid, turn_id):
         return None
+    # GOV-4: a turn a stop of this lane ended is the stop's own work, and the
+    # record keeps that mark: the wake settles the turn instead of telling the
+    # lane to go on, so the governor never undoes its own stop (GAP-1)
+    stopped = _stopped_by(governor, sid, turn)
     # a turn the provider failed is the retry rule's answer **before** any other
     # (GOV-3, RQ5-28): its growing wait in the same session, text or not,
     # dependency or not. The record carries the failure and the wake leaves it
@@ -198,6 +202,8 @@ def _one_turn(governor, lane, sid, at):
                 "claims": {}, "claims_state": "unknown",
                 "language": {"halt": False, "notice": None},
                 "state": "checked"}
+        if stopped:
+            body["stopped"] = stopped
         answer = lane_state(governor, lane, sid,
                             turn={"kind": "unreadable"}, at=at)
         if answer.get("held_by"):
@@ -238,6 +244,8 @@ def _one_turn(governor, lane, sid, at):
             "language": {"halt": bool(halted),
                          "notice": (rendered[:200] if halted else None)},
             "state": "checked"}
+    if stopped:
+        body["stopped"] = stopped
     # a turn the provider failed is answered by retry (one retry or a hold,
     # GOV-3): the record says so, and the turn sweep leaves it alone
     if failure:
@@ -267,6 +275,37 @@ def _one_turn(governor, lane, sid, at):
         body["effect"] = effect
     _record_turn(governor, sid, turn_id, body, at)
     return body
+
+
+def _outcome(turn):
+    """A turn's own outcome, in the host's words, lowercased (GOV-2, GOV-4).
+
+    The turn's own `outcome` is the host's word for how it ended; a turn that
+    carries none has its last step's, which the description holds for the same
+    three words (`completed`, `interrupted`, `failed`).
+    """
+    if not isinstance(turn, dict):
+        return ""
+    said = str(turn.get("outcome") or "").strip().lower()
+    if said:
+        return said
+    steps = [one for one in (turn.get("steps") or ()) if isinstance(one, dict)]
+    return str(steps[-1].get("outcome") or "").strip().lower() if steps else ""
+
+
+def _stopped_by(governor, sid, turn):
+    """The stop row that ended this turn, or None (GOV-4, GAP-1).
+
+    The host's own word for a turn it ended from outside is `interrupted`, and
+    a stop is the only caller of the host's `cancel` and `abort` on a lane, so
+    an interrupted turn of a session a stop row names is the stop's own work. A
+    turn that ended by itself is `completed` and is told to go on as before.
+    """
+    import upkeep
+    if _outcome(turn) != "interrupted":
+        return None
+    point = upkeep.stop_point(governor.store().connection(), (sid,))
+    return (point or {}).get("event")
 
 
 def _record_turn(governor, sid, turn_id, body, at):
@@ -735,6 +774,7 @@ SELECT s.seq, s.id AS event_id, s.lane, s.streak,
        json_extract(e.payload, '$.effect.text') AS effect_text,
        json_extract(e.payload, '$.effect.why') AS effect_why,
        json_extract(e.payload, '$.held_by') AS held_by,
+       json_extract(e.payload, '$.stopped') AS stopped,
        json_extract(e.payload, '$.effect.dependencies') AS dependencies,
        json_extract(e.payload, '$.failure.class') AS failure_class
   FROM streaks s
@@ -775,6 +815,7 @@ def records(conn):
                     "held_by": row["held_by"],
                     "dependencies": row["dependencies"],
                     "failure": row["failure_class"],
+                    "stopped": row["stopped"],
                     "streak": int(row["streak"] or 0)})
     return out
 
@@ -814,6 +855,12 @@ def wake(governor, report=None, at=None):
       record (`effect: unreadable`);
     * every other ended turn - "go on", once (`turn:<sid>:<turn>`).
 
+    A turn a **stop of this lane ended** (the host reads it `interrupted` and a
+    stop row names its session, `GOV-4`) is settled by the stop instead, once
+    and named in `settled`: a stop leaves 0 tasks, so the turn it took is
+    never a reason to go on — the governor never undoes its own stop (GAP-1).
+    A turn that ended by itself is told to go on exactly as before.
+
     A turn with no record yet is **not** woken here: the scan runs before the
     dispatch, and a turn the scan has not seen gets nothing this tick. A record
     already answered — its reason id names a pending, used or held reason, for
@@ -836,6 +883,7 @@ def wake(governor, report=None, at=None):
         answered.setdefault(str(body["reason_id"]), set()).add(
             body.get("turn_id"))
     sent, held, paged, unreadable, named = [], [], [], [], []
+    settled = []
     deps_cache = {}
 
     def open_deps(sid):
@@ -935,6 +983,17 @@ def wake(governor, report=None, at=None):
                       if str(reason_id).startswith("question:") else
                       "the turn ended with a child still open (GOV-2 R23)")
         else:
+            if one.get("stopped"):
+                # GOV-4: a stop leaves 0 tasks. The turn the stop ended is
+                # settled by the stop, once, and named: it is never a reason to
+                # go on, so the governor does not undo its own stop (GAP-1)
+                reasons.drop(store, conn, lane, reason_id,
+                             "the stop of the lane ended this turn (%s)"
+                             % (one.get("stopped"),), at=at)
+                settled.append({"lane": lane, "reason_id": reason_id,
+                                "turn": one.get("turn_id"),
+                                "stop": one.get("stopped")})
+                continue
             text = GO_ON
             detail = "the turn ended; the governor tells it to go on"
         if effect == "unreadable":
@@ -947,7 +1006,7 @@ def wake(governor, report=None, at=None):
     # every tick until it can be judged, and named here until then (BD-2)
     named.extend(_named_asks(governor, conn))
     return {"state": "swept", "sent": sent, "held": held,
-            "unreadable": unreadable, "named": named,
+            "unreadable": unreadable, "named": named, "settled": settled,
             "paged": [one for one in paged if one]}
 
 
