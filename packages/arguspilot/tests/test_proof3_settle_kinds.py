@@ -12,22 +12,23 @@ bound of four per tick.
 governor's own wiring holds no custody adapter to write or find it (named in the
 report).
 
-Run: python -m unittest discover -s core/tests -p "test_proof3_settle_kinds.py" -v
+Run: python -m unittest discover -s packages/arguspilot/tests -p "test_proof3_settle_kinds.py" -v
 """
 import sys
 import unittest
 from pathlib import Path
 
 _HERE = Path(__file__).resolve().parent
-PKG_TESTS = _HERE.parents[1] / "packages" / "arguspilot" / "tests"
-for _path in (str(_HERE), str(PKG_TESTS)):
-    if str(_path) not in sys.path:
-        sys.path.insert(0, str(_path))
+if str(_HERE) not in sys.path:
+    sys.path.insert(0, str(_HERE))
 
 import gov_kit  # noqa: E402
 import interfaces as ifc  # noqa: E402
 import remote_writes  # noqa: E402
 import test_gov_settle as settle_fixture  # noqa: E402
+#: `KindsSettle`'s own base is the bare name `GovCase`, and count_tests resolves
+#: an ancestor's base in the module of the class it reads; bind it here.
+from gov_kit import GovCase  # noqa: E402,F401
 
 TICKET = settle_fixture.TICKET
 

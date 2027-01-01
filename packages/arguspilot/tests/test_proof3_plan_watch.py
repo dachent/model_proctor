@@ -34,6 +34,9 @@ import interfaces as ifc  # noqa: E402
 import plan_home  # noqa: E402
 import plan_watch  # noqa: E402
 import test_gov_plan_pause as fixture  # noqa: E402
+#: `fixture.Base`'s own base is the bare name `GovCase`, and count_tests resolves
+#: an ancestor's base in the module of the class it reads; bind it here.
+from gov_kit import GovCase  # noqa: E402,F401
 
 TICKET = gov_kit.adapter_doubles.TICKET
 EDITED = fixture.EDITED

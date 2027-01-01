@@ -28,6 +28,9 @@ for _path in (_HERE, _PKG, str(_PKG / "bar"), str(_REPO / "core")):
 import admission  # noqa: E402
 import test_bar_approval as fixture  # noqa: E402
 import test_bar_b as tick_fixture  # noqa: E402
+#: `Admission`'s own base is the bare name `Base`, and count_tests resolves an
+#: ancestor's base in the module of the class it reads; bind it here.
+from test_bar_b import Base  # noqa: E402,F401
 
 
 class WaiverOnly(unittest.TestCase):
