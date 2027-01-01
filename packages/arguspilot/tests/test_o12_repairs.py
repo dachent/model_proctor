@@ -8,10 +8,10 @@ shipped spool verb applied by it; the review's reproductions are the cases.
 
 Run: python -m unittest discover -s packages/arguspilot/tests -p "test_o12_repairs.py" -v
 """
+import itertools
 import json
 import subprocess
 import sys
-import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -35,6 +35,9 @@ LANE = "s7a/lane-a"
 LANE_B = "s7a/lane-b"
 TICKET = adapter_doubles.TICKET
 OTHER_TICKET = "PROJ-2"
+#: Ids a fixture makes come from a counter of the process, never from the clock:
+#: GitHub's Windows clock is coarse, and two calls in one tick get one number.
+_IDS = itertools.count(1)
 
 
 class Base(GovCase):
@@ -64,7 +67,7 @@ class Base(GovCase):
         fake = governor.host.fake
         one = fake.sessions[sid]
         fake.finish(sid, "completed")
-        fake._prompt(one, "p-%d" % time.monotonic_ns(),
+        fake._prompt(one, "p-%d" % next(_IDS),
                      {"content": [{"type": "text", "text": text}]})
         fake.finish(sid, "completed")
 

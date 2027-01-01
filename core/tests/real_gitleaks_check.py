@@ -1,10 +1,18 @@
 #!/usr/bin/env python3
-"""AF-1: the real pinned gitleaks answers `--version`, and the observer reads it.
+"""AF-1, run by hand where the pinned tool is installed: the real gitleaks.
 
 The real program answers `version` with its bare number and `--version` with
 `gitleaks version 8.28.0`; the observer asks the second and still demands the
-name. This node runs the real binary where the lock's version and sha256 are
-installed, and is skipped by name where it is not.
+name. The two answers themselves are the unit suite's business
+(`test_s4_preflight_binary.py`), which proves them on a fake that answers both
+forms and goes on proving the refusal of a program that names another; those
+nodes must run on every machine, so nothing here is discovered by the suite.
+
+This file is the check that needs the program: it is not `test*.py`, no suite
+counts it, and it does not skip. Where the pinned gitleaks is not installed, or
+the file that is installed is not the pinned bytes, it FAILS and says which.
+
+Run: python core/tests/real_gitleaks_check.py -v
 """
 import hashlib
 import json
@@ -41,17 +49,19 @@ def candidate(tools):
 
 
 class TheRealPinnedGitleaks(unittest.TestCase):
+    """A refusal, not a skip: a machine without the program has not run it."""
+
     def setUp(self):
         self.pin = pinned()
         self.tools = paths.get("tools", os.environ)
         self.binary = candidate(self.tools)
         if self.binary is None:
-            self.skipTest("the pinned gitleaks %s is not installed under %s"
-                          % (self.pin["version"], self.tools))
+            self.fail("the pinned gitleaks %s is not installed under %s"
+                      % (self.pin["version"], self.tools))
         digest = hashlib.sha256(self.binary.read_bytes()).hexdigest()
         if digest != self.pin["sha256"]:
-            self.skipTest("%s is not the pinned gitleaks %s (sha256 %s...)"
-                          % (self.binary, self.pin["version"], digest[:12]))
+            self.fail("%s is not the pinned gitleaks %s (sha256 %s...)"
+                      % (self.binary, self.pin["version"], digest[:12]))
 
     def test_the_real_binary_answers_the_two_forms_as_the_lock_says(self):
         bare = subprocess.run([str(self.binary), "version"],

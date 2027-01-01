@@ -15,6 +15,7 @@ Run: python -m unittest discover -s packages/arguspilot/tests -p "test_o48_wake_
 """
 import contextlib
 import hashlib
+import itertools
 import json
 import os
 import subprocess
@@ -40,6 +41,9 @@ from gov_kit import GovCase  # noqa: E402
 LANE = "s7a/lane-a"
 TICKET = adapter_doubles.TICKET
 NORMAL = "I passed it on; the child carries it."
+#: Ids a fixture makes come from a counter of the process, never from the clock:
+#: GitHub's Windows clock is coarse, and two calls in one tick get one number.
+_IDS = itertools.count(1)
 
 
 class Base(GovCase):
@@ -76,7 +80,7 @@ class Base(GovCase):
         one = fake.sessions[sid]
         if one.get("turn"):
             fake.finish(sid, "completed")
-        fake._prompt(one, "p-%d" % time.monotonic_ns(),
+        fake._prompt(one, "p-%d" % next(_IDS),
                      {"content": [{"type": "text", "text": text}]})
         fake.finish(sid, outcome, error=error)
 
@@ -192,7 +196,7 @@ class Base(GovCase):
         """
         stamp = at if at is not None else governor.now()
         self._made = getattr(self, "_made", 0) + 1
-        number = "%d-%d" % (time.monotonic_ns(), self._made)
+        number = "%d-%d" % (next(_IDS), self._made)
         ruling = "r-%s" % number
         directive = "d-%s" % number
         self.conn.execute(

@@ -72,6 +72,13 @@ def real_git():
     return None
 
 
+def answer(binary, *argv):
+    """One program's own answer to one question, asked the way the reader asks."""
+    return subprocess.run(
+        [os.environ.get("COMSPEC") or "cmd.exe", "/c", str(binary)] + list(argv),
+        capture_output=True, text=True, timeout=60)
+
+
 class TheProgramAnswers(unittest.TestCase):
     def setUp(self):
         self.mod = load()
@@ -111,6 +118,18 @@ class TheProgramAnswers(unittest.TestCase):
             "(echo gitleaks version 9.9.9)\r\n"
             "@exit /b 0\r\n",
             encoding="ascii", newline="")
+        # The real program's two answers, on a fake: `version` is the bare
+        # number and names no program, `--version` names itself -- which is why
+        # the reader asks the second. Both stand here as assertions, so the
+        # unit suite still says so where the real binary is not installed.
+        bare = answer(tools / "gitleaks.cmd", "version")
+        self.assertEqual(bare.returncode, 0, bare.stderr)
+        self.assertEqual(bare.stdout.strip(), "9.9.9",
+                         "the program's `version` is not the bare number")
+        self.assertNotIn("gitleaks", bare.stdout.lower())
+        named = answer(tools / "gitleaks.cmd", "--version")
+        self.assertEqual(named.returncode, 0, named.stderr)
+        self.assertEqual(named.stdout.strip(), "gitleaks version 9.9.9")
         seen = self.observe(env)
         self.assertNotIn("error", seen, seen)
         self.assertEqual(seen["version"], "9.9.9", seen)

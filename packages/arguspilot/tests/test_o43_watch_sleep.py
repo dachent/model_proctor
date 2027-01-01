@@ -26,10 +26,10 @@ fake host:
 Run: python -m unittest discover -s packages/arguspilot/tests -p "test_o43_watch_sleep.py" -v
 """
 import hashlib
+import itertools
 import json
 import subprocess
 import sys
-import time
 import unittest
 from pathlib import Path
 
@@ -53,6 +53,9 @@ TICKET = adapter_doubles.TICKET
 OTHER_TICKET = "PROJ-2"
 NORMAL = "I passed it on; the child carries it."
 EMPTY = ""
+#: Ids a fixture makes come from a counter of the process, never from the clock:
+#: GitHub's Windows clock is coarse, and two calls in one tick get one number.
+_IDS = itertools.count(1)
 
 
 class Base(GovCase):
@@ -94,7 +97,7 @@ class Base(GovCase):
         fake = governor.host.fake
         one = fake.sessions[sid]
         fake.finish(sid, "completed")
-        fake._prompt(one, "p-%d" % time.monotonic_ns(),
+        fake._prompt(one, "p-%d" % next(_IDS),
                      {"content": [{"type": "text", "text": text}]})
         fake.finish(sid, "completed")
 
@@ -173,7 +176,7 @@ class Base(GovCase):
         one = fake.sessions[sid]
         if one.get("turn"):
             fake.finish(sid, "completed")
-        fake._prompt(one, "p-%d" % time.monotonic_ns(),
+        fake._prompt(one, "p-%d" % next(_IDS),
                      {"content": [{"type": "text", "text": text}]})
         fake.finish(sid, outcome, error=error)
 
@@ -203,7 +206,7 @@ class Base(GovCase):
 
     def request_child(self, governor, parent, purpose="the one subtask"):
         request = ifc.StateRequest(
-            request_id="r-child-%d" % time.monotonic_ns(), sid=parent,
+            request_id="r-child-%d" % next(_IDS), sid=parent,
             verb="child", register_revision=0, ticket_key=TICKET,
             payload={"parent": parent, "purpose": purpose,
                      "order": "Do the subtask.\n"},
@@ -233,7 +236,7 @@ class Base(GovCase):
     def record_directive(self, governor, text="go on", ticket=TICKET):
         """The owner's directive on its rows, after the last wake (K2)."""
         stamp = governor.now()
-        number = time.monotonic_ns()
+        number = next(_IDS)
         ruling = "r-%d" % number
         self.conn.execute(
             "INSERT INTO rulings(id, kind, text, text_hash, source_id, "

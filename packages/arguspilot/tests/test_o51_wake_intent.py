@@ -21,6 +21,7 @@ Run: python -m unittest test_o51_wake_intent -v   (from packages/arguspilot/test
 """
 import contextlib
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -49,6 +50,9 @@ TICKET = adapter_doubles.TICKET
 NORMAL = "I passed it on; the child carries it."
 #: "gov-" and one SHA-256 digest: the fixed length the id must have (BD-1).
 FIXED = 4 + 64
+#: Ids a fixture makes come from a counter of the process, never from the clock:
+#: GitHub's Windows clock is coarse, and two calls in one tick get one number.
+_IDS = itertools.count(1)
 
 
 def fold(reason_id):
@@ -91,7 +95,7 @@ class Base(GovCase):
         one = fake.sessions[sid]
         if one.get("turn"):
             fake.finish(sid, "completed")
-        fake._prompt(one, prompt_id or "p-%d" % time.monotonic_ns(),
+        fake._prompt(one, prompt_id or "p-%d" % next(_IDS),
                      {"content": [{"type": "text", "text": text}]})
         fake.finish(sid, outcome, error=error)
 
@@ -172,7 +176,7 @@ class Base(GovCase):
         `directive:<id>:written-back:1` after it).
         """
         stamp = at if at is not None else governor.now()
-        number = time.monotonic_ns()
+        number = next(_IDS)
         ruling = "r-%d" % number
         digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
         directive = "d-%d" % number

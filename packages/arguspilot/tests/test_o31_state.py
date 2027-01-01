@@ -20,10 +20,10 @@ finding of the independent review (part P) has its own node beside it:
 
 Run: python -m unittest discover -s packages/arguspilot/tests -p "test_o31_state.py" -v
 """
+import itertools
 import json
 import subprocess
 import sys
-import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -50,6 +50,9 @@ OTHER_TICKET = "PROJ-2"
 NORMAL = "I passed it on; the child carries it."
 QUESTION = "Child started; the watch is armed. Shall I wait?"
 CLAIM = "All the tests passed and everything is complete and done."
+#: Ids a fixture makes come from a counter of the process, never from the clock:
+#: GitHub's Windows clock is coarse, and two calls in one tick get one number.
+_IDS = itertools.count(1)
 EMPTY = ""
 
 
@@ -101,7 +104,7 @@ class Base(GovCase):
                                 extra=extra)
         elif kind == "owner":
             governor.register().place_hold(
-                LANE, "a rule", "github:comment:%d" % time.monotonic_ns(),
+                LANE, "a rule", "github:comment:%d" % next(_IDS),
                 (ifc.HoldPredicate("ticket_status", ticket_key=TICKET,
                                    ticket_state="DONE"),))
 
@@ -114,7 +117,7 @@ class Base(GovCase):
         fake = governor.host.fake
         one = fake.sessions[sid]
         fake.finish(sid, "completed")
-        fake._prompt(one, "p-%d" % time.monotonic_ns(),
+        fake._prompt(one, "p-%d" % next(_IDS),
                      {"content": [{"type": "text", "text": text}]})
         fake.finish(sid, "completed")
 
