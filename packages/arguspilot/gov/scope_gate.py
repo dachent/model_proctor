@@ -93,8 +93,7 @@ SCOPE_UNREAD = "scope_unread"
 #: the fact that the ruled scope was not compared with anything (AUT-4#2).
 SCOPE_UNDECLARED = "scope_undeclared"
 #: A declaration in glob syntax the tree's matcher does not read (brackets,
-#: braces), or one whose containment walk ran past its bound: named in the
-#: tick's report and not compared, so it never refuses.
+#: braces): named in the tick's report and not compared, so it never refuses.
 SCOPE_UNREADABLE_PATTERN = "scope_unreadable_pattern"
 #: A declared pattern whose reach holds a path J-4 protects while it also names
 #: paths outside those: nothing is shown outside, so it starts and the report
@@ -104,7 +103,7 @@ SCOPE_PROTECTED_CONTAINED = "scope_protected_contained"
 #: names it, or names the declaration itself, is the owner's own word for it.
 WORKFLOWS = ".github/workflows"
 #: The most points the containment walk may visit before it gives up: a
-#: declaration that needs more is named in the report, never guessed at.
+#: declaration that needs more does not start: the owner is asked for a plainer one.
 _WALK_BOUND = 3000
 
 
@@ -581,11 +580,13 @@ def _ahead(row, mask):
     return out
 
 
-def _segment(seen, char):
-    """The path's last segment after one more character: "", ".", ".." or "x"."""
-    if char == "/":
-        return ""
-    return seen + char if seen + char in (".", "..") else "x"
+def _segment(char):
+    """How the path's last segment stands after this character.
+
+    "" is an empty segment and "." one that ends in a dot or a space: a file's
+    name is neither (Windows drops both), and `.` and `..` are no names at all.
+    """
+    return "" if char == "/" else "." if char in ". " else "x"
 
 
 def _outside_example(declared, ruled, *, reach=True):
@@ -596,31 +597,14 @@ def _outside_example(declared, ruled, *, reach=True):
     character class at a time, so one unnamed letter stands for all of them). A
     reachable point where the declaration accepts and the other does not is a
     path outside; one where both accept is a path it reaches into (looked for
-    only with `reach`). Only names a file can have are walked: no empty, `.` or
-    `..` segment, so an example is never a path that cannot exist. (None, None,
-    False) is "it ran past `_WALK_BOUND` points": nothing is claimed, and the
-    report names it like an unreadable pattern.
-
-    The declaration's own letters are walked first: a path outside is mostly an
-    ordinary name of its own, and many overlapping ruled globs make the whole
-    walk large.
+    only with `reach`). Only names a file can have are walked (`_segment`), so an
+    example is never a path that cannot exist. (None, None, False) is "it ran
+    past `_WALK_BOUND` points".
     """
-    own = {test for step in declared[0] for test, _target in step
-           if isinstance(test, str)} | {"/"}
-    every = own | {test for step in ruled[0] for test, _target in step
-                   if isinstance(test, str)}
-    other = next(char for char in "bcdfghjklmnpqrstvwxz0123456789"
-                 if char not in every)
-    if not reach and own != every:
-        outside, met, decided = _walk(declared, ruled, sorted(own) + [other],
-                                      reach)
-        if decided and outside:
-            return outside, met, True
-    return _walk(declared, ruled, sorted(every) + [other], reach)
-
-
-def _walk(declared, ruled, letters, reach):
-    """`_outside_example` over one alphabet."""
+    letters = sorted({"/"} | {test for step in declared[0] + ruled[0]
+                              for test, _target in step if isinstance(test, str)})
+    letters.append(next(char for char in "bcdfghjklmnpqrstvwxz0123456789"
+                        if char not in letters))
     (first, mine_by), (second, theirs_by) = (_moves(declared, letters),
                                              _moves(ruled, letters))
     accepts, covers = (sum(1 << one for one in side[2])
@@ -642,7 +626,7 @@ def _walk(declared, ruled, letters, reach):
             if char == "/" and segment != "x":
                 continue
             ahead = (_ahead(mine_by[char], mine),
-                     _ahead(theirs_by[char], theirs), _segment(segment, char))
+                     _ahead(theirs_by[char], theirs), _segment(char))
             if ahead[0] and ahead not in seen:
                 if len(seen) >= _WALK_BOUND:
                     return None, None, False
@@ -660,15 +644,38 @@ def _walked(seen, pair):
     return "".join(reversed(out))
 
 
+def _uncovered(declared, ruled):
+    """(a path of the declaration no ruled pattern covers or None, decided).
+
+    Grown from nothing: a path outside the rulings taken so far is shown to all
+    of them, the one that covers it is taken too, and the walk runs again. So
+    only the few that matter are ever joined; thirty overlapping globs at once
+    are a walk nobody waits for.
+    """
+    import decisions
+    taken = []
+    while True:
+        example, _met, decided = _outside_example(
+            declared, _glob_machine(taken), reach=False)
+        if example is None:
+            return None, decided
+        more = next((one for one in ruled if one not in taken
+                     and decisions.in_scope(example, [one])), None)
+        if more is None:
+            return example, True
+        taken.append(more)
+
+
 def _outside(register, ticket, names):
-    """(refusal, contained, undecided) for what the item declares, or (None, [], []).
+    """(refusal, contained) for what the item declares, or (None, []).
 
     A name that starts at a root or climbs with `..` is outside without being
     compared to anything. A plain name is compared by the shared engine
     (`closure_scope.dispatch_verdict`, the call the merge bar makes). A
     **pattern** is answered exactly: every path it can name is inside the union
     of the ruled patterns, or the walk names a path that is outside
-    (`_outside_example`) — no guess from the spelling of either side. J-4 is the
+    (`_uncovered`) — no guess from the spelling of either side, and a pattern too
+    large to decide does not start: the owner is asked for a plainer one. J-4 is the
     second rule, asked after containment: a declaration whose every path a
     wildcard may not reach is refused unless the ruling names it or its place,
     and one that merely reaches such a path is named and starts.
@@ -682,12 +689,12 @@ def _outside(register, ticket, names):
     if absolute:
         return ((closure_scope.SCOPE_OUTSIDE,
                  "%d declared name(s) start at a root, so no ruled scope covers "
-                 "them: %s" % (len(absolute), absolute)), [], [])
+                 "them: %s" % (len(absolute), absolute)), [])
     climbing = [one for one in names if _climbs(one)]
     if climbing:
         return ((closure_scope.SCOPE_OUTSIDE,
                  "%d declared name(s) climb out of the tree with '..': %s"
-                 % (len(climbing), climbing)), [], [])
+                 % (len(climbing), climbing)), [])
     plain = [_spelling(one) for one in names if not _is_pattern(one)]
     patterns = [one for one in names if _is_pattern(one)]
     if plain:
@@ -696,47 +703,39 @@ def _outside(register, ticket, names):
                                            changed=list(plain))
         except closure_scope.ScopeRefused as exc:
             return ((getattr(exc, "code", None) or ifc.SCHEMA_REFUSED,
-                     getattr(exc, "detail", None) or str(exc)), [], [])
+                     getattr(exc, "detail", None) or str(exc)), [])
     if not patterns:
-        return (None, [], [])
+        return (None, [])
     ruled, _row = closure_scope.ruled_scope(register, None, ticket=ticket)
     spelled = [_spelling(one) for one in ruled]
-    inside = _glob_machine(spelled)
-    singles = [_glob_machine(one) for one in spelled]
     protected = _glob_machine([WORKFLOWS + "/**"]
                               + list(closure_scope._frozen_files()),
                               beneath=False)
-    contained, undecided = [], []
+    contained = []
     for one in patterns:
         machine = _glob_machine(_spelling(one), beneath=False)
-        # one ruling that covers it alone settles it cheaply; the union of many
-        # overlapping globs is the walk that can grow
-        example, decided = None, True
-        if not any(_outside_example(machine, single, reach=False)[::2]
-                   == (None, True) for single in singles):
-            example, _met, decided = _outside_example(machine, inside,
-                                                      reach=False)
-        if not decided:
-            undecided.append(one)
-            continue
+        example, decided = _uncovered(machine, spelled)
+        beyond, met, walked = _outside_example(machine, protected)
+        if example is None and not (decided and walked):
+            return ((closure_scope.SCOPE_OUTSIDE,
+                     "%s is too involved to compare with the ruled scope of %s, "
+                     "so it does not start: name its files or folders more "
+                     "plainly" % (one, ticket)), contained)
         if example is not None:
             return ((closure_scope.SCOPE_OUTSIDE,
                      "%s is outside the ruled scope of %s, so %s does not start"
-                     % (example, ticket, one)), contained, undecided)
-        beyond, met, walked = _outside_example(machine, protected)
-        if not walked:
-            undecided.append(one)
-        elif met is None:
+                     % (example, ticket, one)), contained)
+        if met is None:
             pass                          # it reaches no protected path
         elif beyond is None:
             if not _names_place(one, ruled):
                 return ((closure_scope.SCOPE_OUTSIDE,
                          "%s stays inside a place a wildcard may not reach (J-4: "
                          "a workflow or a frozen file) and the ruling does not "
-                         "name it" % (one,)), contained, undecided)
+                         "name it" % (one,)), contained)
         else:
             contained.append((one, met))
-    return (None, contained, undecided)
+    return (None, contained)
 
 
 def _names_place(pattern, ruled):
@@ -844,17 +843,12 @@ def check_declared(governor, target, plan, *, report=None, at=None):
         return None
     register = governor.register()
     try:
-        refusal, contained, undecided = _outside(register, ticket, names)
+        refusal, contained = _outside(register, ticket, names)
     except closure_scope.ScopeRefused as exc:
-        refusal, contained, undecided = (
+        refusal, contained = (
             (getattr(exc, "code", None) or ifc.SCHEMA_REFUSED,
-             getattr(exc, "detail", None) or str(exc)), [], [])
+             getattr(exc, "detail", None) or str(exc)), [])
     if report is not None:
-        _unreadable_declaration(
-            report, target, ticket, undecided,
-            why="%d declared pattern(s) needed more than %d pairs of the "
-                "containment walk (%s), so the ruled scope of %s is not compared "
-                "with them" % (len(undecided), _WALK_BOUND, undecided, ticket))
         _contained_declaration(report, target, ticket, contained)
     if refusal is None:
         return None

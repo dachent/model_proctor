@@ -458,10 +458,8 @@ class Containment(unittest.TestCase):
 
     def answer(self, declared, *ruled):
         import scope_gate
-        example, _met, decided = scope_gate._outside_example(
-            scope_gate._glob_machine(declared, beneath=False),
-            scope_gate._glob_machine(list(ruled)), reach=False)
-        return example, decided
+        return scope_gate._uncovered(
+            scope_gate._glob_machine(declared, beneath=False), list(ruled))
 
     def test_a_folder_is_outside_a_single_level_ruling(self):
         """`*` and `**` differ by the separator, which neither spells."""
@@ -469,7 +467,9 @@ class Containment(unittest.TestCase):
         self.assertIn("/", example or "", "`**` was read as inside `*`")
 
     def test_a_name_no_file_can_have_refuses_nothing(self):
-        """An empty segment is no path: these rulings cover every real file."""
+        """An empty segment or a closing dot is no file's name."""
+        self.assertEqual(self.answer("docs/release.*", "docs/release.?*"),
+                         (None, True))
         self.assertEqual(self.answer("docs/*", "docs/?*"), (None, True))
         self.assertEqual(self.answer("docs/*/*.md", "docs/?*/*.md"),
                          (None, True))
@@ -483,13 +483,20 @@ class Containment(unittest.TestCase):
         ruled = ["docs/**/*%s*.md" % one for one in topics]
         example, decided = self.answer("docs/**/*.md", *ruled)
         self.assertTrue(decided and example, (example, decided))
+        self.assertEqual(self.answer("docs/**/*.md", *ruled, "docs/*.md",
+                                     "docs/*/**/*.md"), (None, True))
+
+    def test_a_pattern_too_large_to_decide_does_not_start(self):
+        """Nothing was shown inside, so it is not started on a guess."""
         import types
         from unittest import mock
+        import scope_gate
         with mock.patch("closure_scope.ruled_scope",
-                        return_value=(ruled + ["docs/**/*.md"], None)):
-            refusal, _contained, undecided = scope_gate._outside(
-                types.SimpleNamespace(), "T-1", ["docs/**/*.md"])
-        self.assertEqual((refusal, undecided), (None, []))
+                        return_value=(["docs/**"], None)), \
+                mock.patch.object(scope_gate, "_WALK_BOUND", 2):
+            refusal, _contained = scope_gate._outside(
+                types.SimpleNamespace(), "T-1", ["docs/*.md"])
+        self.assertIn("more plainly", (refusal or ("", ""))[1], refusal)
 
     def test_the_answer_is_exact_on_a_seeded_sample(self):
         """Every short path the declaration has and the ruling has not: outside.
