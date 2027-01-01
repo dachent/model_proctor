@@ -321,6 +321,189 @@ class Patterns(Base):
         self.assertEqual(self.pages(report, UNREADABLE), [], report.pages)
 
 
+class Exact(Base):
+    """Containment is answered exactly, not guessed from the spelling (r2)."""
+
+    def test_a_trailing_slash_ruling_does_not_cover_a_declaration(self):
+        """`docs/*/` is everything below one level; `docs/*.md` is files in it."""
+        self.ruled("docs/*/")
+        self.declared("docs/*.md")
+        report = self.tick(self.governor)
+        started, refused = self.answer(report)
+        self.assertEqual(started, [], report.dispatch)
+        self.assertEqual([one["code"] for one in refused],
+                         [closure_scope.SCOPE_OUTSIDE], report.dispatch)
+        self.assertEqual(self.sessions(), 0, "a refused item opened a session")
+
+    def test_a_trailing_slash_declaration_is_not_covered_by_a_single_level_ruling(self):
+        """The reverse: `docs/*` names files, `docs/*/` names what lies below."""
+        self.ruled("docs/*")
+        self.declared("docs/*/")
+        report = self.tick(self.governor)
+        started, refused = self.answer(report)
+        self.assertEqual(started, [], report.dispatch)
+        self.assertEqual([one["code"] for one in refused],
+                         [closure_scope.SCOPE_OUTSIDE], report.dispatch)
+        self.assertEqual(self.sessions(), 0, "a refused item opened a session")
+
+    def test_a_ruling_of_question_marks_covers_a_narrower_one(self):
+        """`docs/??.md` is every two-character name; `docs/q?.md` is a subset."""
+        self.ruled("docs/??.md")
+        self.declared("docs/q?.md")
+        report = self.tick(self.governor)
+        started, refused = self.answer(report)
+        self.assertEqual(refused, [], report.dispatch)
+        self.assertEqual(started, [TARGET], (report.dispatch, report.pages))
+        self.assertEqual(self.sessions(), 1, "a covered item did not start")
+
+    def test_a_question_mark_in_the_folder_covers_a_named_one(self):
+        """`docs` matches `doc?`, and both name files ending `.md`."""
+        self.ruled("doc?/*.md")
+        self.declared("docs/a*.md")
+        report = self.tick(self.governor)
+        started, refused = self.answer(report)
+        self.assertEqual(refused, [], report.dispatch)
+        self.assertEqual(started, [TARGET], (report.dispatch, report.pages))
+        self.assertEqual(self.sessions(), 1, "a covered item did not start")
+
+    def test_a_declaration_two_rulings_cover_only_together_starts(self):
+        """Neither `docs/*` nor `docs/*/**` covers `docs/**`; their union does."""
+        self.ruled("docs/*", "docs/*/**")
+        self.declared("docs/**")
+        report = self.tick(self.governor)
+        started, refused = self.answer(report)
+        self.assertEqual(refused, [], report.dispatch)
+        self.assertEqual(started, [TARGET], (report.dispatch, report.pages))
+        self.assertEqual(self.sessions(), 1, "a covered item did not start")
+
+    def test_a_wider_declaration_is_refused_by_its_own_outside_example(self):
+        """The page names a path the declaration names and the ruling does not.
+
+        `docs/a*.md` does not name `docs/b.md`, a member of the `docs/*.md`
+        declaration, so the refusal carries that example -- and the shared
+        matcher is asked about it, so the page never names a path it does not
+        itself confirm.
+        """
+        import decisions
+        self.ruled("docs/a*.md")
+        self.declared("docs/*.md")
+        report = self.tick(self.governor)
+        started, refused = self.answer(report)
+        self.assertEqual(started, [], report.dispatch)
+        self.assertEqual([one["code"] for one in refused],
+                         [closure_scope.SCOPE_OUTSIDE], report.dispatch)
+        detail = refused[0]["detail"]
+        self.assertIn("is outside the ruled scope of %s" % TICKET, detail)
+        example = detail.split("the scope gate refused it: ")[1].split(" is outside")[0]
+        self.assertTrue(decisions.in_scope(example, ["docs/*.md"]),
+                        "%r is not in the declaration: %s" % (example, detail))
+        self.assertFalse(decisions.in_scope(example, ["docs/a*.md"]),
+                         "%r is inside the ruling: %s" % (example, detail))
+        self.assertEqual(self.sessions(), 0, "a refused item opened a session")
+
+    def test_a_root_wide_ruling_covers_a_declaration(self):
+        """`**` is every path, so a declaration under it is covered."""
+        self.ruled("**")
+        self.declared("docs/*.md")
+        report = self.tick(self.governor)
+        started, refused = self.answer(report)
+        self.assertEqual(refused, [], report.dispatch)
+        self.assertEqual(started, [TARGET], (report.dispatch, report.pages))
+        self.assertEqual(self.named(report, CONTAINED), [], report.named)
+
+    def test_a_root_wide_ruling_starts_protected_patterns_and_names_them(self):
+        """`core/**` and `.github/**` reach protected files and are not them."""
+        self.ruled("**")
+        self.declared("core/**, .github/**, core/state_*.py")
+        report = self.tick(self.governor)
+        started, refused = self.answer(report)
+        self.assertEqual(refused, [], report.dispatch)
+        self.assertEqual(started, [TARGET], (report.dispatch, report.pages))
+        facts = self.named(report, CONTAINED)
+        self.assertEqual(len(facts), 1, report.named)
+        for one in ("core/**", ".github/**", "core/state_*.py"):
+            self.assertIn(one, facts[0]["detail"], facts[0])
+        self.assertEqual(self.pages(report, CONTAINED), [], report.pages)
+
+    def test_a_leading_recursive_glob_keeps_its_stars(self):
+        """`SCOPE: **/*.yml` is not `/*.yml`: the value's own stars survive."""
+        self.ruled("**")
+        self.declared("**/*.yml")
+        report = self.tick(self.governor)
+        started, refused = self.answer(report)
+        self.assertEqual(refused, [], report.dispatch)
+        self.assertEqual(started, [TARGET], (report.dispatch, report.pages))
+        said = " ".join(str(one.get("detail")) for one in report.named)
+        self.assertNotIn("/*.yml", said.replace("**/*.yml", ""), said)
+        self.assertEqual(self.sessions(), 1, "a covered item did not start")
+
+
+class Containment(unittest.TestCase):
+    """The containment answer is exact: one property over small globs and paths."""
+
+    #: The letters the sample is built from: one name character, two, and the
+    #: two glob characters whose meaning the walk must read.
+    GLOB_LETTERS = ("a", "b", "/", "*", "?")
+    PATH_LETTERS = ("a", "b", "/")
+    LONGEST = 4
+    SAMPLE = 200
+    SEED = 20270101
+
+    def words(self, letters, longest):
+        out, level = [], [""]
+        for _ in range(longest):
+            level = [one + char for one in level for char in letters]
+            out.extend(level)
+        return out
+
+    def test_the_answer_is_exact_on_a_seeded_sample(self):
+        """Every short path the declaration has and the ruling has not: outside.
+
+        Beside the shipped matcher (`decisions.in_scope`, the bar's own reading):
+        where a short path is in the declaration and not in the ruled patterns,
+        the answer must be that outside example; and every example the walk names
+        must really be in the one and not in the other. Nothing is claimed about
+        a declaration whose counterexample is longer than the paths sampled.
+        """
+        import random
+        import decisions
+        import scope_gate
+        rng = random.Random(self.SEED)
+        globs = self.words(self.GLOB_LETTERS, self.LONGEST)
+        declarations = [one for one in globs if "*" in one or "?" in one]
+        paths = [one for one in self.words(self.PATH_LETTERS, self.LONGEST) if one]
+        outside_seen = inside_seen = 0
+        for _ in range(self.SAMPLE):
+            declared = rng.choice(declarations)
+            ruled = [rng.choice(globs) for _ in range(rng.randint(1, 3))]
+            mine = scope_gate._glob_machine(scope_gate._spelling(declared),
+                                            beneath=False)
+            union = scope_gate._glob_machine(
+                [scope_gate._spelling(one) for one in ruled])
+            example, _met, decided = scope_gate._outside_example(mine, union)
+            self.assertTrue(decided, (declared, ruled))
+            here = [one for one in paths
+                    if decisions.in_scope(one, [scope_gate._spelling(declared)])
+                    and not any(decisions.in_scope(
+                        one, [scope_gate._spelling(rule)]) for rule in ruled)]
+            if here:
+                outside_seen += 1
+                self.assertIsNotNone(example, (declared, ruled, here[0]))
+            else:
+                inside_seen += 1
+            if example is not None:
+                self.assertTrue(
+                    decisions.in_scope(example, [scope_gate._spelling(declared)]),
+                    "%r is not in %r" % (example, declared))
+                for rule in ruled:
+                    self.assertFalse(
+                        decisions.in_scope(example, [scope_gate._spelling(rule)]),
+                        "%r is inside %r (declaration %r, rulings %r)"
+                        % (example, rule, declared, ruled))
+        self.assertGreater(outside_seen, 0, "the sample found no outside case")
+        self.assertGreater(inside_seen, 0, "the sample found no inside case")
+
+
 class Protected(Base):
     """J-4: a wildcard never reaches workflows, verification or a frozen file."""
 
