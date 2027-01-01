@@ -287,12 +287,14 @@ def stop_lane(governor, scope, at=None, why="", report=None, episode=None,
         body = {"state": "open", "scope": scope, "why": why,
                 "episode": episode, "passes": passes_done,
                 "sessions_named": [one["sid"] for one in sessions],
+                "survivors": [{"kind": "nohost"}],
                 "failures": failures, "proven": {"quiet": False}}
         body["event"] = _stop_event(governor, scope, at, body,
                                     "p%s" % passes_done)
         return _page_unproven(governor, scope, body, at, report)
     step = STOP_STEPS[min(passes_done, len(STOP_STEPS) - 1)]
-    failures, aborted, readback, quiet = [], [], {}, False
+    failures, aborted, readback, quiet, survivors = [], [], {}, False, []
+    refusals = []
     try:
         # the tree the launcher recorded on the lane's lease: only a job that
         # exists is handed over (`stop()` reads an empty verdict list as "a job
@@ -310,13 +312,26 @@ def stop_lane(governor, scope, at=None, why="", report=None, episode=None,
         failures = list(one.get("failures") or ())
         aborted = list(one.get("aborted") or ())
         readback = one.get("readback") or {}
+        survivors = list(one.get("survivors") or ())
+        refusals = list(one.get("abort_refusals") or ())
     except stop_module.StopRefused as exc:
         one = getattr(exc, "report", None) or {}
         failures = list(one.get("failures") or ()) or [
             str(exc.detail or exc.code)]
         aborted = list(one.get("aborted") or ())
         readback = one.get("readback") or {}
+        survivors = list(one.get("survivors") or ())
+        refusals = list(one.get("abort_refusals") or ())
     passes_done += 1
+    # a refusal from an earlier pass of this episode still stands while its
+    # prompt is still in the queue, so the episode keeps it (`_page_text`)
+    if same:
+        this_pass = {(one.get("sid"), one.get("prompt_id"))
+                     for one in refusals if isinstance(one, dict)}
+        refusals = [one for one in (previous.get("abort_refusals") or ())
+                    if isinstance(one, dict)
+                    and (one.get("sid"), one.get("prompt_id")) not in this_pass] \
+            + [one for one in refusals if isinstance(one, dict)]
     body = {"state": "closed" if quiet else "open", "scope": scope,
             "why": why, "episode": episode, "passes": passes_done,
             "stepped": step, "sessions_named": [x["sid"] for x in sessions],
@@ -327,6 +342,10 @@ def stop_lane(governor, scope, at=None, why="", report=None, episode=None,
             "processes_recorded": [_plain(one.as_dict())
                                    for one in recorded(conn, sessions)],
             "process_note": _process_note(recorded(conn, sessions)),
+            # what still stands, as data: the page is built from these, never
+            # from an exception's text (`_page_text`)
+            "survivors": _plain(survivors),
+            "abort_refusals": [_plain(one) for one in refusals],
             "failures": failures,
             "proven": _proven(one)}
     if quiet:
@@ -341,20 +360,89 @@ def stop_lane(governor, scope, at=None, why="", report=None, episode=None,
     return body
 
 
+#: A page's text is a fixed length at most: a tracker is not a log, and its body
+#: carries no path, no exception's text and no command line (`gov/pages.py`'s
+#: rule). What does not fit is counted, never dropped silently.
+PAGE_TEXT_MAX = 400
+
+
+def _page_survivor(one):
+    """One survivor as a page names it: an id, an activity, a count, a pid, a
+    code — `gov/stop.py`'s read-back facts, never `failures`' sentences."""
+    kind = (one or {}).get("kind")
+    if kind == "session":
+        if one.get("why") == "queued":
+            return "session %s: %s queued" % (one.get("sid"), one.get("queued"))
+        if one.get("why") == "active":
+            return "session %s: a prompt is active" % (one.get("sid"),)
+        return "session %s: activity %s" % (one.get("sid"), one.get("activity"))
+    if kind == "read":
+        return "session %s: not read (%s)" % (one.get("sid"), one.get("code"))
+    if kind == "disagree":
+        return "session %s: its two reads disagree" % (one.get("sid"),)
+    if kind == "process":
+        return "process %s: running" % (one.get("pid"),)
+    if kind == "unreadable":
+        return ("process %s: running and its creation time cannot be read"
+                % (one.get("pid"),))
+    if kind == "descendant":
+        return "process %s: alive under %s" % (one.get("pid"), one.get("root"))
+    if kind == "abort":
+        return "session %s: the abort of %s was refused (%s)" % (
+            one.get("sid"), one.get("prompt_id"), one.get("code"))
+    if kind == "table":
+        return "the process table could not be read"
+    if kind == "job":
+        return "a job kill was not confirmed"
+    if kind == "nohost":
+        return "the governor has no session host to stop through"
+    return "a survivor whose kind cannot be read"
+
+
+def _page_text(scope, body):
+    """The page's one sentence: what still stands, capped, with the rest counted."""
+    facts = [one for one in (body.get("survivors") or ())
+             if isinstance(one, dict)]
+    phrases = [_page_survivor(one) for one in facts]
+    # a refusal from an earlier pass is named while its prompt is still queued
+    standing = {}
+    for one in facts:
+        if one.get("kind") == "session":
+            standing.setdefault(one.get("sid"), set()).update(
+                one.get("prompt_ids") or ())
+    for one in body.get("abort_refusals") or ():
+        if not isinstance(one, dict):
+            continue
+        if one.get("prompt_id") not in standing.get(one.get("sid"), ()):
+            continue
+        phrase = _page_survivor(dict(one, kind="abort"))
+        if phrase not in phrases:
+            phrases.append(phrase)
+    if not phrases:
+        phrases = ["the read-back is not quiet"]
+    head = "The governor could not prove that %s stopped: " % (scope,)
+    kept = []
+    for index, one in enumerate(phrases):
+        rest = len(phrases) - index - 1
+        candidate = head + "; ".join(kept + [one])
+        if rest:
+            candidate += "; and %d more" % rest
+        if len(candidate) > PAGE_TEXT_MAX and kept:
+            return (head + "; ".join(kept)
+                    + "; and %d more" % (len(phrases) - len(kept)))
+        kept.append(one)
+    return head + "; ".join(kept)
+
+
 def _page_unproven(governor, scope, body, at, report):
     """One page per unproven stop and its reason (LED-4's key discipline)."""
-    failures = [str(one) for one in (body.get("failures") or ())]
-    # the page names every survivor — the session, its queue, the process — and
-    # the abort a host refused; the first failure alone hides the rest of what
-    # is still standing (`gov/stop.py`'s read-back lists them all)
-    reason = "; ".join(failures) or "the read-back is not quiet"
     import pages as pages_module
     place = report if report is not None else _Note()
     entry = governor._page("stop_unproven",
                            pages_module.digest_of([("scope", scope),
-                                                   ("why", reason)]),
-                           "The governor could not prove that %s stopped: %s"
-                           % (scope, reason), place, at=at)
+                                                   ("why", _page_text(scope,
+                                                                      body))]),
+                           _page_text(scope, body), place, at=at)
     body["page"] = entry
     if report is not None and isinstance(entry, dict):
         report.pages.append(entry)

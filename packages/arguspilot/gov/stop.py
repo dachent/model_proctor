@@ -217,21 +217,41 @@ def follow_roots(observed, table):
 
 
 def _read_state(host, sid):
-    """One session's state as the host's own answer says it."""
+    """One session's state as the host's own answer says it.
+
+    A failed read answers its **code** beside the text: the text is the ledger's
+    (`describe`), and a page may carry only the code (`gov/upkeep.py`).
+    """
     try:
         record = host.session(sid)
         queue = host.prompts(sid)
     except Exception as exc:
-        if getattr(exc, "code", None) == ifc.KEY_LOOKUP_MISSING:
+        code = getattr(exc, "code", None) or type(exc).__name__
+        if code == ifc.KEY_LOOKUP_MISSING:
             return ("gone",)
-        return ("failed", f"{type(exc).__name__}: {exc}")
+        return ("failed", f"{type(exc).__name__}: {exc}", code)
     return ("ok", record.activity, bool(getattr(queue, "active", None)),
             tuple(getattr(queue, "queued", ()) or ()))
 
 
-def lives(host, settled, watched, verdicts, table, passes=2, creation_time=None,
-          running=None):
-    """Everything of the tree that still lives, named; `[]` means quiet (H4).
+def _session_facts(sid, first):
+    """One session's survivors as data: what it is doing, and its queue."""
+    common = {"kind": "session", "sid": sid, "activity": first[1],
+              "active": bool(first[2]), "queued": len(first[3]),
+              "prompt_ids": list(first[3])}
+    out = []
+    if first[1] != "idle":
+        out.append(dict(common, why="activity"))
+    if first[2]:
+        out.append(dict(common, why="active"))
+    if first[3]:
+        out.append(dict(common, why="queued"))
+    return out
+
+
+def read_tree(host, settled, watched, verdicts, table, passes=2,
+              creation_time=None, running=None):
+    """Everything of the tree that still stands, as facts; `[]` means quiet (H4).
 
     One function over: the session's activity and its **active and queued
     prompts**, read after the last cancel and twice, the same answer both times;
@@ -241,25 +261,25 @@ def lives(host, settled, watched, verdicts, table, passes=2, creation_time=None,
     that is not the host's typed envelope are all **not quiet**, and each is
     named. Only the host's typed envelope says a session is gone, and a gone
     session's processes are still looked at.
+
+    The facts are data, not a sentence: a page is built from them and may carry
+    only the code, the id, the activity, the count and the pid (`gov/upkeep.py`),
+    while the ledger keeps `describe`'s sentence, exception text included.
     """
-    problems = []
+    facts = []
     for sid in settled:
         values = [_read_state(host, sid) for _ in range(passes)]
         first = values[0]
         if any(one != first for one in values[1:]):
-            problems.append(f"{sid}: its two reads disagree")
+            facts.append({"kind": "disagree", "sid": sid})
             continue
         if first[0] == "failed":
-            problems.append(f"{sid}: its read failed ({first[1]})")
+            facts.append({"kind": "read", "sid": sid, "detail": first[1],
+                          "code": first[2]})
         elif first[0] == "ok":
-            if first[1] != "idle":
-                problems.append(f"{sid}: activity {first[1]!r}")
-            if first[2]:
-                problems.append(f"{sid}: a prompt is active")
-            if first[3]:
-                problems.append(f"{sid}: {len(first[3])} queued")
+            facts.extend(_session_facts(sid, first))
     if table is None:
-        problems.append("the process table could not be read")
+        facts.append({"kind": "table"})
         table = {}
     read_running = running or lease_store._running
     read_created = creation_time or ifc.process_creation_time
@@ -269,19 +289,60 @@ def lives(host, settled, watched, verdicts, table, passes=2, creation_time=None,
             # K1: a process whose creation time cannot be read now is not dead;
             # it is not known, and only the pid proven gone is quiet
             if read_running(pid) is not False:
-                problems.append(f"{pid}: running and its creation time cannot "
-                                f"be read")
+                facts.append({"kind": "unreadable", "pid": pid})
             continue
         if alive(identity, creation_time, running):
-            problems.append(f"{pid}: still running")
+            facts.append({"kind": "process", "pid": pid})
         for child in _descendants(pid, table):
             if (running or lease_store._running)(child) is not False:
-                problems.append(f"{child}: a descendant of {pid} is alive")
+                facts.append({"kind": "descendant", "pid": child, "root": pid})
     if verdicts is not None:
         given = verdicts if isinstance(verdicts, (list, tuple)) else [verdicts]
         if not given or any(one is not True for one in given):
-            problems.append("a job kill was not confirmed")
-    return problems
+            facts.append({"kind": "job"})
+    return facts
+
+
+def describe(one):
+    """One survivor as the sentence the ledger keeps.
+
+    This is the only place the text of a failed read or a refused abort is
+    written down: the ledger keeps it, and a page does not (`gov/upkeep.py`).
+    """
+    kind = (one or {}).get("kind")
+    if kind == "disagree":
+        return f"{one['sid']}: its two reads disagree"
+    if kind == "read":
+        return (f"{one['sid']}: its read failed "
+                f"({one.get('detail') or one.get('code')})")
+    if kind == "session":
+        if one.get("why") == "queued":
+            return f"{one['sid']}: {one.get('queued')} queued"
+        if one.get("why") == "active":
+            return f"{one['sid']}: a prompt is active"
+        return f"{one['sid']}: activity {one.get('activity')!r}"
+    if kind == "table":
+        return "the process table could not be read"
+    if kind == "unreadable":
+        return f"{one['pid']}: running and its creation time cannot be read"
+    if kind == "process":
+        return f"{one['pid']}: still running"
+    if kind == "descendant":
+        return f"{one['pid']}: a descendant of {one.get('root')} is alive"
+    if kind == "job":
+        return "a job kill was not confirmed"
+    if kind == "abort":
+        return (f"{one['sid']}: the abort of {one.get('prompt_id')} was refused "
+                f"({one.get('why') or one.get('code')})")
+    return f"an unreadable survivor ({kind})"
+
+
+def lives(host, settled, watched, verdicts, table, passes=2, creation_time=None,
+          running=None):
+    """Everything of the tree that still lives, named; `[]` means quiet (H4)."""
+    return [describe(one) for one in
+            read_tree(host, settled, watched, verdicts, table, passes,
+                      creation_time, running)]
 
 
 def stop(host, sessions, *, observed=(), kill_started=None, wait=None,
@@ -348,8 +409,13 @@ def stop(host, sessions, *, observed=(), kill_started=None, wait=None,
                     if _outcome_state(result) == "done" or _abort_gone(result):
                         refused.pop(key, None)
                     else:
-                        refused[key] = (getattr(result, "detail", None)
-                                        or _outcome_state(result))
+                        # the ledger keeps the host's sentence; a page carries
+                        # the code alone (`gov/upkeep.py`)
+                        refused[key] = {
+                            "why": getattr(result, "detail", None)
+                            or _outcome_state(result),
+                            "code": (getattr(result, "code", None)
+                                     or getattr(result, "host_code", None))}
                 except Exception as exc:
                     notes.append({"sid": sid, "step": "abort",
                                   "prompt_id": prompt_id,
@@ -357,7 +423,10 @@ def stop(host, sessions, *, observed=(), kill_started=None, wait=None,
                     if _abort_gone(exc):
                         refused.pop(key, None)
                     else:
-                        refused[key] = f"{type(exc).__name__}: {exc}"
+                        refused[key] = {
+                            "why": f"{type(exc).__name__}: {exc}",
+                            "code": (getattr(exc, "code", None)
+                                     or type(exc).__name__)}
             if "cancel" in steps:
                 try:
                     result = host.cancel(sid)
@@ -383,11 +452,13 @@ def stop(host, sessions, *, observed=(), kill_started=None, wait=None,
         else:
             time.sleep(wait_seconds)
         table = lease_store._process_table()
-        problems = lives(host, settled, watched, verdicts, table,
-                         creation_time=creation_time, running=running)
-        for (sid, prompt_id), why in sorted(refused.items()):
-            problems.append(f"{sid}: the abort of {prompt_id} was refused "
-                            f"({why})")
+        facts = read_tree(host, settled, watched, verdicts, table,
+                          creation_time=creation_time, running=running)
+        problems = [describe(one) for one in facts]
+        for (sid, prompt_id), one in sorted(refused.items()):
+            fact = dict(one, kind="abort", sid=sid, prompt_id=prompt_id)
+            facts.append(fact)
+            problems.append(describe(fact))
         if not problems:
             break
         if time.monotonic() - started >= deadline_s:
@@ -396,10 +467,10 @@ def stop(host, sessions, *, observed=(), kill_started=None, wait=None,
                               _read_state(host, sid)))
                 for sid in settled}
     report = {"settled": settled, "before": before, "aborted": aborted,
-              "abort_refusals": [{"sid": sid, "prompt_id": prompt_id,
-                                  "why": why}
-                                 for (sid, prompt_id), why in
+              "abort_refusals": [dict(one, sid=sid, prompt_id=prompt_id)
+                                 for (sid, prompt_id), one in
                                  sorted(refused.items())],
+              "survivors": facts,
               "notes": notes, "readback": readback, "failures": problems,
               "killed": verdicts, "quiet": not problems}
     if not report["quiet"]:

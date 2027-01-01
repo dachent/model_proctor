@@ -10,8 +10,12 @@ rules this module holds:
     posted the key is looked up in the ledger **and** in the spill file, so a
     governor restarted for ever still posts one page; when the condition clears
     and comes back, its occurrence number moves and the page is new;
-  * **no path, no id, no free text in a body.** The text is a constant per
-    condition plus the code from the closed list;
+  * **no path, no exception's text, no command line in a body.** The text is a
+    constant per condition plus the code from the closed list and the facts the
+    condition names — a session's id, its activity, the number of queued
+    prompts, a process's pid — never a failure's own sentence, a stack text, a
+    path or a command line; a body that could grow with what stands is capped and
+    counts what it left out (`gov/upkeep.py`).
   * **the store that cannot be read has its own path.** The page for a store of
     another schema version goes through the *raw* tracker and the outbound scan
     (the incident gate reads that store, so it cannot answer); it is the one

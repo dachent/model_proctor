@@ -95,6 +95,31 @@ class Base(GovCase):
         return [str(one.body) for one in governor._raw_tracker.comments.get(
             gov_kit.adapter_doubles.TICKET, ()) if "stop_unproven" in str(one.body)]
 
+    def lane_with_sessions(self, governor, count, lane=LANE, prompts=4,
+                           sid_prefix="session_busy"):
+        """`count` live sessions of the lane, each with a turn and a queue."""
+        lease = governor.leases().acquire(
+            "session", lane + "/many", "governor/" + lane,
+            (ifc.ProcessIdentity.current(),), 3600)
+        ids = []
+        for index in range(count):
+            sid = "%s_%02d" % (sid_prefix, index)
+            governor.host.fake.add(sid, ">> " + lane,
+                                   metadata={"bvh_lane": lane})
+            governor.leases().acquire_slot(lane, sid, None, 3600,
+                                           lease.lease_id)
+            self.conn.execute(
+                "INSERT INTO sessions(sid, name, state, lane, lease_id) "
+                "VALUES(?, ?, 'active', ?, ?)",
+                (sid, ">> " + lane, lane, lease.lease_id))
+            for number in range(prompts):
+                governor.host.prompt(sid, "work %d" % number,
+                                     "%s-p%d" % (sid, number))
+            ids.append(sid)
+        self.conn.commit()
+        governor.host.fake.ignore_cancel = True
+        return ids
+
 
 class TreeStep(Base):
     def test_a_lane_that_stands_after_the_cancel_names_what_survived(self):
@@ -157,9 +182,10 @@ class TreeStep(Base):
 
         The turn ends between the cancel and the tree pass and the helper it
         started outlives it; the launcher records the helper on the lane's lease
-        (pid with its creation time). The third pass is the one that reads that
-        record and ends it, so the stop closes with the process in its proof —
-        and a process the harness did not record is not touched.
+        (pid with its creation time). The read-back ends it — a recorded root is
+        ended on every pass, so this is the pass that finds this row — the stop
+        closes with the process in its proof, and a process the harness did not
+        record is not touched.
         """
         governor = self.governor()
         sid, lease_id = self.lane_with_a_queue(governor)
@@ -206,6 +232,119 @@ class TreeStep(Base):
                         "record")
         self.assertEqual(self.pages(governor), [],
                          "a proven stop paged")
+
+
+class PageBody(Base):
+    """The unproven stop's page is built from facts, never from a failure's text.
+
+    `gov/pages.py`'s rule: a body carries no path, no exception's text and no
+    command line. `gov/stop.py` answers its read-back as data
+    (`stop.read_tree`), and the page is built from that: an id, an activity, a
+    count, a pid, a code — the ledger keeps the sentence.
+    """
+
+    PATH_TEXT = ("the log is at C:\\review-fixture\\worker.log and the argv is "
+                 "python fixture_worker.py --stage review")
+
+    def refusing_abort(self, governor, prompt_id, host_code=50010):
+        """A host that refuses one queued prompt's abort for good."""
+        import session_host
+        real = governor.host.abort
+
+        def abort(sid, one, **kwargs):
+            if one == prompt_id:
+                return session_host.Outcome(
+                    call="abort", state="not_done",
+                    detail="the queue cannot be aborted", host_code=host_code)
+            return real(sid, one, **kwargs)
+
+        governor.host.abort = abort
+
+    def unreadable_session(self, governor, sid):
+        """A session whose read fails with a message full of path and command."""
+        real = governor.host.session
+
+        def session(one, **kwargs):
+            if one == sid:
+                raise ifc.InterfaceRefused(
+                    "Host", "session", ifc.ADAPTER_UNKNOWN, self.PATH_TEXT)
+            return real(one, **kwargs)
+
+        governor.host.session = session
+
+    def test_the_page_names_the_survivors_and_no_exception_text(self):
+        """Session, queue, refusal code, unreadable session — and no path.
+
+        The abort of the queued prompt is refused on every pass, so the refusal
+        of the first pass still stands at the tree pass and is named with its
+        code; a second session of the tree cannot be read, and its message (a
+        path and a command line) stays in the ledger.
+        """
+        governor = self.governor()
+        sid, _lease = self.lane_with_a_queue(governor)
+        blind = "session_blind"
+        governor.host.fake.add(blind, ">> " + LANE,
+                               metadata={"bvh_lane": LANE})
+        self.conn.execute(
+            "INSERT INTO sessions(sid, name, state, lane, lease_id) "
+            "VALUES(?, ?, 'active', ?, (SELECT lease_id FROM sessions "
+            "WHERE sid=?))", (blind, ">> " + LANE, LANE, sid))
+        self.conn.commit()
+        governor.host.fake.ignore_cancel = True
+        self.refusing_abort(governor, "p-2")
+        self.unreadable_session(governor, blind)
+        self.cancel(governor)
+        body = self.tick_until(governor, passes=upkeep.STOP_LIMIT)
+        self.assertEqual(body.get("state"), "given_up", body)
+        # the ledger keeps the failure's text, as it does today
+        ledger = " ".join(str(one) for one in body.get("failures") or ())
+        self.assertIn("review-fixture", ledger,
+                      "the ledger no longer keeps the failed read's text: %s"
+                      % (ledger,))
+        pages = self.pages(governor)
+        self.assertEqual(len(pages), 1,
+                         "the unproven stop was paged %d times" % len(pages))
+        page = pages[0]
+        self.assertIn(sid, page,
+                      "the page does not name the session: %s" % (page,))
+        self.assertIn("activity", page,
+                      "the page does not name the session's activity: %s"
+                      % (page,))
+        self.assertIn("1 queued", page,
+                      "the page does not name the queued prompt: %s" % (page,))
+        self.assertIn("50010", page,
+                      "the page does not name the earlier pass's refusal: %s"
+                      % (page,))
+        self.assertIn(blind, page,
+                      "the page does not name the session that cannot be "
+                      "read: %s" % (page,))
+        self.assertIn(ifc.ADAPTER_UNKNOWN, page,
+                      "the page does not name the read's code: %s" % (page,))
+        for forbidden in ("review-fixture", "worker.log", "fixture_worker",
+                          "python ", "C:\\"):
+            self.assertNotIn(forbidden, page,
+                             "the page carries %r from an exception's text: %s"
+                             % (forbidden, page))
+
+    def test_the_page_is_capped_and_counts_what_it_left_out(self):
+        """More survivors than the text may carry: the rest is counted."""
+        governor = self.governor()
+        self.lane_with_sessions(governor, count=6, prompts=4)
+        self.cancel(governor)
+        body = self.tick_until(governor, passes=upkeep.STOP_LIMIT)
+        self.assertEqual(body.get("state"), "given_up", body)
+        pages = self.pages(governor)
+        self.assertEqual(len(pages), 1,
+                         "the unproven stop was paged %d times" % len(pages))
+        page = pages[0]
+        self.assertIn("and ", page,
+                      "the page says nothing about what it left out: %s"
+                      % (page,))
+        self.assertIn("more", page,
+                      "the page does not count what it left out: %s" % (page,))
+        self.assertLessEqual(len(page), getattr(upkeep, "PAGE_TEXT_MAX", 400) + 200,
+                             "the page is longer than its own cap: %d chars"
+                             % len(page))
 
 
 if __name__ == "__main__":
