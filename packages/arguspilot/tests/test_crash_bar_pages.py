@@ -20,6 +20,7 @@ Run: python -m unittest test_crash_bar_pages -v
 """
 import json
 import sys
+import types
 import unittest
 from pathlib import Path
 
@@ -229,6 +230,17 @@ class Refused(Base, unittest.TestCase):
                         "the named page carries no code: %r" % (named[0],))
         self.assertIn("bvh:", str(named[0].get("key") or ""),
                       "the named page does not name its key: %r" % (named[0],))
+
+    def test_a_tick_names_only_its_own_refused_pages(self):
+        """A governor that loops must not repeat an old refusal every tick."""
+        import bar_hook
+        hook = bar_hook.Hook.__new__(bar_hook.Hook)
+        hook.pages_refused = [{"call": "page", "code": "x", "key": "bvh:x"}]
+        report = types.SimpleNamespace(named=[])
+        hook._flush_pages({}, report)
+        hook._flush_pages({}, report)
+        self.assertEqual(len(report.named), 1,
+                         "an old refusal was named again: %r" % (report.named,))
 
 
 if __name__ == "__main__":

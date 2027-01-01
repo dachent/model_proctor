@@ -1362,6 +1362,7 @@ class Hook:
         out["pages_refused"] = list(self.pages_refused)
         if report is not None:
             report.named.extend(dict(one) for one in self.pages_refused)
+        self.pages_refused = []                    # one tick names its own only
 
     def _outcome_path(self):
         if not self.state_path:
