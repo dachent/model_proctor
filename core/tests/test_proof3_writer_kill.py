@@ -46,17 +46,17 @@ sys.path[:0] = [root + "/core", root + "/core/tests"]
 import test_remote_writes as trw
 case = trw.Project(folder)
 adapter, target, body, options, call, double = trw.kind_case(kind, case, key)
-intent, mode, _ = case.writer.begin(adapter, kind, target, body=body, key=key,
-                                    **options)
-assert mode == "new", mode
-with case.writer.holding() as lease:
-    claimed = case.writer.claim(intent, lease)
-    call(adapter, claimed.key)
-    # the platform holds the object; the governor is killed before it reads the
-    # answer or writes its result row
+def killing(gated, intent_key):
+    """The kind's own write, then death: send is the production caller."""
+    result = call(gated, intent_key)
     with open(os.path.join(folder, "double.pickle"), "wb") as handle:
         pickle.dump(double, handle)
     os._exit(9)
+# the shipped `send` (begin, claim, the adapter call at `remote_writes.py:1910`)
+# makes the write; the death is inside the call, before the answer is read
+case.writer.send(adapter, killing, kind=kind, target=target, body=body,
+                 key=key, **options)
+raise SystemExit(3)
 '''
 
 
