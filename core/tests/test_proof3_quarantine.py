@@ -28,8 +28,14 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 CORE = ROOT / "core"
-if str(CORE) not in sys.path:
-    sys.path.insert(0, str(CORE))
+TESTS = CORE / "tests"
+PACKAGE_TESTS = ROOT / "packages" / "arguspilot" / "tests"
+for _path in (str(CORE), str(TESTS), str(PACKAGE_TESTS)):
+    if _path not in sys.path:
+        sys.path.insert(0, _path)
+
+import interfaces as ifc  # noqa: E402
+import test_bar_approval as approval_fixture  # noqa: E402
 
 QUARANTINE = CORE / "quarantine.py"
 SERIAL_RUN = CORE / "serial_run.py"
@@ -212,3 +218,25 @@ class SerialListDecides(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class EarlierRedInTheBar(unittest.TestCase):
+    """CTL-5#4 at the bar's own decision: the earlier failed run of this head.
+
+    The reader's objection was that no assertion read an earlier run after the
+    decision. The bar's evaluator (`packages/arguspilot/bar/bar_evaluator.py`,
+    the function the governor's bar hook calls) is handed a host whose newest
+    run of the head is green and whose earlier run of the same head failed; the
+    verdict must name that earlier red run and approve nothing.
+    """
+
+    def test_an_earlier_red_run_of_the_same_head_is_never_approved(self):
+        bed = approval_fixture.Bed(self)
+        head = approval_fixture.HEAD
+        bed.host.runs["run-a"] = ifc.RunView(
+            "run-a", head, "failure", jobs=("suites:failure",),
+            started_at="2026-12-24T09:00:00Z")
+        read = bed.read()
+        verdict = bed.verdict(read)
+        self.assertIn("run_earlier_red", verdict.codes, verdict.as_dict())
+        self.assertFalse(verdict.approved, verdict.as_dict())
