@@ -159,7 +159,7 @@ class ProtocolAnswers(unittest.TestCase):
             refused={"OLD-1": ifc.InterfaceRefused(
                 "TrackerAdapter", "read_ticket", ifc.ADAPTER_REFUSED,
                 "403 Forbidden")})
-        answer = self.judged(adapter)
+        answer = self.judged(adapter, keys=("A-1",))
         self.assertEqual(answer.status, "BLOCKED", answer.as_dict())
         rows = {one.get("key"): one for one in answer.blocked}
         self.assertEqual(rows["A-1"]["reason"], "blocker_unknown", rows["A-1"])
@@ -169,7 +169,7 @@ class ProtocolAnswers(unittest.TestCase):
     def test_a_missing_blocker_blocks_its_only_dependent(self):
         adapter = Board([ticket("A-2", dependencies=("OLD-2",))],
                         missing=("OLD-2",))
-        answer = self.judged(adapter)
+        answer = self.judged(adapter, keys=("A-2",))
         self.assertEqual(answer.status, "BLOCKED", answer.as_dict())
         rows = {one.get("key"): one for one in answer.blocked}
         self.assertEqual(rows["A-2"]["reason"], "blocker_unknown", rows["A-2"])
