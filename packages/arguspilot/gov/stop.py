@@ -287,6 +287,38 @@ def follow_roots(observed, table):
     return watched
 
 
+class Reads:
+    """One tick's host answers: a session is asked once, however many ask it.
+
+    The owed episodes of a tick name the same sessions, so one answer serves
+    them all (`gov/upkeep.py`'s cause read-back asks this, not the host). A
+    failure is kept and raised again, so the second caller reads the failure the
+    first read — never a second attempt that could answer differently.
+    """
+
+    def __init__(self, host):
+        self.host = host
+        self._seen = {}
+
+    def session(self, sid):
+        return self._ask("session", sid)
+
+    def prompts(self, sid):
+        return self._ask("prompts", sid)
+
+    def _ask(self, kind, sid):
+        key = (kind, sid)
+        if key not in self._seen:
+            try:
+                self._seen[key] = (True, getattr(self.host, kind)(sid))
+            except Exception as exc:          # noqa: BLE001 - kept, re-raised
+                self._seen[key] = (False, exc)
+        ok, value = self._seen[key]
+        if not ok:
+            raise value
+        return value
+
+
 def _read_state(host, sid):
     """One session's state as the host's own answer says it.
 

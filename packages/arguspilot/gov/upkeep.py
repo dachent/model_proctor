@@ -610,7 +610,7 @@ def _episode_key(one):
     return "%s@%s" % (one["scope"], one["at"])
 
 
-def _cause_standing(governor, body):
+def _cause_standing(body, reads, table):
     """What the row named still stands, as `stop.read_tree`'s facts; `[]` is quiet.
 
     The pass's own read-back over the row's own list: the sessions it named and
@@ -619,6 +619,9 @@ def _cause_standing(governor, body):
     and an unreadable process table are survivors too, never quiet. A session of
     the lane the row did not name is not this cause: new work of the lane does
     not hold an old episode open. Nothing here kills, aborts or cancels.
+
+    `reads` is the tick's own answers and `table` its process table: one read
+    serves every episode that names the same session or the same table.
     """
     watched = {}
     for one in body.get("processes_recorded") or ():
@@ -628,9 +631,8 @@ def _cause_standing(governor, body):
         except (TypeError, ValueError, AttributeError):
             return [{"kind": "unreadable"}]
         watched[identity.pid] = identity
-    return stop_module.read_tree(getattr(governor, "host", None),
-                                 body.get("sessions_named") or (), watched,
-                                 None, lease_store._process_table())
+    return stop_module.read_tree(reads, body.get("sessions_named") or (),
+                                 watched, None, table)
 
 
 def _close_cause(governor, one, at):
@@ -716,18 +718,18 @@ def stops(governor, report=None, at=None):
             why=body.get("why") or "", episode=body.get("episode")))
     closed = _closed_causes(conn)
     causes_closed, faults = [], []
-    for one in _unproven_episodes(conn):
-        if _episode_key(one) in closed:
-            continue
-        if one["at"] == at:
-            # the pass that gave up this same tick has just tried its page: one
-            # attempt a tick, never two
-            continue
+    owed = [one for one in _unproven_episodes(conn)
+            if _episode_key(one) not in closed and one["at"] != at]
+    # one tick's reads, however many episodes name them: each session once, the
+    # process table once
+    reads = stop_module.Reads(getattr(governor, "host", None))
+    table = lease_store._process_table() if owed else None
+    for one in owed:
         try:
             body = dict(one["body"])
             body.pop("page", None)
             if (_page_stood(governor, one["scope"], body)
-                    and not _cause_standing(governor, one["body"])):
+                    and not _cause_standing(one["body"], reads, table)):
                 causes_closed.append(_close_cause(governor, one, at))
                 continue
             advanced.append(_page_unproven(governor, one["scope"], body, at,

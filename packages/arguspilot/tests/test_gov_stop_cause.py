@@ -429,5 +429,83 @@ class PageNumbers(Kit):
                              % (len(text), text[:120]))
 
 
+class OneRead(Kit):
+    """One tick reads a session, and the process table, once (`read-x-11c.md` 5).
+
+    Every owed episode asks the same two questions of its row's sessions, and a
+    lane's episodes share a session: the answers are one tick's, taken once and
+    used by every episode that names them.
+    """
+
+    def two_episodes(self, governor):
+        """Two given-up episodes of one lane, both pages delivered."""
+        self.lane_with_a_queue(governor)
+        governor.host.fake.ignore_cancel = True
+        for request in ("stop-1", "stop-2"):
+            self.cancel(governor, request_id=request)
+            body = self.tick_until(governor, passes=upkeep.STOP_LIMIT)
+            self.assertEqual(body.get("state"), "given_up", body)
+        self.assertEqual(len(self.pages(governor)), 2,
+                         "the two episodes did not page: %s"
+                         % (self.pages(governor),))
+
+    def count_reads(self, governor):
+        """Count what the stops stage reads: each session, and the table."""
+        counts = {"session": 0, "prompts": 0, "table": 0}
+        taken = dict(counts)
+        saved = {"session": governor.host.session,
+                 "prompts": governor.host.prompts,
+                 "table": lease_store._process_table,
+                 "stops": upkeep.stops}
+
+        def session(one, **kwargs):
+            counts["session"] += 1
+            return saved["session"](one, **kwargs)
+
+        def prompts(one, **kwargs):
+            counts["prompts"] += 1
+            return saved["prompts"](one, **kwargs)
+
+        def table(*args, **kwargs):
+            counts["table"] += 1
+            return saved["table"](*args, **kwargs)
+
+        def stops(each, report=None, at=None):
+            for key in counts:
+                counts[key] = 0
+            try:
+                return saved["stops"](each, report=report, at=at)
+            finally:
+                # the tick's later stages read the host too: this stage's own
+                # reads are what is counted
+                taken.update(counts)
+
+        governor.host.session = session
+        governor.host.prompts = prompts
+        lease_store._process_table = table
+        upkeep.stops = stops
+
+        def restore():
+            governor.host.session = saved["session"]
+            governor.host.prompts = saved["prompts"]
+            lease_store._process_table = saved["table"]
+            upkeep.stops = saved["stops"]
+        self.addCleanup(restore)
+        return taken
+
+    def test_one_tick_reads_the_session_and_the_table_once(self):
+        """Two episodes name one session; the tick reads it once."""
+        governor = self.governor()
+        self.two_episodes(governor)
+        counts = self.count_reads(governor)
+        report = self.tick_later(governor)
+        self.assertEqual(len(self.pages(governor)), 2,
+                         "the counting tick posted a page again: %s"
+                         % (self.pages(governor),))
+        self.assertEqual(counts, {"session": 1, "prompts": 1, "table": 1},
+                         "two episodes naming one session read it %s times: %s"
+                         % (counts, report.stops))
+
+
 if __name__ == "__main__":
     unittest.main()
