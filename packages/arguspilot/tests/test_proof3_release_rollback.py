@@ -7,11 +7,12 @@ does not. The reader's objection was that the pinned installer node expected the
 newly pointed release to stay authorized after a failed tick, and that the schema
 tests exercised the old database only.
 
-This node upgrades an old release already in force to a release whose first tick
-does not complete, through the shipped `gov/install_release.py` as a process, and
-then asserts that the release record still names the old release byte for byte,
-that the old store is untouched, that the new schema's copy is gone, and that
-the old release still ticks on the store the record names.
+Two nodes, one release build. The first upgrades an old release already in force
+to a release whose first tick does not complete; the second to a release whose
+fifth migration **raises** after writing. Both run the shipped
+`gov/install_release.py` as a process, and both assert that the release record
+still names the old release byte for byte, that the old store is untouched, that
+the new schema's copy is gone, and that the old release still ticks.
 
 Run: python -m unittest discover -s packages/arguspilot/tests -p "test_proof3_release_rollback.py" -v
 """
@@ -25,8 +26,38 @@ if str(_HERE) not in sys.path:
 
 import test_store_upgrade_pointer as fixture  # noqa: E402
 
+#: The fifth migration the third release carries: it writes one column, then
+#: fails, so the upgrade's own preparation raises inside its transaction.
+RAISING = '''
+CONTROL_MIGRATIONS = tuple(CONTROL_MIGRATIONS) + (
+    Migration(5, "the fixture's failing fifth", (
+        "ALTER TABLE schema_meta ADD COLUMN proof3_probe TEXT",
+        "ALTER TABLE no_such_table ADD COLUMN x TEXT",
+    )),
+)
+CONTROL_VERSION = 5
+'''
+
 
 class FailedSchema(fixture.Fixture):
+    def failing_release(self):
+        """Commit the source with the raising fifth migration; return its sha.
+
+        The append is undone after the test: the installer process imports the
+        source tree's own `state_schema`, so the first test (a failed tick) must
+        find the tree without it.
+        """
+        schema = self.source / "core" / "state_schema.py"
+        original = schema.read_bytes()
+        self.addCleanup(schema.write_bytes, original)
+        schema.write_text(schema.read_text(encoding="utf-8") + RAISING,
+                          encoding="utf-8")
+        fixture.git(["add", "-A"], self.source)
+        fixture.git(["-c", "user.email=fixture@example.invalid",
+                     "-c", "user.name=fixture", "commit", "-q", "-m",
+                     "a failing fifth migration"], self.source)
+        return fixture.git(["rev-parse", "HEAD"], self.source).strip()
+
     def test_a_failed_schema_change_puts_the_old_release_back(self):
         self.old_store()
         self.install_rev1()
@@ -51,49 +82,20 @@ class FailedSchema(fixture.Fixture):
         # the old release still ticks on the store the record names
         self.tick_of_the_record()
 
-
-if __name__ == "__main__":
-    unittest.main()
-
-
-RAISING = '''
-CONTROL_MIGRATIONS = tuple(CONTROL_MIGRATIONS) + (
-    Migration(5, "the fixture's failing fifth", (
-        "ALTER TABLE schema_meta ADD COLUMN proof3_probe TEXT",
-        "ALTER TABLE no_such_table ADD COLUMN x TEXT",
-    )),
-)
-CONTROL_VERSION = 5
-'''
-
-
-class RaisingMigration(fixture.Fixture):
-    """A schema change that raises mid-migration keeps the old release.
-
-    The fixture's own fifth migration succeeds; the reader's objection was that
-    no case exercised release selection after a migration **exception**. This
-    release's fifth writes one column and then fails, so preparation itself
-    refuses, and the old release must stay the one in force.
-    """
-
-    @classmethod
-    def setUpClass(cls):
-        super().setUpClass()
-        schema = cls.source / "core" / "state_schema.py"
-        schema.write_text(schema.read_text(encoding="utf-8") + RAISING,
-                          encoding="utf-8")
-        fixture.git(["add", "-A"], cls.source)
-        fixture.git(["-c", "user.email=fixture@example.invalid",
-                     "-c", "user.name=fixture", "commit", "-q", "-m",
-                     "a failing fifth migration"], cls.source)
-        cls.rev_fail = fixture.git(["rev-parse", "HEAD"], cls.source).strip()
-
     def test_a_migration_exception_keeps_the_old_release(self):
+        """A schema change that raises mid-migration keeps the old release.
+
+        The fixture's own fifth migration succeeds; the reader's objection was
+        that no case exercised release selection after a migration
+        **exception**. This release's fifth writes one column and then fails, so
+        preparation itself refuses, and the old release must stay the one in
+        force.
+        """
         self.old_store()
         self.install_rev1()
         before_record = self.pointer.read_bytes()
         before_store = fixture.digest(self.store)
-        run, body = self.install(revision=self.rev_fail)
+        run, body = self.install(revision=self.failing_release())
         self.assertNotEqual(run.returncode, 0,
                             (run.stdout or "")[-800:] + (run.stderr or "")[-800:])
         self.assertEqual(fixture.governor(self.pointer), self.rev1, body)
@@ -102,3 +104,7 @@ class RaisingMigration(fixture.Fixture):
         self.assertEqual(fixture.digest(self.store), before_store,
                          "the failed migration wrote the old store")
         self.tick_of_the_record()
+
+
+if __name__ == "__main__":
+    unittest.main()
