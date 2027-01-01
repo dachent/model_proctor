@@ -413,9 +413,12 @@ def _page_survivor(one, names):
         return names[key]
 
     if kind == "session":
-        activity = (one.get("activity")
-                    if one.get("activity") in stop_module.ACTIVITY_WORDS
-                    else "unknown")
+        activity = one.get("activity")
+        if not (isinstance(activity, str)
+                and activity in stop_module.ACTIVITY_WORDS):
+            # a value the host's contract does not enumerate is not a word a
+            # page prints — a list is unhashable, and a page never raises
+            activity = "unknown"
         if one.get("why") == "queued":
             return "session %s: %s queued" % (label(one.get("sid")),
                                               one.get("queued"))
@@ -644,6 +647,25 @@ def _close_cause(governor, one, at):
     return {"entity": key, "event": event_id}
 
 
+def _owed_unread(governor, scope, body, at, report):
+    """A page this tick could not ask for: its condition is not cured by it.
+
+    An episode owes its page until it stands. When a fault stops the tick from
+    building it, the condition it stands for was not read this tick, so it is a
+    **blind** reading and the ordinary clear step must leave it open (B3,
+    `gov/pages.py`): otherwise the next tick opens the next occurrence and the
+    same episode is paged twice.
+    """
+    import pages as pages_module
+    body = dict(body)
+    body.pop("page", None)
+    opened = pages_module.open_condition(
+        governor.store(), governor.store().connection(), "stop_unproven",
+        _page_digest(scope, body), at=at)
+    if report is not None and opened["entity"] not in report.conditions_blind:
+        report.conditions_blind.append(opened["entity"])
+
+
 def stops(governor, report=None, at=None):
     """Every open stop takes its next pass; every given-up episode owes its page.
 
@@ -655,6 +677,14 @@ def stops(governor, report=None, at=None):
     something of it still stands the condition stays open, and when all of it is
     quiet or gone the episode gets its closed row and the condition closes by the
     ordinary clear step.
+
+    Each owed episode is its own: a fault in one — a page the writer cannot
+    build, a stored row nothing can read — is named in `faults` and the sweep
+    goes on with the next, so one episode's fault never costs another its owed
+    page.
+
+    Known and accepted: new work in the same session keeps the old episode's
+    condition open until the session is quiet once.
     """
     import json
     conn = governor.store().connection()
@@ -676,7 +706,7 @@ def stops(governor, report=None, at=None):
             governor, scope, at=at, report=report,
             why=body.get("why") or "", episode=body.get("episode")))
     closed = _closed_causes(conn)
-    causes_closed = []
+    causes_closed, faults = [], []
     for one in _unproven_episodes(conn):
         if _episode_key(one) in closed:
             continue
@@ -684,14 +714,23 @@ def stops(governor, report=None, at=None):
             # the pass that gave up this same tick has just tried its page: one
             # attempt a tick, never two
             continue
-        body = dict(one["body"])
-        body.pop("page", None)
-        if (_page_stood(governor, one["scope"], body)
-                and not _cause_standing(governor, one["body"])):
-            causes_closed.append(_close_cause(governor, one, at))
-            continue
-        advanced.append(_page_unproven(governor, one["scope"], body, at,
-                                       report))
+        try:
+            body = dict(one["body"])
+            body.pop("page", None)
+            if (_page_stood(governor, one["scope"], body)
+                    and not _cause_standing(governor, one["body"])):
+                causes_closed.append(_close_cause(governor, one, at))
+                continue
+            advanced.append(_page_unproven(governor, one["scope"], body, at,
+                                           report))
+        except Exception as exc:               # noqa: BLE001 - this episode's
+            faults.append({"scope": one["scope"],
+                           "episode": one["body"].get("episode"),
+                           "code": getattr(exc, "code", None)
+                           or ifc.ADAPTER_UNKNOWN,
+                           "detail": "%s: %s" % (type(exc).__name__,
+                                                 str(exc)[:300])})
+            _owed_unread(governor, one["scope"], one["body"], at, report)
     return {"open": len(open_scopes),
             "closed": [one["scope"] for one in advanced
                        if one.get("state") == "closed"],
@@ -699,7 +738,8 @@ def stops(governor, report=None, at=None):
                          if one.get("state") == "given_up"],
             "still_open": [one["scope"] for one in advanced
                            if one.get("state") == "open"],
-            "causes_closed": causes_closed}
+            "causes_closed": causes_closed,
+            "faults": faults}
 
 
 # -- the hold that ends a lane ---------------------------------------------

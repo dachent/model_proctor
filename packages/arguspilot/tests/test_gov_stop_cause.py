@@ -24,6 +24,7 @@ Run: python -m unittest test_gov_stop_cause -v
 import json
 import sys
 import time
+import types
 import unittest
 from pathlib import Path
 
@@ -113,6 +114,31 @@ class Kit(Base):
         time.sleep(seconds)
         return self.tick(governor)
 
+    def tick_until_body(self, governor, passes, scope=LANE, seconds=120.0):
+        """Tick until the stop has taken `passes` steps; every report kept."""
+        reports, body = [], {}
+        deadline = time.monotonic() + seconds
+        while True:
+            reports.append(self.tick(governor))
+            body = self.stop_body(governor, scope=scope) or {}
+            if int(body.get("passes") or 0) >= passes:
+                return body, reports
+            left = deadline - time.monotonic()
+            if left <= 0:
+                self.fail("the stop took %s of %d passes: %s"
+                          % (body.get("passes"), passes, body))
+            time.sleep(min(2.0, left))
+
+    def text_of(self, page):
+        """A page's text: its body without the key line the adapter appends."""
+        return page.rsplit("\n", 1)[0]
+
+    def refusals(self, reports):
+        """The stops stage's own refusals across a run of ticks."""
+        return [report.stops for report in reports
+                if isinstance(report.stops, dict)
+                and report.stops.get("state") == "refused"]
+
     def causes(self):
         """The episodes' own closed rows, oldest first."""
         return [json.loads(row["payload"]) for row in self.conn.execute(
@@ -199,6 +225,125 @@ class Cause(Kit):
         self.assertEqual(len(self.causes()), 1,
                          "a cause the read-back proved quiet was never closed: "
                          "%s" % (self.causes(),))
+
+
+class Faults(Kit):
+    """One episode's fault is that episode's; an activity is a word or "unknown".
+
+    `stops()` walked the owed episodes with no boundary of its own, so a page
+    the writer could not build, or an activity the host answered with a value
+    that is not a string, ended the whole sweep: the tick recorded one refusal
+    and the other episodes' owed pages were never asked for (`read-x-11c.md`,
+    defect 2).
+    """
+
+    def list_activity(self, governor, sid):
+        """The host's answer for one session carries a value that is not a word."""
+        real = governor.host.session
+
+        def session(one, **kwargs):
+            record = real(one, **kwargs)
+            if one != sid:
+                return record
+            return types.SimpleNamespace(
+                activity=["a turn"], last_turn_outcome=None,
+                metadata=getattr(record, "metadata", {}))
+
+        governor.host.session = session
+        self.addCleanup(lambda: setattr(governor.host, "session", real))
+
+    def explode_once(self, governor, code="stop_unproven"):
+        """The page writer raises a type nobody listed, on the first stop page."""
+        real = governor._page
+        state = {"raised": 0}
+
+        def page(what, digest, body, report, *, at=None, parts=None):
+            if what == code and not state["raised"]:
+                state["raised"] = 1
+                raise RuntimeError("the page writer exploded")
+            return real(what, digest, body, report, at=at, parts=parts)
+
+        governor._page = page
+        self.addCleanup(lambda: setattr(governor, "_page", real))
+        return state
+
+    def test_an_activity_that_is_not_a_word_is_unknown(self):
+        """A value nobody enumerated is printed as "unknown", not raised through."""
+        governor = self.governor()
+        sid, _lease = self.lane_with_a_queue(governor)
+        governor.host.fake.ignore_cancel = True
+        self.list_activity(governor, sid)
+        self.cancel(governor)
+        body, reports = self.tick_until_body(governor, upkeep.STOP_LIMIT)
+        self.assertEqual(body.get("state"), "given_up", body)
+        self.assertEqual(self.refusals(reports), [],
+                         "an activity that is not a word stopped the stop's whole "
+                         "sweep: %s" % (self.refusals(reports),))
+        pages = self.pages(governor)
+        self.assertEqual(len(pages), 1,
+                         "the unproven stop was paged %d times: %s"
+                         % (len(pages), body.get("failures")))
+        text = self.text_of(pages[0])
+        self.assertIn("activity unknown", text,
+                      "the page does not say the activity is unknown: %s"
+                      % (text,))
+        self.assertNotIn("a turn", text,
+                         "the page prints a value the governor did not "
+                         "enumerate: %s" % (text,))
+
+    def test_one_episode_s_fault_does_not_stop_another(self):
+        """The writer explodes on one episode; the other's owed page is delivered."""
+        governor = self.governor()
+        self.lane_with_a_queue(governor)
+        governor.host.fake.ignore_cancel = True
+        self.cancel(governor, request_id="stop-a")
+        first = self.tick_until(governor, passes=upkeep.STOP_LIMIT)
+        self.assertEqual(first.get("state"), "given_up", first)
+        self.assertEqual(len(self.pages(governor)), 1,
+                         "the first episode did not page: %s" % (first,))
+        # a second lane gives up while the tracker refuses its page: its page is
+        # owed, and the first episode's is the one that will explode
+        other = "s7a/lane-b"
+        self.lane_with_a_queue(governor, lane=other, sid="session_other")
+        governor.writer().settle_seconds = 0.0
+        self.refuse_one_comment(governor)
+        self.cancel(governor, lane=other, request_id="stop-b")
+        second = self.tick_until(governor, passes=upkeep.STOP_LIMIT, scope=other)
+        self.assertEqual(second.get("state"), "given_up", second)
+        self.assertEqual(len(self.pages(governor)), 1,
+                         "the refused page was delivered after all: %s"
+                         % (self.pages(governor),))
+        self.explode_once(governor)
+        report = self.tick_later(governor)
+        stops = report.stops if isinstance(report.stops, dict) else {}
+        self.assertNotEqual(stops.get("state"), "refused",
+                            "one episode's fault refused the whole sweep: %s"
+                            % (stops,))
+        faults = [one for one in stops.get("faults") or ()
+                  if isinstance(one, dict)]
+        self.assertEqual([one.get("scope") for one in faults], [LANE],
+                         "the fault is not named, once, for its own episode: %s"
+                         % (stops,))
+        self.assertIn("the page writer exploded",
+                      " ".join(str(one.get("detail")) for one in faults),
+                      "the fault is not named by what it was: %s" % (faults,))
+        self.assertEqual(len(self.pages(governor)), 2,
+                         "the fault of one episode dropped another's owed page: "
+                         "%s" % (self.pages(governor),))
+        self.assertEqual(self.causes(), [],
+                         "the episode whose page could not be built was closed: "
+                         "%s" % (self.causes(),))
+        # the tick after: nothing twice, nothing withdrawn
+        again = self.tick_later(governor)
+        self.assertEqual(len(self.pages(governor)), 2,
+                         "a later tick posted a page twice or withdrew one: %s"
+                         % (self.pages(governor),))
+        self.assertEqual([one for one in (again.stops or {}).get("faults") or ()],
+                         [], "a fault that did not recur was reported again: %s"
+                         % (again.stops,))
+        self.assertEqual(self.causes(), [],
+                         "a later tick closed an episode whose page stands: %s"
+                         % (self.causes(),))
 
 
 if __name__ == "__main__":
