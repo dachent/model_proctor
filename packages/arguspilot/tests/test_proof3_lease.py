@@ -90,7 +90,7 @@ class Children(Base):
         _child, live = self.spawn()
         lease = self.acquire(live)
         done, answer = self.end(lease.lease_id)
-        self.assertEqual(answer.get("code"), ifc.LEASE_CHILD_ALIVE, answer)
+        self.assertEqual(answer.get("code"), "lease_child_alive", answer)
         self.assertNotEqual(done.returncode, 0, answer)
         self.assertEqual([one.lease_id for one in self.store.held()],
                          [lease.lease_id])
@@ -108,7 +108,7 @@ class Children(Base):
         finally:
             conn.close()
         done, answer = self.end(lease.lease_id)
-        self.assertEqual(answer.get("code"), ifc.LEASE_CHILD_UNREADABLE, answer)
+        self.assertEqual(answer.get("code"), "lease_child_unreadable", answer)
         self.assertNotEqual(done.returncode, 0, answer)
         self.assertEqual([one.lease_id for one in self.store.held()],
                          [lease.lease_id])
@@ -141,3 +141,38 @@ class ReusedNumber(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NextStartThroughTheLauncher(unittest.TestCase):
+    """STO-2#3, the launcher's own next acquisition on one tree.
+
+    A run's launcher is killed and its child dies; the lease it left is expired
+    and its recorded process is dead. The next shipped `run_lease.py start` on
+    the same tree must reclaim that lease and start, not refuse the tree.
+    """
+
+    def test_the_next_start_reclaims_a_dead_runs_expired_lease(self):
+        import signal
+        import test_run_lease as launcher
+        with launcher._temp(prefix="proof3-reclaim-") as tmp:
+            work = launcher.Harness(tmp)
+            work.ready()
+            stop = work.root / "stop"
+            first = work.cli(work.start_args(ttl="1",
+                                             child=work.child(wait=stop)))
+            self.assertTrue(launcher.wait_for(work.tree / "marker.json"),
+                            "the first run never started")
+            marker = work.marker()
+            first.kill()
+            first.wait(timeout=60)
+            try:
+                os.kill(int(marker["pid"]), signal.SIGTERM)
+            except OSError:
+                pass
+            time.sleep(2.0)                     # the one-second lease is past
+            again = work.cli(work.start_args(
+                child=work.child(marker="next.json")))
+            out, err = again.communicate(timeout=180)
+            self.assertEqual(again.returncode, 0, out + err)
+            self.assertIsNotNone(work.marker("next.json"),
+                                 "the next start did not run")
