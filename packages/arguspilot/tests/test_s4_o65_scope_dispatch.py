@@ -174,6 +174,28 @@ class Outside(Base):
         self.assertEqual([one["code"] for one in refused],
                          [closure_scope.SCOPE_OUTSIDE], report.dispatch)
 
+    def test_both_label_spellings_are_read_together(self):
+        """An emphasised outside line beside a plain inside one (the reader's 2).
+
+        The two supported spellings of the label (`SCOPE:` and `**SCOPE:**`) are
+        read by two readers, and the second one ran only when the first found
+        nothing: an emphasised declaration outside the ruling disappeared behind
+        a plain in-scope line and the item started.
+        """
+        self.ruled("docs/**")
+        self.publish("## Implementation Plan\n"
+                     "Status: APPROVED\n"
+                     "**SCOPE:** vendor/lib.py\n"
+                     "SCOPE: docs/notes.md\n"
+                     "1. Read the fixture.\n")
+        report = self.tick(self.governor)
+        started, refused = self.answer(report)
+        self.assertEqual(started, [], report.dispatch)
+        self.assertEqual([one["code"] for one in refused],
+                         [closure_scope.SCOPE_OUTSIDE], report.dispatch)
+        self.assertIn("vendor/lib.py", refused[0]["detail"], refused[0])
+        self.assertEqual(self.sessions(), 0, "a refused item opened a session")
+
 
 class Inside(Base):
     """The twin: a declared path inside the ruling starts, and is not named."""

@@ -340,22 +340,23 @@ def _refused(target, code, detail, subject):
 # -- what the item declares (AUT-4 R11) -----------------------------------
 
 def _declared_paths(text, ticket):
-    """The paths a plan declares: its `SCOPE:` lines, the owner's own label.
+    """The paths a plan declares: every `SCOPE:` line, both label spellings.
 
     The parse is `owner_lines`'s and `closure_scope`'s — the two the owner's
     ruling is read with (`closure_scope.ruled_scope`) — so a plan and a ruling
     cannot disagree about what a `SCOPE:` line says. A line that names another
-    ticket is not this item's declaration.
+    ticket is not this item's declaration, and the two readers are **unioned**:
+    the plain form is read by both, the emphasised one (`**SCOPE:**`) by the
+    label reader alone, so a plan carrying one of each declares both.
     """
     import closure_scope
     import owner_lines
     values = [act.value for act in owner_lines.acts_in_text(text, whole=False)
               if act.kind == "SCOPE"
               and (act.ticket is None or str(act.ticket) == str(ticket))]
-    if not values:
-        # the emphasised label (`**SCOPE:**`) the acts reader skips and the
-        # ruling's own reader keeps
-        values = closure_scope.scope_from_text(text)
+    for value in closure_scope.scope_from_text(text):
+        if value not in values:
+            values.append(value)
     out = []
     for value in values:
         out.extend(owner_lines.scope_paths(value))
