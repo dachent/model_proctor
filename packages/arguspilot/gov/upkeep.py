@@ -391,6 +391,13 @@ def _page_code(value):
     return value if isinstance(value, str) and value in ifc.CODES else "unnamed"
 
 
+def _page_number(value):
+    """A pid, a root or a count a page may print: an integer, else "unknown"."""
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    return "unknown"
+
+
 def _page_abort_code(one):
     """A refused abort's code: the host's own number when it has one."""
     host_code = one.get("host_code")
@@ -421,7 +428,7 @@ def _page_survivor(one, names):
             activity = "unknown"
         if one.get("why") == "queued":
             return "session %s: %s queued" % (label(one.get("sid")),
-                                              one.get("queued"))
+                                              _page_number(one.get("queued")))
         if one.get("why") == "active":
             return "session %s: a prompt is active" % (label(one.get("sid")),)
         return "session %s: activity %s" % (label(one.get("sid")), activity)
@@ -431,12 +438,13 @@ def _page_survivor(one, names):
     if kind == "disagree":
         return "session %s: its two reads disagree" % (label(one.get("sid")),)
     if kind == "process":
-        return "process %s: running" % (one.get("pid"),)
+        return "process %s: running" % (_page_number(one.get("pid")),)
     if kind == "unreadable":
         return ("process %s: running and its creation time cannot be read"
-                % (one.get("pid"),))
+                % (_page_number(one.get("pid")),))
     if kind == "descendant":
-        return "process %s: alive under %s" % (one.get("pid"), one.get("root"))
+        return "process %s: alive under %s" % (_page_number(one.get("pid")),
+                                               _page_number(one.get("root")))
     if kind == "abort":
         prompt = (one.get("prompt_id") if _sayable(one.get("prompt_id"))
                   else "a prompt")
@@ -489,8 +497,9 @@ def _page_text(scope, body):
         if len(candidate) > PAGE_TEXT_MAX:
             if not kept:
                 # even the first phrase does not fit: it is cut, and every
-                # phrase after it is counted — the cap is the text's own
-                tail = "; and %d more" % len(phrases)
+                # phrase after it is counted — a phrase with nothing after it
+                # claims nothing (`rest` is the loop's own count)
+                tail = "; and %d more" % rest if rest else ""
                 room = max(0, PAGE_TEXT_MAX - len(head) - len(tail))
                 return (head + one[:room] + tail)[:PAGE_TEXT_MAX]
             return (head + "; ".join(kept)

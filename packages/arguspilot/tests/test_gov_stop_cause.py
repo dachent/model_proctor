@@ -346,5 +346,88 @@ class Faults(Kit):
                          % (self.causes(),))
 
 
+class PageNumbers(Kit):
+    """A page prints a number as a number, or says "unknown".
+
+    A page is built from the row that a stop gave up on, and a replayed row is
+    the one place a stored field is not one the pass built: a pid, a descendant's
+    root and a queue's count are printed only when they are integers, and a
+    single phrase that had to be cut does not claim a phrase that does not exist
+    (`read-x-11c.md`, defect 3).
+    """
+
+    def replay(self, scope=LANE, at="2026-01-01T00:00:00Z", survivors=(),
+               episode="cancel:replayed"):
+        """A given-up row of this build's shape, as a stored one is read back."""
+        import ledger as ledger_module
+        body = {"state": "given_up", "scope": scope, "why": "a replayed row",
+                "episode": episode, "passes": upkeep.STOP_LIMIT,
+                "stepped": "tree", "sessions_named": [],
+                "survivors": [dict(one) for one in survivors],
+                "failures": ["a replayed row"]}
+        ledger = ledger_module.Ledger(conn=self.conn)
+        ledger.append(
+            self.conn,
+            ifc.Event(event_id="stop:%s:%s:given_up" % (scope, at),
+                      kind="state", entity_type="stop", entity_id=str(scope),
+                      at=at, actor="governor", actor_role="governor",
+                      payload=body),
+            ledger.current_revision(self.conn, "stop", str(scope)))
+
+    def replayed_page(self, governor, survivors):
+        """The page one replayed row is paged with."""
+        self.replay(survivors=survivors)
+        self.tick(governor)
+        pages = self.pages(governor)
+        self.assertEqual(len(pages), 1,
+                         "the replayed episode was paged %d times: %s"
+                         % (len(pages), pages))
+        return self.text_of(pages[0])
+
+    def test_a_stored_pid_root_or_count_that_is_not_a_number_is_not_printed(self):
+        """Text where a number goes is not a number: the page says "unknown"."""
+        governor = self.governor()
+        text = self.replayed_page(governor, [
+            {"kind": "process", "pid": "x8"},
+            {"kind": "descendant", "pid": "x9", "root": "y9"},
+            {"kind": "unreadable", "pid": "xA"},
+            {"kind": "session", "sid": "session_q", "activity": "idle",
+             "why": "queued", "queued": "several"},
+        ])
+        for one in ("x8", "x9", "y9", "xA", "several"):
+            self.assertNotIn(one, text,
+                             "the page prints %r, which is not a number the row "
+                             "proved: %s" % (one, text))
+        self.assertIn("unknown", text,
+                      "the page does not say a value it cannot print is "
+                      "unknown: %s" % (text,))
+        self.assertNotIn("more", text,
+                         "the page counts what it left out of a page that left "
+                         "nothing out: %s" % (text,))
+
+    def test_a_single_phrase_that_had_to_be_cut_does_not_claim_one_more(self):
+        """One phrase over the cap: it is cut, and no phrase is claimed beside it.
+
+        The cap is a bound, not a behaviour, and with the values a page may
+        print one phrase never reaches 400 characters: the fixture lowers the
+        bound so that a first phrase has to be cut at all.
+        """
+        saved = upkeep.PAGE_TEXT_MAX
+        upkeep.PAGE_TEXT_MAX = 100
+        self.addCleanup(lambda: setattr(upkeep, "PAGE_TEXT_MAX", saved))
+        text = self.replayed_page(self.governor(), [
+            {"kind": "session", "sid": "s" * 64, "activity": "idle",
+             "why": "queued", "queued": 3},
+        ])
+        self.assertNotIn("more", text,
+                         "a page whose one phrase was cut claims a phrase it does "
+                         "not have: %s" % (text,))
+        self.assertTrue(text.startswith("The governor could not prove that "),
+                        "the cut dropped the phrase it was showing: %s" % (text,))
+        self.assertLessEqual(len(text), upkeep.PAGE_TEXT_MAX,
+                             "the text is %d characters, over its cap: %s"
+                             % (len(text), text[:120]))
+
+
 if __name__ == "__main__":
     unittest.main()
