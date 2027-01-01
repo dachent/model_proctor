@@ -192,6 +192,10 @@ def _process_note(observed):
 #: its abort. The tick takes one pass per tick and never waits; the step the
 #: pass took says how far the stop has got (abort, then cancel, then the tree).
 STOP_ENTITY = "stop"
+#: The row that says one **episode's** cause ended: its own entity, keyed
+#: `scope@at`, so the scope's pass stream (`stop`) is never read as closed by a
+#: closure of an episode that is already over.
+STOP_CAUSE_ENTITY = "stop_cause"
 #: The steps a stop takes, in their order — the stop's own list (`gov/stop.py`'s
 #: `STEPS`), one per tick: abort the queue, then cancel, then the tree.
 STOP_STEPS = stop_module.STEPS
@@ -491,6 +495,13 @@ def _page_text(scope, body):
     return (head + "; ".join(kept))[:PAGE_TEXT_MAX]
 
 
+def _page_digest(scope, body):
+    """One episode's condition: the scope and the episode, never the text."""
+    import pages as pages_module
+    return pages_module.digest_of([("scope", scope),
+                                   ("episode", body.get("episode") or "stop")])
+
+
 def _page_unproven(governor, scope, body, at, report):
     """One page per unproven stop and its reason (LED-4's key discipline).
 
@@ -501,15 +512,19 @@ def _page_unproven(governor, scope, body, at, report):
     """
     import pages as pages_module
     place = report if report is not None else _Note()
-    entry = governor._page("stop_unproven",
-                           pages_module.digest_of(
-                               [("scope", scope),
-                                ("episode", body.get("episode") or "stop")]),
+    entry = governor._page("stop_unproven", _page_digest(scope, body),
                            _page_text(scope, body), place, at=at)
     body["page"] = entry
     if report is not None and isinstance(entry, dict):
         report.pages.append(entry)
     return body
+
+
+def _page_stood(governor, scope, body):
+    """Has this episode's page a receipt in the store? (no write, no condition)"""
+    import pages as pages_module
+    key = pages_module.key_for("stop_unproven", _page_digest(scope, body))
+    return pages_module.posted(governor.store().connection(), key) is not None
 
 
 # -- the operator's cancel --------------------------------------------------
@@ -545,15 +560,105 @@ def cancel(governor, report=None, at=None):
     return handler
 
 
+def _unproven_episodes(conn):
+    """Every given-up episode this build wrote, oldest first.
+
+    A row this build wrote carries `survivors`; a row an older build wrote is
+    left exactly as it is — no page, no condition, no closure. The scan is per
+    **episode**, not per a scope's latest row: a later stop of the same lane does
+    not take an earlier episode's owed page with it.
+    """
+    import json
+    out = []
+    for row in conn.execute(
+            "SELECT id, entity_id, at, payload FROM events WHERE entity_type=? "
+            "AND kind='state' ORDER BY seq", (STOP_ENTITY,)).fetchall():
+        try:
+            body = json.loads(row["payload"] or "{}")
+        except ValueError:
+            continue
+        if not isinstance(body, dict) or body.get("state") != "given_up":
+            continue
+        if "survivors" not in body:
+            continue
+        out.append({"event": row["id"], "scope": row["entity_id"],
+                    "at": row["at"], "body": body})
+    return out
+
+
+def _closed_causes(conn):
+    """The `scope@at` keys of the episodes whose cause already ended."""
+    return {row["entity_id"] for row in conn.execute(
+        "SELECT entity_id FROM events WHERE entity_type=? AND kind='state'",
+        (STOP_CAUSE_ENTITY,)).fetchall()}
+
+
+def _episode_key(one):
+    return "%s@%s" % (one["scope"], one["at"])
+
+
+def _cause_standing(governor, body):
+    """Does anything the row named still stand? No kill, abort or cancel.
+
+    The row's own list: the sessions it named and the processes it recorded. A
+    session's answer is `gov/stop.py`'s `standing` (a failed read is never
+    quiet); a process is `alive`'s (pid with its creation time). A session of the
+    lane that the row did not name is not this cause: new work of the lane does
+    not hold an old episode open.
+    """
+    host = getattr(governor, "host", None)
+    for sid in body.get("sessions_named") or ():
+        if host is None:
+            return True                    # nothing can be read: it stands
+        if stop_module.standing(host, sid) is not False:
+            return True
+    for one in body.get("processes_recorded") or ():
+        if not isinstance(one, dict):
+            continue
+        try:
+            identity = ifc.ProcessIdentity(int(one.get("pid")),
+                                          one.get("created_at"))
+        except (TypeError, ValueError):
+            return True
+        if stop_module.alive(identity):
+            return True
+    return False
+
+
+def _close_cause(governor, one, at):
+    """One episode's cause ended: its own row, and the condition follows.
+
+    The row is the **episode's** (`stop_cause`, keyed `scope@at`), never the
+    scope's: `stop` rows are the scope's passes, and a closure written there
+    would be read as the next episode's state.
+    """
+    store = governor.store()
+    conn = store.connection()
+    key = _episode_key(one)
+    event_id = "stop_cause:%s:closed" % (key,)
+    if conn.execute("SELECT 1 FROM events WHERE id=?", (event_id,)).fetchone():
+        return {"entity": key, "event": None}
+    store.append(conn, ifc.Event(
+        event_id=event_id, kind="state", entity_type=STOP_CAUSE_ENTITY,
+        entity_id=key, at=at, actor="governor", actor_role="governor",
+        payload={"state": "closed", "scope": one["scope"],
+                 "episode": one["body"].get("episode"), "at": at,
+                 "why": "the cause the row named ended"}),
+        store.current_revision(conn, STOP_CAUSE_ENTITY, key))
+    return {"entity": key, "event": event_id}
+
+
 def stops(governor, report=None, at=None):
-    """Every open stop takes its next pass; every given-up one owes its page.
+    """Every open stop takes its next pass; every given-up episode owes its page.
 
     A pass is a step; a page is a **delivery**. A stop that gave up is not
-    advanced again — its steps are done — but its page is still owed: the
-    condition is re-opened on every tick (so `gov/pages.py`'s clear step cannot
-    close a cause that still stands) and the page is asked for again, which
-    answers from the store once it stands, so one episode stays one page and a
-    refused delivery is retried until it stands.
+    advanced again — its steps are done — and its page is still owed: asked for
+    every tick (the store answers with it once it stands, so one episode is one
+    page and a refused delivery is retried until it stands). Once it stands, only
+    what that row named is read back — no kill, no abort, no cancel: while
+    something of it still stands the condition stays open, and when all of it is
+    quiet or gone the episode gets its closed row and the condition closes by the
+    ordinary clear step.
     """
     import json
     conn = governor.store().connection()
@@ -568,29 +673,37 @@ def stops(governor, report=None, at=None):
     open_scopes = sorted(scope for scope, body in latest.items()
                          if isinstance(body, dict)
                          and body.get("state") == "open")
-    # a stop that gave up this same tick has just tried its page: one attempt a
-    # tick, never two
-    given_up = sorted(scope for scope, body in latest.items()
-                      if isinstance(body, dict)
-                      and body.get("state") == "given_up"
-                      and body.get("at") != at)
     advanced = []
     for scope in open_scopes:
         body = latest.get(scope) or {}
         advanced.append(stop_lane(
             governor, scope, at=at, report=report,
             why=body.get("why") or "", episode=body.get("episode")))
-    for scope in given_up:
-        body = dict(latest.get(scope) or {})
+    closed = _closed_causes(conn)
+    causes_closed = []
+    for one in _unproven_episodes(conn):
+        if _episode_key(one) in closed:
+            continue
+        if one["at"] == at:
+            # the pass that gave up this same tick has just tried its page: one
+            # attempt a tick, never two
+            continue
+        body = dict(one["body"])
         body.pop("page", None)
-        advanced.append(_page_unproven(governor, scope, body, at, report))
+        if (_page_stood(governor, one["scope"], body)
+                and not _cause_standing(governor, one["body"])):
+            causes_closed.append(_close_cause(governor, one, at))
+            continue
+        advanced.append(_page_unproven(governor, one["scope"], body, at,
+                                       report))
     return {"open": len(open_scopes),
             "closed": [one["scope"] for one in advanced
                        if one.get("state") == "closed"],
             "given_up": [one["scope"] for one in advanced
                          if one.get("state") == "given_up"],
             "still_open": [one["scope"] for one in advanced
-                           if one.get("state") == "open"]}
+                           if one.get("state") == "open"],
+            "causes_closed": causes_closed}
 
 
 # -- the hold that ends a lane ---------------------------------------------

@@ -46,11 +46,11 @@ SLEEP = "import time; time.sleep(120)"
 
 
 class Base(GovCase):
-    def lane_with_a_queue(self, governor, lane=LANE, sid=SID):
+    def lane_with_a_queue(self, governor, lane=LANE, sid=SID, key=None):
         """One live session of the lane, a running turn and a queued prompt."""
         governor.host.fake.add(sid, ">> " + lane, metadata={"bvh_lane": lane})
         lease = governor.leases().acquire(
-            "session", lane + "/stop", "governor/" + lane,
+            "session", key or lane + "/stop", "governor/" + lane,
             (ifc.ProcessIdentity.current(),), 3600)
         governor.leases().acquire_slot(lane, sid, None, 3600, lease.lease_id)
         self.conn.execute(
@@ -96,6 +96,35 @@ class Base(GovCase):
         """Every page the governor posted for an unproven stop."""
         return [str(one.body) for one in governor._raw_tracker.comments.get(
             gov_kit.adapter_doubles.TICKET, ()) if "stop_unproven" in str(one.body)]
+
+    def refuse_one_comment(self, governor, needle="stop_unproven"):
+        """The tracker refuses the first comment whose key names `needle`."""
+        tracker = governor._raw_tracker
+        real = tracker.comment
+        state = {"refused": False}
+
+        def comment(key, body, intent_key):
+            if not state["refused"] and needle in str(intent_key):
+                state["refused"] = True
+                raise ifc.InterfaceRefused("TrackerAdapter", "comment",
+                                           ifc.ADAPTER_REFUSED,
+                                           "the tracker is not taking it now")
+            return real(key, body, intent_key)
+
+        tracker.comment = comment
+        self.addCleanup(lambda: setattr(tracker, "comment", real))
+        return state
+
+    def conditions(self, governor, code="stop_unproven"):
+        """The page conditions' states, oldest first."""
+        out = []
+        for row in self.conn.execute(
+                "SELECT entity_id, payload FROM events WHERE "
+                "entity_type='page_condition' ORDER BY seq").fetchall():
+            if not str(row["entity_id"]).startswith(code + ":"):
+                continue
+            out.append(json.loads(row["payload"]).get("state"))
+        return out
 
     def lane_with_sessions(self, governor, count, lane=LANE, prompts=4,
                            sid_prefix="session_busy"):
@@ -483,6 +512,122 @@ class PageValues(Base):
                              % (len(text), text[:120]))
 
 
+class Owed(Base):
+    """A given-up episode's page and condition, one rule (GOV-4 r2).
+
+    The scan is per **episode**, not per a scope's latest row: a later stop of
+    the same lane does not take an earlier episode's owed page with it. Only
+    rows this version wrote count (they carry `survivors`). Once the page stands,
+    the tick reads back only what that row named — no kill, no abort, no cancel —
+    and when all of it is quiet or gone the episode is closed and its condition
+    closes by the normal way.
+    """
+
+    def ledger(self):
+        import ledger as ledger_module
+        return ledger_module.Ledger(conn=self.conn)
+
+    def old_row(self, scope, at="2026-01-01T00:00:00Z", episode="cancel:old"):
+        """A given-up row an older build wrote: no `survivors` in it."""
+        self.ledger().append(
+            self.conn,
+            ifc.Event(event_id="stop:legacy:1", kind="state",
+                      entity_type="stop", entity_id=scope, at=at,
+                      actor="governor", actor_role="governor",
+                      payload={"state": "given_up", "scope": scope,
+                               "episode": episode, "passes": 3,
+                               "stepped": "tree", "failures": ["old"]}),
+            self.ledger().current_revision(self.conn, "stop", str(scope)))
+        return at
+
+    def causes(self):
+        return [json.loads(row["payload"]) for row in self.conn.execute(
+            "SELECT payload FROM events WHERE entity_type='stop_cause' "
+            "ORDER BY seq").fetchall()]
+
+    def test_a_replacement_stop_does_not_drop_an_owed_page(self):
+        """The new stop closes; the old episode's page is still delivered."""
+        governor = self.governor()
+        sid, _lease = self.lane_with_a_queue(governor)
+        governor.host.fake.ignore_cancel = True
+        governor.writer().settle_seconds = 0.0
+        refused = self.refuse_one_comment(governor)
+        self.cancel(governor, request_id="stop-old")
+        first = self.tick_until(governor, passes=upkeep.STOP_LIMIT)
+        self.assertEqual(first.get("state"), "given_up", first)
+        self.assertTrue(refused["refused"], "the fixture's page was not refused")
+        self.assertEqual(self.pages(governor), [],
+                         "the fixture's page was delivered after all")
+        # the lane's work ends, and the operator stops the lane again: a second
+        # episode, proven quiet on its first pass
+        governor.host.fake.finish(sid, "interrupted")
+        self.cancel(governor, request_id="stop-new")
+        for _round in range(4):
+            self.tick(governor)
+            if self.pages(governor):
+                break
+        pages = self.pages(governor)
+        self.assertEqual(len(pages), 1,
+                         "the earlier episode's owed page was dropped by the "
+                         "replacement stop: %s" % (pages,))
+        self.assertIn("a prompt is active", pages[0],
+                      "the page is not the old episode's: %s" % (pages[0],))
+
+    def test_a_recovered_stop_closes_its_row_and_its_condition(self):
+        """The cause ends: a closed row for that episode, the condition closed."""
+        governor = self.governor()
+        sid, _lease = self.lane_with_a_queue(governor)
+        governor.host.fake.ignore_cancel = True
+        self.cancel(governor, request_id="stop-recover")
+        body = self.tick_until(governor, passes=upkeep.STOP_LIMIT)
+        self.assertEqual(body.get("state"), "given_up", body)
+        self.assertEqual(len(self.pages(governor)), 1,
+                         "the page did not stand before the cause was read")
+        # the work of the row ends; a new session of the lane does not count
+        governor.host.fake.finish(sid, "interrupted")
+        self.lane_with_a_queue(governor, sid="session_new",
+                               key=LANE + "/new")
+        self.assertEqual(self.causes(), [],
+                         "the episode was closed before anything was read")
+        arrived = len(governor.host.fake.requests)
+        killed = []
+        real_end = stop.end
+        stop.end = lambda one, **kwargs: killed.append(one) or real_end(one, **kwargs)
+        try:
+            for _round in range(3):
+                self.tick(governor)
+                if self.causes():
+                    break
+        finally:
+            stop.end = real_end
+        rows = self.causes()
+        self.assertEqual(len(rows), 1,
+                         "a recovered stop was never closed: %s" % (rows,))
+        self.assertEqual(rows[0].get("state"), "closed", rows[0])
+        self.assertEqual(killed, [],
+                         "the read-back ended a process: %s" % (killed,))
+        after = [one["route"] for one in governor.host.fake.requests[arrived:]]
+        self.assertEqual([one for one in after if one in ("abort", "cancel")],
+                         [], "the read-back aborted or cancelled: %s" % (after,))
+        self.assertEqual(self.conditions(governor)[-1:], ["closed"],
+                         "the condition of a cured episode is not closed: %s"
+                         % (self.conditions(governor),))
+
+    def test_a_row_an_older_build_wrote_is_left_alone(self):
+        """No `survivors`, no page and no condition: the old row is not read."""
+        governor = self.governor()
+        self.lane_with_a_queue(governor, sid="session_legacy")
+        self.old_row(LANE)
+        self.tick(governor)
+        self.tick(governor)
+        self.assertEqual(self.pages(governor), [],
+                         "an old given-up row was paged: %s"
+                         % (self.pages(governor),))
+        self.assertEqual(self.conditions(governor), [],
+                         "an old given-up row opened a condition: %s"
+                         % (self.conditions(governor),))
+
+
 class Identity(Base):
     """A recorded number that is now another process is not ended (R24).
 
@@ -643,35 +788,6 @@ class Held(Base):
 
 class Delivery(Base):
     """A page the tracker refused is a delivery still owed (GOV-4, LED-4)."""
-
-    def refuse_one_comment(self, governor, needle="stop_unproven"):
-        """The tracker refuses the first comment whose key names `needle`."""
-        tracker = governor._raw_tracker
-        real = tracker.comment
-        state = {"refused": False}
-
-        def comment(key, body, intent_key):
-            if not state["refused"] and needle in str(intent_key):
-                state["refused"] = True
-                raise ifc.InterfaceRefused("TrackerAdapter", "comment",
-                                           ifc.ADAPTER_REFUSED,
-                                           "the tracker is not taking it now")
-            return real(key, body, intent_key)
-
-        tracker.comment = comment
-        self.addCleanup(lambda: setattr(tracker, "comment", real))
-        return state
-
-    def conditions(self, governor, code="stop_unproven"):
-        """The page conditions' states, oldest first."""
-        out = []
-        for row in self.conn.execute(
-                "SELECT entity_id, payload FROM events WHERE "
-                "entity_type='page_condition' ORDER BY seq").fetchall():
-            if not str(row["entity_id"]).startswith(code + ":"):
-                continue
-            out.append(json.loads(row["payload"]).get("state"))
-        return out
 
     def test_a_refused_page_is_delivered_by_a_later_tick_and_one_episode_is_one_page(self):
         """A refused page is retried; the condition stays open while it stands.
