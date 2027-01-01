@@ -22,6 +22,7 @@ tick's own page path.
 Stdlib only, Python 3.10.
 """
 import os
+import re
 import sys
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -364,22 +365,63 @@ def stop_lane(governor, scope, at=None, why="", report=None, episode=None,
 #: carries no path, no exception's text and no command line (`gov/pages.py`'s
 #: rule). What does not fit is counted, never dropped silently.
 PAGE_TEXT_MAX = 400
+#: What a page may print as an id: letters, digits, `_` and `-`, one short word —
+#: no dot, no backslash, no colon, no space, and a fixed length. A scope adds at
+#: most one `/`. Anything else is not an id a page prints: an unsayable session
+#: is "session 1", "session 2" …, an unsayable scope "a lane", an unsayable
+#: prompt "a prompt".
+ID_MAX = 64
+ID_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,%d}" % ID_MAX)
+SCOPE_PATTERN = re.compile(
+    r"[A-Za-z0-9_-]{1,%d}(?:/[A-Za-z0-9_-]{1,%d})?" % (ID_MAX, ID_MAX))
 
 
-def _page_survivor(one):
+def _sayable(value, pattern=ID_PATTERN):
+    """True when the value is a short word the pattern allows, whole."""
+    return isinstance(value, str) and pattern.fullmatch(value) is not None
+
+
+def _page_code(value):
+    """A code the interfaces name, or "unnamed": no free text reaches a page."""
+    return value if isinstance(value, str) and value in ifc.CODES else "unnamed"
+
+
+def _page_abort_code(one):
+    """A refused abort's code: the host's own number when it has one."""
+    host_code = one.get("host_code")
+    if isinstance(host_code, int) and not isinstance(host_code, bool):
+        return str(host_code)
+    return _page_code(one.get("code"))
+
+
+def _page_survivor(one, names):
     """One survivor as a page names it: an id, an activity, a count, a pid, a
     code — `gov/stop.py`'s read-back facts, never `failures`' sentences."""
     kind = (one or {}).get("kind")
+
+    def label(sid):
+        if _sayable(sid):
+            return sid
+        key = ("session", str(sid))
+        if key not in names:
+            names[key] = "session %d" % (1 + len(names))
+        return names[key]
+
     if kind == "session":
+        activity = (one.get("activity")
+                    if one.get("activity") in stop_module.ACTIVITY_WORDS
+                    else "unknown")
         if one.get("why") == "queued":
-            return "session %s: %s queued" % (one.get("sid"), one.get("queued"))
+            return "session %s: %s queued" % (label(one.get("sid")),
+                                              one.get("queued"))
         if one.get("why") == "active":
-            return "session %s: a prompt is active" % (one.get("sid"),)
-        return "session %s: activity %s" % (one.get("sid"), one.get("activity"))
+            return "session %s: a prompt is active" % (label(one.get("sid")),)
+        return "session %s: activity %s" % (label(one.get("sid")), activity)
     if kind == "read":
-        return "session %s: not read (%s)" % (one.get("sid"), one.get("code"))
+        return "session %s: not read (%s)" % (label(one.get("sid")),
+                                              _page_code(one.get("code")))
     if kind == "disagree":
-        return "session %s: its two reads disagree" % (one.get("sid"),)
+        return "session %s: its two reads disagree" % (label(one.get("sid")),)
     if kind == "process":
         return "process %s: running" % (one.get("pid"),)
     if kind == "unreadable":
@@ -388,8 +430,10 @@ def _page_survivor(one):
     if kind == "descendant":
         return "process %s: alive under %s" % (one.get("pid"), one.get("root"))
     if kind == "abort":
+        prompt = (one.get("prompt_id") if _sayable(one.get("prompt_id"))
+                  else "a prompt")
         return "session %s: the abort of %s was refused (%s)" % (
-            one.get("sid"), one.get("prompt_id"), one.get("code"))
+            label(one.get("sid")), prompt, _page_abort_code(one))
     if kind == "table":
         return "the process table could not be read"
     if kind == "job":
@@ -400,10 +444,16 @@ def _page_survivor(one):
 
 
 def _page_text(scope, body):
-    """The page's one sentence: what still stands, capped, with the rest counted."""
+    """The page's one sentence: what still stands, capped, with the rest counted.
+
+    Every value is a number, a word one shipped list names, or a short id; the
+    scope is printed only when it fits, else "a lane". The cap is the whole
+    text's, the first phrase included.
+    """
     facts = [one for one in (body.get("survivors") or ())
              if isinstance(one, dict)]
-    phrases = [_page_survivor(one) for one in facts]
+    names = {}
+    phrases = [_page_survivor(one, names) for one in facts]
     # a refusal from an earlier pass is named while its prompt is still queued
     standing = {}
     for one in facts:
@@ -415,23 +465,30 @@ def _page_text(scope, body):
             continue
         if one.get("prompt_id") not in standing.get(one.get("sid"), ()):
             continue
-        phrase = _page_survivor(dict(one, kind="abort"))
+        phrase = _page_survivor(dict(one, kind="abort"), names)
         if phrase not in phrases:
             phrases.append(phrase)
     if not phrases:
         phrases = ["the read-back is not quiet"]
-    head = "The governor could not prove that %s stopped: " % (scope,)
+    head = "The governor could not prove that %s stopped: " % (
+        scope if _sayable(scope, SCOPE_PATTERN) else "a lane",)
     kept = []
     for index, one in enumerate(phrases):
         rest = len(phrases) - index - 1
         candidate = head + "; ".join(kept + [one])
         if rest:
             candidate += "; and %d more" % rest
-        if len(candidate) > PAGE_TEXT_MAX and kept:
+        if len(candidate) > PAGE_TEXT_MAX:
+            if not kept:
+                # even the first phrase does not fit: it is cut, and every
+                # phrase after it is counted — the cap is the text's own
+                tail = "; and %d more" % len(phrases)
+                room = max(0, PAGE_TEXT_MAX - len(head) - len(tail))
+                return (head + one[:room] + tail)[:PAGE_TEXT_MAX]
             return (head + "; ".join(kept)
                     + "; and %d more" % (len(phrases) - len(kept)))
         kept.append(one)
-    return head + "; ".join(kept)
+    return (head + "; ".join(kept))[:PAGE_TEXT_MAX]
 
 
 def _page_unproven(governor, scope, body, at, report):

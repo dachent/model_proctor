@@ -78,12 +78,12 @@ class Base(GovCase):
             "entity_id=? ORDER BY seq DESC LIMIT 1", (scope,)).fetchone()
         return json.loads(row[0]) if row is not None else None
 
-    def tick_until(self, governor, passes, seconds=120.0):
+    def tick_until(self, governor, passes, seconds=120.0, scope=LANE):
         """Tick until the stop has taken `passes` steps; bounded by time."""
         deadline = time.monotonic() + seconds
         while True:
             self.tick(governor)
-            body = self.stop_body(governor) or {}
+            body = self.stop_body(governor, scope=scope) or {}
             if int(body.get("passes") or 0) >= passes:
                 return body
             left = deadline - time.monotonic()
@@ -347,6 +347,140 @@ class PageBody(Base):
         self.assertLessEqual(len(page), getattr(upkeep, "PAGE_TEXT_MAX", 400) + 200,
                              "the page is longer than its own cap: %d chars"
                              % len(page))
+
+
+class PageValues(Base):
+    """A page prints only values from closed lists and numbers.
+
+    `gov/pages.py`'s rule: no path, no exception's text, no command line — and,
+    the reader's r2 finding, no id, activity, scope or code the governor did not
+    itself enumerate. An id that does not fit the short pattern becomes
+    "session 1", the scope "a lane", an activity the host does not enumerate
+    "unknown", a code the interfaces do not name "unnamed"; a refused abort
+    prefers the host's own number.
+    """
+
+    LONG = "python activity-marker.py --stage " + "x" * 1000
+
+    def bad_session(self, governor, sid, activity):
+        """A session whose host answer carries an activity nobody enumerated."""
+        real = governor.host.session
+
+        def session(one, **kwargs):
+            record = real(one, **kwargs)
+            if one == sid:
+                return types.SimpleNamespace(activity=activity,
+                                             last_turn_outcome=None,
+                                             metadata=getattr(record,
+                                                              "metadata", {}))
+            return record
+
+        governor.host.session = session
+
+    def free_text_abort(self, governor, prompt_id, code):
+        """A host that refuses one prompt's abort for good, with that code."""
+        import session_host
+        real = governor.host.abort
+
+        def abort(sid, one, **kwargs):
+            if one == prompt_id:
+                return session_host.Outcome(call="abort", state="not_done",
+                                            detail="the host refused it",
+                                            code=code)
+            return real(sid, one, **kwargs)
+
+        governor.host.abort = abort
+
+    def adapter_abort_answer(self, governor, sid, prompt_id):
+        """The adapter's own answer to a host error (both of its codes)."""
+        fake = governor.host.fake
+        fake.error_on = "abort"
+        fake.error = (50010, "the queue cannot be aborted")
+        answer = governor.host.abort(sid, prompt_id)
+        self.assertIsNotNone(getattr(answer, "host_code", None),
+                             "the adapter answered no host code: %r"
+                             % (answer,))
+
+        def abort(one, prompt, **kwargs):
+            if prompt == prompt_id:
+                return answer
+            return original(one, prompt, **kwargs)
+
+        original = governor.host.abort
+        governor.host.abort = abort
+        return answer
+
+    def text_of(self, page):
+        """A page's text: its body without the key line the adapter appends."""
+        return page.rsplit("\n", 1)[0]
+
+    def test_an_unsayable_id_activity_scope_and_code_are_not_printed(self):
+        """The lane, the session, the activity and the code are all unsayable."""
+        lane, sid = "lane.with-dots/one", "zz.bad"
+        governor = self.governor()
+        self.lane_with_a_queue(governor, lane=lane, sid=sid)
+        governor.host.fake.ignore_cancel = True
+        self.bad_session(governor, sid, self.LONG)
+        self.free_text_abort(governor, "p-2", "abort arbitrary text")
+        self.cancel(governor, lane=lane)
+        body = self.tick_until(governor, passes=upkeep.STOP_LIMIT, scope=lane)
+        self.assertEqual(body.get("state"), "given_up", body)
+        pages = self.pages(governor)
+        self.assertEqual(len(pages), 1, "the stop paged %d times" % len(pages))
+        text = self.text_of(pages[0])
+        for wanted in ("a lane", "session 1", "unknown", "unnamed"):
+            self.assertIn(wanted, text,
+                          "the page does not say %r: %s" % (wanted, text))
+        for forbidden in ("lane.with-dots", "zz.bad", "activity-marker",
+                          "arbitrary text", "python "):
+            self.assertNotIn(forbidden, text,
+                             "the page prints %r, which is not a value the "
+                             "governor enumerates: %s" % (forbidden, text))
+        self.assertLessEqual(len(text), upkeep.PAGE_TEXT_MAX,
+                             "the text is longer than its cap: %d" % len(text))
+
+    def test_a_refused_abort_prefers_the_host_s_own_number(self):
+        """The answer is the adapter's; the page names its number, not its word."""
+        governor = self.governor()
+        sid, _lease = self.lane_with_a_queue(governor)
+        governor.host.fake.ignore_cancel = True
+        answer = self.adapter_abort_answer(governor, sid, "p-2")
+        self.cancel(governor)
+        body = self.tick_until(governor, passes=upkeep.STOP_LIMIT)
+        self.assertEqual(body.get("state"), "given_up", body)
+        pages = self.pages(governor)
+        self.assertEqual(len(pages), 1, "the stop paged %d times" % len(pages))
+        text = self.text_of(pages[0])
+        self.assertIn("50010", text,
+                      "the page does not name the host's own code: %s" % text)
+        if getattr(answer, "code", None):
+            self.assertNotIn(str(answer.code), text,
+                             "the page names the generic code instead of the "
+                             "host's: %s" % text)
+        rows = [one for one in body.get("abort_refusals") or ()
+                if isinstance(one, dict)]
+        self.assertEqual(len(rows), 1, body.get("abort_refusals"))
+        self.assertEqual(rows[0].get("host_code"), 50010, rows[0])
+        self.assertTrue(rows[0].get("code"),
+                        "the ledger lost the adapter's own code: %s"
+                        % (rows[0],))
+
+    def test_the_cap_holds_for_the_whole_text_the_first_phrase_included(self):
+        """A 1000-character activity is not a phrase a page carries at all."""
+        governor = self.governor()
+        sid, _lease = self.lane_with_a_queue(governor)
+        governor.host.fake.ignore_cancel = True
+        self.bad_session(governor, sid, self.LONG)
+        self.cancel(governor)
+        body = self.tick_until(governor, passes=upkeep.STOP_LIMIT)
+        self.assertEqual(body.get("state"), "given_up", body)
+        pages = self.pages(governor)
+        self.assertEqual(len(pages), 1, "the stop paged %d times" % len(pages))
+        text = self.text_of(pages[0])
+        self.assertNotIn("activity-marker", text, text)
+        self.assertLessEqual(len(text), upkeep.PAGE_TEXT_MAX,
+                             "the text is %d characters, over its cap: %s"
+                             % (len(text), text[:120]))
 
 
 class Identity(Base):

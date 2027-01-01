@@ -62,6 +62,10 @@ JOB_OBJECT_QUERY = 0x0004
 #: which `gov/upkeep.py` takes one per tick. One list, so the caller that names
 #: the steps and the callee that refuses an unknown one cannot drift apart.
 STEPS = ("abort", "cancel", "tree")
+#: The activity words the host's own contract enumerates (the session view's
+#: `activity` enum, `packages/arguspilot/host_api_table.json`): a page names one
+#: of these and nothing else, so the list is here with the read that sees them.
+ACTIVITY_WORDS = frozenset(("idle", "turn", "background"))
 
 
 class StopRefused(RuntimeError):
@@ -479,12 +483,13 @@ def stop(host, sessions, *, observed=(), kill_started=None, wait=None,
                         refused.pop(key, None)
                     else:
                         # the ledger keeps the host's sentence; a page carries
-                        # the code alone (`gov/upkeep.py`)
+                        # the code alone, and the host's own number when it has
+                        # one (`gov/upkeep.py`)
                         refused[key] = {
                             "why": getattr(result, "detail", None)
                             or _outcome_state(result),
-                            "code": (getattr(result, "code", None)
-                                     or getattr(result, "host_code", None))}
+                            "code": getattr(result, "code", None),
+                            "host_code": getattr(result, "host_code", None)}
                 except Exception as exc:
                     notes.append({"sid": sid, "step": "abort",
                                   "prompt_id": prompt_id,
@@ -495,7 +500,8 @@ def stop(host, sessions, *, observed=(), kill_started=None, wait=None,
                         refused[key] = {
                             "why": f"{type(exc).__name__}: {exc}",
                             "code": (getattr(exc, "code", None)
-                                     or type(exc).__name__)}
+                                     or type(exc).__name__),
+                            "host_code": getattr(exc, "host_code", None)}
             if "cancel" in steps:
                 try:
                     result = host.cancel(sid)
