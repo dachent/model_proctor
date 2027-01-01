@@ -1,6 +1,6 @@
 {
  "schema": "bvh.traceability.recount/1",
- "about": "The recount of the traceability register at the S4-O52 lane: every part the shipped report does not accept, with the half it is missing. docs/traceability/recount_o52.py writes the registry from it (twice if need be); core/tests/test_recount_o52.py holds it against the report's own rule.",
+ "about": "The recount of the traceability register at the S4-O52 lane: every part the shipped report does not accept, with the half it is missing. scripts/recount_o52.py writes the registry from it (twice if need be); core/tests/test_recount_o52.py holds it against the report's own rule.",
  "old_head": "3e9e7e74",
  "parts": {
   "AB-1#1": {

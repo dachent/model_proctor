@@ -37,6 +37,11 @@ import traceability_report as tr  # noqa: E402
 
 MARK = "r52:"
 
+#: The controls this module carries (CTL-1): the registry's own ids.
+CONTROLS = (
+    "ctl-o52-row-held",
+)
+
 
 def _load(path: Path) -> Dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8"))
@@ -161,6 +166,7 @@ def main(argv=None) -> int:
             setattr(args, name, str(root / value))
     record = _load(Path(args.record))
     answer = apply(record, args.registry, root, args.reviews)
+    answer["code"] = "held" if answer["held"] else "ok"
     print(json.dumps({key: (value if key != "why" else value)
                       for key, value in answer.items()}, indent=1))
     for part_id in answer["held"]:
