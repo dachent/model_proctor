@@ -413,8 +413,8 @@ class Held(Base):
     the kill are one act: by the time `taskkill` is given a number, Windows may
     have handed it to another process. The handle `stop.end` takes is what makes
     the window: it is opened before the identity is read and closed only after
-    the kill has returned. This is the order of the calls, not a race with the
-    operating system.
+    the kill has returned, and **no kill happens without it**. This is the order
+    of the calls, not a race with the operating system.
     """
 
     def patch(self, name, value):
@@ -430,7 +430,7 @@ class Held(Base):
         self.addCleanup(restore)
 
     def test_the_handle_is_held_from_the_check_to_the_end_of_the_kill(self):
-        order, calls = [], {"alive": 0}
+        order, calls = [], {"running": 0}
         identity = ifc.ProcessIdentity(
             os.getpid(), ifc.process_creation_time(os.getpid()))
         self.assertTrue(identity.readable, "the fixture has no identity")
@@ -442,27 +442,32 @@ class Held(Base):
         def release(handle):
             order.append(("release", handle))
 
-        def check(one, *args, **kwargs):
-            calls["alive"] += 1
-            order.append(("alive", one.pid))
-            return calls["alive"] == 1        # alive first, gone after the kill
+        def created(pid):
+            order.append(("created", pid))
+            return identity.created_at
+
+        def running(pid):
+            calls["running"] += 1
+            order.append(("running", pid))
+            return calls["running"] == 1      # alive first, gone after the kill
 
         def kill(argv, **kwargs):
             order.append(("kill", argv[-1]))
 
         self.patch("hold", hold)
         self.patch("release", release)
-        self.patch("alive", check)
         self.patch("subprocess", types.SimpleNamespace(run=kill))
-        self.assertTrue(stop.end(identity), "a process it killed is not gone")
+        self.assertTrue(stop.end(identity, creation_time=created,
+                                 running=running),
+                        "a process it killed is not gone")
         self.assertEqual(
             [one[0] for one in order],
-            ["hold", "alive", "kill", "alive", "release"],
+            ["hold", "created", "running", "kill", "running", "release"],
             "the handle was not held from the identity check to the end of the "
             "kill: %s" % (order,))
         self.assertEqual(order[0][1], identity.pid, order)
         self.assertEqual(order[-1][1], "handle-1", order)
-        self.assertEqual(order[2][1], str(identity.pid), order)
+        self.assertEqual(order[3][1], str(identity.pid), order)
 
     def test_a_creation_time_that_cannot_be_read_takes_no_handle_and_kills_nothing(self):
         order = []
@@ -472,6 +477,34 @@ class Held(Base):
         self.assertIsNone(stop.end(ifc.ProcessIdentity(os.getpid(), None)))
         self.assertEqual(order, [], "an unreadable identity was acted on: %s"
                          % (order,))
+
+    def test_no_handle_ends_nothing_and_answers_not_ended(self):
+        """An acquisition that fails is not a licence to give a number away."""
+        identity = ifc.ProcessIdentity(
+            os.getpid(), ifc.process_creation_time(os.getpid()))
+        self.patch("hold", lambda pid: None)
+        self.patch("subprocess", types.SimpleNamespace(
+            run=lambda *a, **k: self.fail("a process was killed without a "
+                                          "handle: %r" % (a,))))
+        self.assertIsNone(stop.end(identity, creation_time=lambda pid: None,
+                                   running=lambda pid: True),
+                          "an unheld process was answered ended")
+        # the same, but the store's own rule proves it gone: that is absence
+        self.assertTrue(stop.end(identity, creation_time=lambda pid: None,
+                                 running=lambda pid: False),
+                        "a process proven gone was answered not ended")
+
+    def test_a_fresh_creation_time_that_cannot_be_read_is_not_gone(self):
+        identity = ifc.ProcessIdentity(
+            os.getpid(), ifc.process_creation_time(os.getpid()))
+        self.patch("hold", lambda pid: "handle-1")
+        self.patch("release", lambda handle: None)
+        self.patch("subprocess", types.SimpleNamespace(
+            run=lambda *a, **k: self.fail("a process was killed on a creation "
+                                          "time nobody could read: %r" % (a,))))
+        self.assertIsNone(stop.end(identity, creation_time=lambda pid: None,
+                                   running=lambda pid: True),
+                          "an unreadable creation time was answered gone")
 
 
 class Delivery(Base):

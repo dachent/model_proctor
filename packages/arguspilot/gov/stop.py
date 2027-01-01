@@ -154,19 +154,36 @@ def end(identity, *, creation_time=None, running=None):
     and closed only after the kill has returned, so the number cannot be handed
     to another process between the check and the termination.
 
+    **No handle, no kill.** An acquisition that fails is not a licence to hand
+    the number to `taskkill`: nothing is ended, and the answer is `True` only
+    when the store's own rule proves the process gone (`_running` is `False`);
+    otherwise it is `None` — not ended. A creation time that cannot be read now
+    is not "gone" either: `None`, never `True`.
+
     The kill takes the process's **whole tree** (`taskkill /T`): the descendants
-    are the recorded root's own, and that is the tree the store recorded — a
-    child is not a process anybody recorded one by one, and the plan's stop of a
-    tree ends it whole. The answer is read back with `alive`, so a kill that did
-    not land is never reported as one; a process already gone is `True`.
+    are the recorded root's own, and that is the tree the store recorded — a child
+    is not a process anybody recorded one by one, and the plan's stop of a tree
+    ends it whole. The answer is read back, so a kill that did not land is never
+    reported as one; a process already gone is `True`.
     """
     if not isinstance(identity, ifc.ProcessIdentity):
         return None
     if not identity.readable:
         return None
+    read_created = creation_time or ifc.process_creation_time
+    read_running = running or lease_store._running
     held = hold(identity.pid)
     try:
-        if not alive(identity, creation_time, running):
+        if held is None:
+            # nothing may be ended without the handle that pins the pid; only
+            # "no such process" (the store's own rule) is absence
+            return True if read_running(identity.pid) is False else None
+        seen = read_created(identity.pid)
+        if seen is None:
+            return None                   # unreadable is not gone
+        if seen != identity.created_at:
+            return True                   # another process: ours is gone
+        if read_running(identity.pid) is False:
             return True
         try:
             if os.name == "nt":
@@ -177,7 +194,7 @@ def end(identity, *, creation_time=None, running=None):
                 os.kill(identity.pid, 9)
         except (OSError, subprocess.SubprocessError):
             return None
-        return not alive(identity, creation_time, running)
+        return True if read_running(identity.pid) is False else None
     finally:
         release(held)
 
