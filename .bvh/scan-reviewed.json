@@ -16,6 +16,21 @@
       "rule": "bearer-token"
     },
     {
+      "digest": "2c8592f9db217f653250e57265ff3d40c83999b589eef619e7265b2165228746",
+      "path": "docs/controls/registry/core__control_registry.json",
+      "rule": "provider-key-assignment"
+    },
+    {
+      "digest": "6984538c7d67ea0c033e3bf10ad3bf076134e946f4fdc021d577a6f6075eca58",
+      "path": "docs/controls/registry/core__control_registry.json",
+      "rule": "provider-key-assignment"
+    },
+    {
+      "digest": "9c70b495a0662552852a68145bc17596d43eb096e2c0685a29875a9ad06d8cd6",
+      "path": "docs/controls/registry/core__control_registry.json",
+      "rule": "provider-key-assignment"
+    },
+    {
       "digest": "4b82f7466cc183e24dffcc235b8622f6795176c22f72aedf45584003e440f78f",
       "path": "docs/controls/registry/core__outbound_gate.json",
       "rule": "aws-access-key-id"
