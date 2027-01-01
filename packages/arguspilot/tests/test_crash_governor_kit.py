@@ -64,6 +64,7 @@ import durable_tracker  # noqa: E402
 import gov_kit  # noqa: E402
 import interfaces as ifc  # noqa: E402
 import platform_double  # noqa: E402
+import remote_writes  # noqa: E402
 import state_schema  # noqa: E402
 
 #: The shipped command: the tick's own entry point, never a copy of it.
@@ -95,6 +96,20 @@ raise SystemExit(tick.main(sys.argv[2:]))
 
 PATHS = [str(_PKG / "gov"), str(_REPO / "core"), str(_REPO / "core" / "tests"),
          str(_PKG), str(_HERE)]
+
+#: The platform double's own commits: a branch of it stands at one of these, and
+#: a pull request needs a head the base does not already hold.
+HOST_BASE = platform_double.BASE_SHA
+HOST_HEAD = platform_double.HEAD_SHA
+
+#: The process the residue's lease names: a governor that was killed inside its
+#: write, so the store's own death test lets the restart's lookup through
+#: (LED-4 R24; `RemoteWriter.holding`).
+DEAD = ifc.ProcessIdentity(pid=999999, created_at="134427200000000000")
+
+#: The kinds whose object stands on the code host (`remote_writes.CODE_HOST_KINDS`),
+#: read from the product rather than written out a second time.
+HOST_KINDS = tuple(sorted(remote_writes.CODE_HOST_KINDS))
 
 
 def _drain(stream, sink):
@@ -180,7 +195,12 @@ class World(object):
         body["page_ticket"] = adapter_doubles.TICKET
         self.config_path.write_text(json.dumps(body, indent=1, sort_keys=True),
                                     encoding="utf-8")
+        self.body = body
         return body
+
+    def config_body(self):
+        """The configuration the shipped command reads, as a document."""
+        return dict(getattr(self, "body", None) or self.write_config())
 
     def arm_hold(self, seconds=None):
         """The platform's reply hold: the window the kill is aimed at."""
@@ -313,6 +333,75 @@ class World(object):
         body = json.loads(self.tracker_path.read_text(encoding="utf-8"))
         return int(body.get("comment_seq") or 0)
 
+    def host_state(self):
+        """The code host's far side, read fresh from the platform double's file."""
+        return platform_double.load(self.host_path)
+
+    def object_of(self, kind, key):
+        """The remote object(s) the far side holds for one kind and one key.
+
+        One id per object the platform actually has: a comment's id, a plan's
+        version, a field's value, a ticket's state, a branch's head, a pull
+        request's number and its state, or the check runs the bar's approval is
+        (by id). Nothing here reads the intent key as an object.
+        """
+        if kind in ("comment", "prompt", "page", "anchor_post"):
+            return [row["id"] for row in self.tracker_rows()
+                    if row.get("key") == key]
+        self.tracker.reload()
+        ticket = adapter_doubles.TICKET
+        if kind == "plan_publish":
+            plan = self.tracker.plans.get(ticket)
+            return [] if plan is None else ["%s@%s" % (plan.locator, plan.version)]
+        if kind == "field_write":
+            value = self.tracker.fields.get((ticket, "assignment"))
+            return [] if not value else ["field:%s@%s"
+                                         % (value.get("value"),
+                                            value.get("version"))]
+        if kind == "status_write":
+            ticket_row = self.tracker.tickets.get(ticket)
+            return [] if ticket_row is None else [ticket_row.state]
+        state = self.host_state()
+        if kind == "push":
+            branch = key[len(remote_writes.PUSH_KEY):]
+            return [] if branch not in state.branches else [state.branches[branch]]
+        if kind in ("pr_open", "pr_merge"):
+            rows = [one for one in state.prs.values()
+                    if key in "%s\n%s" % (one.get("title") or "",
+                                          one.get("body") or "")]
+            return [str(one["number"]) for one in rows]
+        if kind == "approval":
+            head = None
+            for one in state.prs.values():
+                head = one["head"]
+            rows = [one for one in state.checks.get(head or "", ())
+                    if key in str((one.get("output") or {}).get("summary") or "")]
+            return [str(one["id"]) for one in rows]
+        raise LookupError("%r has no object here" % (kind,))
+
+    def pull_request_state(self, number):
+        """The state the far side states for one pull request (its own word)."""
+        one = self.host_state().prs.get(int(number))
+        return None if one is None else str(one.get("state") or "")
+
+    def settle_by_ticks(self, tries=6):
+        """The shipped tick, as many times as the sweep's bound needs.
+
+        `gov/wiring.SETTLE_PER_TICK` looks at a bounded number of open intents
+        per tick, so the whole set takes several ticks; every tick is a child
+        process of the shipped command, and its body is kept.
+        """
+        settled, reports = {}, []
+        for _attempt in range(tries):
+            note = self.tick_once()
+            reports.append(note)
+            body = self.settled_writes(note["report"])
+            for one in body.get("settled") or ():
+                settled[one.get("key")] = one
+            if body.get("state") == "nothing_open":
+                break
+        return settled, reports
+
     # -- the ledger -------------------------------------------------------
     def connect(self):
         conn = sqlite3.connect(str(self.db), timeout=30)
@@ -355,6 +444,44 @@ class World(object):
         return ((report or {}).get("dispatch") or {}).get("settled_writes") or {}
 
     # -- one crash, aimed at one write -----------------------------------
+    def prepare(self, kinds):
+        """The residue of a killed writer for each kind: intent, attempt, object.
+
+        Every step is the product's own — `RemoteWriter.begin`, `claim`, and the
+        adapter call the kind's component makes — and what is *not* run is the
+        ledger's receipt, which is the write a kill interrupts. The lease names a
+        dead process, as a governor killed inside its write leaves it.
+        """
+        import tick
+        governor = tick.Governor(self.config_body())
+        made = {}
+        try:
+            writer = governor.writer()
+            lease = governor.leases().acquire_remote_write(
+                str(governor.repo), "governor/%d/%s/holder"
+                % (DEAD.pid, DEAD.created_at), (DEAD,), 900)
+            for kind in kinds:
+                plan = residue(governor, kind, key_for(kind))
+                adapter = (governor.tracker if plan["role"] == "tracker"
+                           else governor.code_host)
+                intent, mode, _result = writer.begin(
+                    adapter, kind, plan["target"], body=plan["body"],
+                    key=plan["key"], **plan["options"])
+                if mode != "new":
+                    raise AssertionError("%s: the key was already %r"
+                                         % (kind, mode))
+                writer.claim(intent, lease)
+                plan["call"](adapter, intent.key)
+                stored = writer.intent(intent.intent_id)
+                if stored.state != "WRITTEN":
+                    raise AssertionError("%s: the attempt is %r, not WRITTEN"
+                                         % (kind, stored.state))
+                made[kind] = {"key": intent.key, "intent": intent.intent_id,
+                              "target": plan["target"], "state": stored.state}
+        finally:
+            governor.close()
+        return made
+
     def kill_after_a_write(self, *, why="the write", kind=None, timeout=180):
         """Kill the child between its remote write and the ledger's receipt.
 
@@ -426,3 +553,102 @@ def last_json(text):
         if isinstance(body, dict):
             return body
     return None
+
+
+# -- the residue one kind leaves ------------------------------------------
+def key_for(kind, ticket=None):
+    """The intent key a kind's own component gives it, or one of its family.
+
+    A key's own family decides which side its object stands on
+    (`remote_writes.side_of`), so the residue uses the families the product
+    uses: `bvh:push:<branch>` names its branch, `bvh:pr-open:`/`bvh:merge:`
+    their pull request, and the bar's approval key is the one its grammar parses.
+    """
+    stem = "0123456789abcdef"
+    if kind == "push":
+        return remote_writes.PUSH_KEY + "s1/crash-push"
+    if kind == "pr_open":
+        return "bvh:pr-open:" + stem
+    if kind == "pr_merge":
+        return "bvh:merge:" + stem
+    return "bvh:crash-%s:%s" % (kind, stem)
+
+
+def residue(governor, kind, key):
+    """One kind's write, as the killed writer's: the adapter call and its shapes.
+
+    The call is the one the kind's own component makes of its adapter — the
+    comment, plan, field, transition, branch, pull request, merge or approval —
+    so the object on the far side is the product's own shape. `key` is the key
+    the writer is given; a kind whose key is its own grammar (the bar's approval)
+    answers the one it must be written under.
+    """
+    import approval
+    ticket = adapter_doubles.TICKET
+    out = {"role": "tracker", "target": ticket, "body": "a note",
+           "options": {}, "key": key}
+    if kind in ("comment", "prompt", "page", "anchor_post"):
+        out["call"] = lambda adapter, k: adapter.comment(
+            ticket, remote_writes.body_with_key("a note", k), k)
+    elif kind == "plan_publish":
+        current = governor.tracker.read_plan(ticket)
+        out["options"] = {"expected_version": current.version}
+        out["call"] = lambda adapter, k, version=current.version: \
+            adapter.publish_plan(
+                ticket, ifc.PlanView(locator="comment:1", digest="d" * 64,
+                                     version="v1"), version, k)
+    elif kind == "field_write":
+        version = governor.tracker.read_field(ticket, "assignment").version
+        out["options"] = {"expected_version": version,
+                          "key_placement": "field:assignment"}
+        out["call"] = lambda adapter, k, v=version: adapter.set_field(
+            ticket, "assignment", "a note", v, k)
+    elif kind == "status_write":
+        out["call"] = lambda adapter, k: adapter.transition(ticket, "VERIFY",
+                                                            "t-1", k)
+    elif kind == "push":
+        out.update({"role": "code_host", "target": "s1/crash-push",
+                    "body": HOST_HEAD})
+        out["call"] = lambda adapter, k: adapter.create_branch(
+            "s1/crash-push", HOST_HEAD, k)
+    elif kind == "pr_open":
+        out.update({"role": "code_host", "target": "the pr"})
+        governor.code_host.create_branch("s1/crash-pr", HOST_HEAD,
+                                         remote_writes.PUSH_KEY + "s1/crash-pr")
+        out["call"] = lambda adapter, k: adapter.open_pr(
+            "s1/crash-pr", platform_double.BASE_BRANCH, "a title",
+            remote_writes.body_with_key("a body", k), k)
+    elif kind in ("pr_merge", "approval"):
+        out["role"] = "code_host"
+        # its own base: a merge moves the base branch to the head, and a second
+        # pull request between the same two commits is no pull request at all
+        base = "integration/crash-%s" % (kind,)
+        governor.code_host.create_branch(base, HOST_BASE,
+                                         remote_writes.PUSH_KEY + base)
+        branch = "s1/crash-%s-head" % (kind,)
+        governor.code_host.create_branch(branch, HOST_HEAD,
+                                         remote_writes.PUSH_KEY + branch)
+        number = governor.code_host.open_pr(
+            branch, base, "a title",
+            remote_writes.body_with_key("a body",
+                                        key if kind == "pr_merge"
+                                        else "bvh:pr-open:%s-feed" % (kind,)),
+            "bvh:pr-open:%s-feed" % (kind,))
+        view = governor.code_host.pr_state(number)
+        out["target"] = str(number)
+        if kind == "pr_merge":
+            out["body"] = "a merge"
+            out["call"] = lambda adapter, k, n=number, v=view: adapter.merge(
+                n, v.head_sha, v.base_sha,
+                remote_writes.body_with_key("a merge", k), k)
+        else:
+            out["key"] = approval.key_for(int(number), view.head_sha)
+            out["body"] = approval.fact(int(number), view.head_sha,
+                                        approval.APPROVED)
+            out["call"] = lambda adapter, k, n=number, v=view: adapter.approve(
+                n, v.head_sha, k)
+    elif kind == "custody_export":
+        raise LookupError("custody_export: the governor holds no custody adapter")
+    else:
+        raise LookupError("%r has no residue here" % (kind,))
+    return out
