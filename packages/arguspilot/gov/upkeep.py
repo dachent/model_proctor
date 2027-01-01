@@ -209,10 +209,15 @@ STOP_GOV4_WAIT_S = 2.0
 
 
 def _stop_event(governor, scope, at, body, suffix):
-    """One stop episode's own row: the ledger is where a stop lives."""
+    """One stop episode's own row: the ledger is where a stop lives.
+
+    The id carries the **episode**: a cancel and a hold on one scope are two
+    stops, and two rows that shared a key would make the second write find the
+    first and return, so one of the two would never be recorded (D).
+    """
     store = governor.store()
     conn = store.connection()
-    event_id = "stop:%s:%s:%s" % (scope, at, suffix)
+    event_id = "stop:%s:%s:%s:%s" % (scope, body.get("episode") or "", at, suffix)
     if conn.execute("SELECT 1 FROM events WHERE id=?", (event_id,)).fetchone():
         return None
     store.append(conn, ifc.Event(
@@ -223,13 +228,23 @@ def _stop_event(governor, scope, at, body, suffix):
     return event_id
 
 
-def stop_state(conn, scope):
-    """The newest stop row for a scope, as data, or None (its ledger `seq` too)."""
+def stop_state(conn, scope, episode=None):
+    """The newest stop row of one episode of a scope, as data, or None.
+
+    The episode is part of the question: a scope's rows are its episodes' passes,
+    so the newest row of a scope says nothing about another episode on it (D).
+    `episode=None` asks the scope's newest row whatever its episode, which is
+    only what a caller that knows no episode yet can ask.
+    """
     import json
-    row = conn.execute(
-        "SELECT id, seq, at, payload FROM events WHERE entity_type=? AND "
-        "entity_id=? ORDER BY seq DESC LIMIT 1", (STOP_ENTITY, str(scope))
-    ).fetchone()
+    sql = ("SELECT id, seq, at, payload FROM events WHERE entity_type=? AND "
+           "entity_id=?")
+    marks = [STOP_ENTITY, str(scope)]
+    if episode is not None:
+        sql += " AND COALESCE(json_extract(payload, '$.episode'), '')=?"
+        marks.append(str(episode))
+    row = conn.execute(sql + " ORDER BY seq DESC LIMIT 1",
+                       tuple(marks)).fetchone()
     if row is None:
         return None
     try:
@@ -243,53 +258,70 @@ def stop_state(conn, scope):
     return body
 
 
-def stop_point(governor, sessions):
-    """The newest stop row that named one of these sessions, or None (GOV-4).
+def episodes(governor, sid):
+    """Every stop episode that named this session, its own newest row (GOV-4).
 
-    A stop's row names the sessions it covered (`sessions_named`, the lane's
-    whole tree) and the work each was running when it began (`active`, read on
-    the episode's first pass). A session a row names is a session a stop took
-    the work of, so the row is the stop's own record of what it ended.
+    **One episode is one stop.** An operator's `cancel:<request>` and a hold's
+    `hold:<id>` are two episodes even on one scope, and the newest row of each is
+    read here: neither hides the other, and each is carried to its own end (D).
+    The row's own ledger `seq` is the order it is read by, never a clock.
 
-    **One query, newest first**: the naming test runs in SQL
-    (`json_each` over `sessions_named`), so nothing but the matched row is
-    decoded and a history of thousands of stop rows costs the reader no Python
-    work (X-15's hardening). The row's own ledger `seq` is the order it is read
-    by, never a clock; `opened` is the **episode's** first row — its beginning,
-    not its latest pass — so what the owner writes while the stop still runs is
-    kept (`gov/upkeep.py:stop_lane` carries it). A malformed row raises: a read
-    that cannot tell what a stop named is held and named by its caller.
+    The episode's **beginning** is the ledger `seq` of its first row, looked up
+    from that episode's rows — never the previous pass (`E`): a row an older
+    build wrote carries no `opened`, and the previous pass would put the
+    beginning a pass too late, so work the owner wrote meanwhile read as older
+    than the stop.
+
+    The naming test runs in SQL (`json_each` over `sessions_named`), so only the
+    matched rows are decoded. A malformed row raises: a read that cannot tell
+    what a stop named is held and named by its caller.
     """
     import json
     conn = governor.store().connection()
-    names = [str(one) for one in (sessions or ()) if one]
-    if not names:
-        return None
-    marks = ", ".join("?" for _one in names)
-    row = conn.execute(
-        "SELECT seq, id, at, payload FROM events WHERE entity_type=? AND "
-        "EXISTS (SELECT 1 FROM json_each(json_extract(events.payload, "
-        "'$.sessions_named')) AS one WHERE one.value IN (%s)) "
-        "ORDER BY seq DESC LIMIT 1" % marks,
-        tuple([STOP_ENTITY] + names)).fetchone()
-    if row is None:
-        return None
-    try:
-        body = json.loads(row["payload"] or "{}")
-    except ValueError:
-        body = {}
-    body = body if isinstance(body, dict) else {}
-    episode = str(body.get("episode") or "")
-    kind = ("cancel" if episode.startswith("cancel:") else
-            "hold" if episode.startswith("hold:") else "stop")
-    return {"seq": int(row["seq"]), "event": row["id"], "at": row["at"],
-            "opened": int(body.get("opened") or row["seq"]),
-            "state": body.get("state"), "episode": episode,
-            "scope": body.get("scope"), "kind": kind,
+    rows = conn.execute(
+        "SELECT MAX(seq) AS seq, entity_id AS scope, id, at, payload, "
+        "COALESCE(json_extract(payload, '$.episode'), '') AS episode "
+        "FROM events WHERE entity_type=? AND EXISTS (SELECT 1 FROM "
+        "json_each(json_extract(events.payload, '$.sessions_named')) AS one "
+        "WHERE one.value = ?) GROUP BY entity_id, episode ORDER BY seq",
+        (STOP_ENTITY, str(sid))).fetchall()
+    out = []
+    for row in rows:
+        try:
+            body = json.loads(row["payload"] or "{}")
+        except ValueError:
+            body = {}
+        body = body if isinstance(body, dict) else {}
+        episode = str(row["episode"] or "")
+        out.append({
+            "seq": int(row["seq"]), "event": row["id"], "at": row["at"],
+            "scope": row["scope"], "episode": episode,
+            "kind": ("cancel" if episode.startswith("cancel:") else
+                     "hold" if episode.startswith("hold:") else "stop"),
+            "state": body.get("state"),
+            "opened": _began(conn, row["scope"], episode),
             "sessions": [str(one) for one in (body.get("sessions_named") or ())
                          if one],
             "active": [one for one in (body.get("active") or ())
-                       if isinstance(one, dict)]}
+                       if isinstance(one, dict)]})
+    return out
+
+
+def _began(conn, scope, episode):
+    """The ledger `seq` of an episode's first row: its beginning (GOV-4, E)."""
+    row = conn.execute(
+        "SELECT MIN(seq) AS seq FROM events WHERE entity_type=? AND "
+        "entity_id=? AND COALESCE(json_extract(payload, '$.episode'), '')=?",
+        (STOP_ENTITY, str(scope), str(episode))).fetchone()
+    return int((row["seq"] if row is not None else 0) or 0)
+
+
+def _ended(report, scope, body):
+    """This tick's own note that an episode ended now (the sweep's window, B)."""
+    ends = getattr(report, "stop_ends", None)
+    if isinstance(ends, list):
+        ends.append({"scope": scope,
+                     "episode": body.get("episode") or ""})
 
 
 def stop_lane(governor, scope, at=None, why="", report=None, episode=None,
@@ -308,9 +340,9 @@ def stop_lane(governor, scope, at=None, why="", report=None, episode=None,
     """
     conn = governor.store().connection()
     at = at or governor.now()
-    episode = str(episode or why or "stop")
-    previous = stop_state(conn, scope)
-    same = previous is not None and previous.get("episode") == episode
+    episode = str(episode if episode is not None else (why or "stop"))
+    previous = stop_state(conn, scope, episode)
+    same = previous is not None
     if same and previous.get("state") in ("closed", "given_up"):
         return dict(previous, done=True)
     if same and previous.get("state") == "open":
@@ -337,6 +369,7 @@ def stop_lane(governor, scope, at=None, why="", report=None, episode=None,
                 "sessions_named": [],
                 "proven": {"quiet": True, "sessions": 0}, "failures": []}
         body["event"] = _stop_event(governor, scope, at, body, "closed")
+        _ended(report, scope, body)
         return body
     if host is None:
         failures = ["the governor has no session host to stop through"]
@@ -363,7 +396,11 @@ def stop_lane(governor, scope, at=None, why="", report=None, episode=None,
             host, sessions, observed=recorded(conn, sessions),
             kill_started=killer if tree_now else None,
             steps=(step,), wait_seconds=0.0,
-            deadline_s=STOP_DEADLINE_S, naming=passes_done == 0)
+            deadline_s=STOP_DEADLINE_S,
+            # the pass that ends the episode names what it found running then:
+            # a cancel that gives up keeps the turn still running at its LAST
+            # pass, and no other (B)
+            naming=passes_done == 0 or passes_done + 1 >= STOP_LIMIT)
         quiet = bool(one.get("quiet"))
         failures = list(one.get("failures") or ())
         aborted = list(one.get("aborted") or ())
@@ -379,17 +416,11 @@ def stop_lane(governor, scope, at=None, why="", report=None, episode=None,
         survivors = list(one.get("survivors") or ())
         refusals = list(one.get("abort_refusals") or ())
     passes_done += 1
-    # the work the episode found on its first pass, carried by every later row
-    # of it: the turn a stop ended is that one, never one a later hand ends
+    # the work this pass found, and — when it did not name any — the work the
+    # episode's own earlier pass named: the row carries what the episode took
     active = one.get("named")
     if active is None and same:
         active = previous.get("active")
-    # the episode's own beginning: the seq of its **first** row. Every pass
-    # writes a newer row, and what the owner writes while the stop still runs is
-    # after that beginning — kept, never read as older than the stop (GOV-4)
-    opened = None
-    if same:
-        opened = previous.get("opened") or previous.get("seq")
     # a refusal from an earlier pass of this episode still stands while its
     # prompt is still in the queue, so the episode keeps it (`_page_text`)
     if same:
@@ -404,7 +435,6 @@ def stop_lane(governor, scope, at=None, why="", report=None, episode=None,
             "stepped": step, "sessions_named": [x["sid"] for x in sessions],
             "aborted": [_plain(one) for one in aborted],
             "active": [_plain(one) for one in (active or ())],
-            "opened": opened,
             "readback": {sid: _plain(one) for sid, one in readback.items()},
             # the store's identities, as data: the spool's answer is a file, and
             # a ProcessIdentity is not JSON
@@ -419,10 +449,12 @@ def stop_lane(governor, scope, at=None, why="", report=None, episode=None,
             "proven": _proven(one)}
     if quiet:
         body["event"] = _stop_event(governor, scope, at, body, "closed")
+        _ended(report, scope, body)
         return body
     if passes_done >= STOP_LIMIT:
         body["state"] = "given_up"
         body["event"] = _stop_event(governor, scope, at, body, "given_up")
+        _ended(report, scope, body)
         return _page_unproven(governor, scope, body, at, report)
     body["event"] = _stop_event(governor, scope, at, body,
                                 "p%s" % passes_done)
@@ -677,7 +709,9 @@ def _closed_causes(conn):
 
 
 def _episode_key(one):
-    return "%s@%s" % (one["scope"], one["at"])
+    """One episode's own key: its scope, its episode and its row's moment (D)."""
+    body = one.get("body") if isinstance(one.get("body"), dict) else one
+    return "%s@%s@%s" % (one["scope"], body.get("episode") or "", one["at"])
 
 
 #: The survivors nobody could read: a failed session read, a process (or a
@@ -736,9 +770,9 @@ def _cause_standing(body, reads, table):
 def _close_cause(governor, one, at):
     """One episode's cause ended: its own row, and the condition follows.
 
-    The row is the **episode's** (`stop_cause`, keyed `scope@at`), never the
-    scope's: `stop` rows are the scope's passes, and a closure written there
-    would be read as the next episode's state.
+    The row is the **episode's** (`stop_cause`, keyed `scope@episode@at`), never
+    the scope's: `stop` rows are a scope's episodes' passes, and a closure
+    written there would be read as the next episode's state.
     """
     store = governor.store()
     conn = store.connection()
@@ -798,20 +832,23 @@ def stops(governor, report=None, at=None):
     conn = governor.store().connection()
     latest = {}
     for row in conn.execute(
-            "SELECT entity_id, payload FROM events WHERE entity_type=? "
+            "SELECT entity_id, at, payload FROM events WHERE entity_type=? "
             "ORDER BY seq", (STOP_ENTITY,)).fetchall():
         try:
-            latest[row["entity_id"]] = json.loads(row["payload"] or "{}")
+            body = json.loads(row["payload"] or "{}")
         except ValueError:
             continue
-    open_scopes = sorted(scope for scope, body in latest.items()
-                         if isinstance(body, dict)
-                         and body.get("state") == "open")
+        if isinstance(body, dict):
+            # per **episode**, not per scope: a cancel and a hold on one lane
+            # are two stops, and each is carried to its own end (D)
+            latest[(row["entity_id"], str(body.get("episode") or ""))] = body
+    open_now = sorted(key for key, body in latest.items()
+                      if body.get("state") == "open")
     advanced, asked = [], set()
-    for scope in open_scopes:
-        body = latest.get(scope) or {}
+    for scope, episode in open_now:
+        body = latest[(scope, episode)]
         one = stop_lane(governor, scope, at=at, report=report,
-                        why=body.get("why") or "", episode=body.get("episode"))
+                        why=body.get("why") or "", episode=episode)
         advanced.append(one)
         if one.get("state") == "given_up":
             # this tick's own pass has just asked for this episode's page: one
@@ -850,7 +887,7 @@ def stops(governor, report=None, at=None):
                            "detail": "%s: %s" % (type(exc).__name__,
                                                  str(exc)[:300])})
             _owed_unread(governor, one["scope"], one["body"], at, report)
-    return {"open": len(open_scopes),
+    return {"open": len(open_now),
             "closed": [one["scope"] for one in advanced
                        if one.get("state") == "closed"],
             "given_up": [one["scope"] for one in advanced

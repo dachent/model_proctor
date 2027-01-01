@@ -127,6 +127,12 @@ class TickReport:
     anchor: dict = field(default_factory=dict)
     figures: dict = field(default_factory=dict)
     stops: dict = field(default_factory=dict)
+    #: GOV-4: the stop episodes whose end **this tick** wrote (`upkeep.stop_lane`
+    #: appends here, from the stop stage and from a spool `cancel` alike). The
+    #: sweep reads its window from it: a turn ended while an episode was open is
+    #: the stop's, and so is one ended in the tick that ends the episode — which
+    #: a clock cannot tell apart from the next tick.
+    stop_ends: list = field(default_factory=list)
     dispatch: dict = field(default_factory=dict)
     sweep: dict = field(default_factory=dict)
     #: SES-1: the handover list's import this tick (absent, imported, or named).

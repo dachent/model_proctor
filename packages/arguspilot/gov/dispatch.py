@@ -1832,73 +1832,67 @@ def first_reason(governor, lane, sid, at=None):
     return "first:%s" % sid
 
 
-def _stop_of_lane(governor, sid):
-    """The newest stop row that named this session, or None (GOV-4)."""
-    import upkeep
-    return upkeep.stop_point(governor, (sid,))
+def _stop_now(governor, lane, sid):
+    """`(points, why)`: this lane's stop episodes, and why nothing may be sent now.
 
+    Two facts about **now**, never the newest stop row (GOV-4, A):
 
-def _settled_by_a_stop(governor, lane, point, at=None):
-    """What the lane's stop did with what it found, by id (GOV-4, GAP-1).
+    * does a standing hold of the register cover this lane's stop — whatever
+      other stop rows exist? Then nothing is sent and nothing consumed;
+    * is a **cancel** episode that names this session still open (neither
+      closed nor given up)? Then nothing is sent and nothing consumed either,
+      and what the owner writes meanwhile waits and goes out once after it.
 
-    Two kinds of stop, and they differ (X-15's defect 3):
-
-    * a **hold's** stop settles nothing: the lane sends nothing while that hold
-      stands, and the work it was given — the first prompt it never sent, or
-      the one go-on for the turn the hold's stop cut — goes out once the owner
-      releases it;
-    * an **operator's** stop leaves 0 tasks: a reason whose work is older than
-      the stop, or whose own turn the stop ended, is settled on its own row
-      (`reasons.drop`) and never sent after it. What came after the stop — the
-      owner's line, a published plan, new work — is not this rule's.
-
-    The stop covers the **whole tree it named** (X-15's defect 4): a child
-    session's own lane is settled the same way as the parent's, whether or not
-    it is a dispatch target of its own.
-    """
-    kind = str(point.get("kind") or "")
-    if kind == "hold":
-        standing = _hold_standing(governor, point)
-        return {"holding": standing} if standing else {"settled": []}
-    conn = governor.store().connection()
-    settled = []
-    for one_lane in _stopped_lanes(conn, point, lane):
-        for reason in reasons.pending(conn, one_lane):
-            if not reason.get("reason_id"):
-                continue
-            if not _covered_by_the_stop(conn, reason, point):
-                continue
-            reasons.drop(governor.store(), conn, one_lane, reason["reason_id"],
-                         "a stop of the lane settled it (%s)"
-                         % (point.get("event") or kind or "a pass"), at=at)
-            settled.append({"lane": one_lane, "reason_id": reason["reason_id"],
-                            "stop": point.get("event")})
-    return {"settled": settled}
-
-
-def _hold_standing(governor, point):
-    """The sentence naming the hold that stopped this lane, or None.
-
-    The episode's own hold id is asked of the register: while it stands the
-    lane sends nothing (the hold is the operator's "nothing runs"), and when it
-    is released the work the stop owed goes out once.
+    `points` is every episode that named the session, each with its own newest
+    row and its own beginning (`gov/upkeep.py::episodes`), which is what the
+    settlement below reads.
     """
     import hold_eval
-    episode = str(point.get("episode") or "")
-    hold_id = episode[len("hold:"):] if episode.startswith("hold:") else ""
-    if not hold_id:
-        return None
-    try:
-        active = hold_eval.active(governor.register())
-    except Exception as exc:                   # noqa: BLE001 - unreadable
-        return ("the hold that stopped this lane cannot be read (%s); nothing "
-                "is sent" % (getattr(exc, "code", None)
-                             or type(exc).__name__))
-    for one in active or ():
-        if str(getattr(one, "hold_id", "")) == hold_id:
-            return ("the hold %s that stopped this lane still stands, so "
-                    "nothing is sent" % (hold_id,))
-    return None
+    import upkeep
+    points = upkeep.episodes(governor, sid)
+    standing = hold_eval.gating(hold_eval.active(governor.register()),
+                                action=upkeep.STOP_ACTION)
+    if standing is not None:
+        return points, ("the hold %s on the stop action still stands, so "
+                        "nothing is sent to this lane"
+                        % (getattr(standing, "hold_id", ""),))
+    for one in points:
+        if one.get("kind") == "cancel" and one.get("state") == "open":
+            return points, ("the cancel %s of this lane is still open, so "
+                            "nothing is sent until it ends"
+                            % (one.get("episode"),))
+    return points, None
+
+
+def _settled_by_a_stop(governor, lane, points, at=None):
+    """What the lane's cancels settled, by id (GOV-4, B).
+
+    An operator's stop leaves 0 tasks: a reason pending **before the episode's
+    first row** is settled on its own row (`reasons.drop`) and never sent after
+    it, in every lane of the tree the episode named, target or not (X-15's
+    defect 4). A **hold** settles nothing (C): it withholds while it stands, and
+    on release the work it owes goes out once. What came after an episode — the
+    owner's line, a published plan, new work — is not this rule's.
+    """
+    conn = governor.store().connection()
+    settled = []
+    for point in points or ():
+        if point.get("kind") != "cancel":
+            continue
+        for one_lane in _stopped_lanes(conn, point, lane):
+            for reason in reasons.pending(conn, one_lane):
+                if not reason.get("reason_id"):
+                    continue
+                if not _before_the_stop(conn, reason, point):
+                    continue
+                reasons.drop(governor.store(), conn, one_lane,
+                             reason["reason_id"],
+                             "a stop of the lane settled it (%s)"
+                             % (point.get("event") or "a pass"), at=at)
+                settled.append({"lane": one_lane,
+                                "reason_id": reason["reason_id"],
+                                "stop": point.get("event")})
+    return {"settled": settled}
 
 
 def _stopped_lanes(conn, point, lane):
@@ -1915,67 +1909,17 @@ def _stopped_lanes(conn, point, lane):
     return found
 
 
-def _covered_by_the_stop(conn, reason, point):
-    """Is this reason's work the stop's to settle? (GOV-4)
-
-    **Identity first**: a reason that names a turn the stop found running is
-    the stop's, whatever its own row's age — a failed turn's retry is settled
-    with the turn (X-15, and the lead's r1 rule). Then **age**: a reason whose
-    work came to be before the stop's own row is settled by it, and one written
-    after it — the owner's line, a plan, new work — is not.
-    """
-    if _names_a_stopped_turn(reason, point):
-        return True
-    return _before_the_stop(conn, reason, point)
-
-
-def _names_a_stopped_turn(reason, point):
-    """Does this reason name a turn the stop found running? (GOV-4)"""
-    found = _reason_turn(reason)
-    if found is None:
-        return False
-    sid, turn_id = found
-    for one in point.get("active") or ():
-        if str(one.get("sid")) != sid or not one.get("turn"):
-            continue
-        if str(one["turn"]) == turn_id:
-            return True
-    return False
-
-
-def _reason_turn(reason):
-    """(the session, the turn) a reason is about, or None (GOV-4).
-
-    A reason about a turn carries it: the provider's failure names its turn and
-    its session on the row, and the turn's own wakes name them in the id
-    (`turn:<sid>:<turn>`, `question:<sid>:<turn>`).
-    """
-    said = str(reason.get("turn_id") or "")
-    sid = str(reason.get("session_id") or "")
-    if said and sid:
-        return sid, said
-    reason_id = str(reason.get("reason_id") or "")
-    head, _, rest = reason_id.partition(":")
-    if head in ("turn", "question", "provider"):
-        sid, _, turn_id = rest.partition(":")
-        if sid and turn_id:
-            return sid, turn_id
-    return None
-
-
 def _before_the_stop(conn, reason, point):
-    """Is this reason's work older than the stop's own beginning? (GOV-4)
+    """Is this reason's work older than the episode's own beginning? (GOV-4)
 
-    The stop's moment is the **first** row of its episode (`point["opened"]`),
-    not its latest pass: a stop takes several passes, and an owner's line or a
-    plan written while it still runs is after that beginning and is kept
-    (r2). An input's age is the row it came to be in — `gov/reasons.py`'s
-    `_input_seq`, the same order a hold is released by — so a plan or a
-    directive the owner wrote after the stop began is newer than it and wakes
-    the lane, while one the governor was about to pass on is the stop's to
-    settle. A reason with no input row of its own is read by its own `seq`; the
-    lane's **first** prompt is the start's order, which the stop covers whatever
-    tick the governor notices it was never sent.
+    The stop's moment is the **first** row of its episode (`point["opened"]`,
+    looked up from the episode's rows, never the previous pass), so an owner's
+    line or a plan written while it still runs is after that beginning and is
+    kept. An input's age is the row it came to be in — `gov/reasons.py`'s
+    `_input_seq`, the same order a hold is released by. A reason with no input
+    row of its own is read by its own `seq`; the lane's **first** prompt is the
+    start's order, which a stop covers whatever tick the governor notices it was
+    never sent.
     """
     reason_id = str(reason.get("reason_id") or "")
     if reason_id.startswith("first:"):
@@ -2044,35 +1988,37 @@ def _wake_with_reason(governor, target, view, stamp, model=None, plan=None):
         # quiet here (X1): the reason carries the start's own prompt id
         first_reason(governor, target.lane, view.session_id, at=stamp)
         waiting = reasons.due(conn, target.lane, stamp)
-    # GOV-4: a stop leaves 0 tasks. Two kinds of stop, and they differ: an
-    # operator's cancel settles what was pending for the lane (and for the tree
-    # it named) before it; a hold's stop settles nothing — the lane sends
-    # nothing while that hold stands, and the work goes out once on release.
-    # What was recorded after the stop — the owner's line, a plan, new work —
-    # is sent as before (GAP-1, X-15's defects 3 and 4)
-    ok, point = _guarded("stop %s" % target.lane, _stop_of_lane, governor,
-                         view.session_id)
+    # GOV-4: a stop leaves 0 tasks. Two facts about **now** are asked before
+    # anything is sent (A): a standing hold of the register that covers this
+    # lane's stop, whatever other stop rows exist, and a cancel of this lane
+    # that is still open. While either stands nothing is sent and nothing is
+    # consumed — what the owner writes meanwhile waits and goes out once after
+    # it. After that, an operator's cancel settles what was pending before its
+    # own beginning (B) and a hold settles nothing (C: its work goes out once on
+    # release). What was recorded after the episode — the owner's line, a plan,
+    # new work — is sent as before.
+    ok, read = _guarded("stop %s" % target.lane, _stop_now, governor,
+                        target.lane, view.session_id)
     if not ok:
-        return {"target": target.key, "state": "refused", "code": point.code,
+        return {"target": target.key, "state": "refused", "code": read.code,
                 "detail": "the stop of this lane cannot be read, so nothing "
-                          "is sent after it: %s" % point.detail}
-    settled = []
-    if point is not None:
-        ok, answer = _guarded("stop %s" % target.lane, _settled_by_a_stop,
-                              governor, target.lane, point, stamp)
-        if not ok:
-            return {"target": target.key, "state": "refused",
-                    "code": answer.code,
-                    "detail": "what the stop of this lane settled cannot be "
-                              "read, so nothing is sent: %s" % answer.detail}
-        if answer.get("holding"):
-            # the hold that stopped the lane still stands: nothing is sent, and
-            # nothing is consumed (the reason waits for its release)
-            return {"target": target.key, "state": "held", "lane": target.lane,
-                    "session_id": view.session_id, "reason_id": None,
-                    "why": answer["holding"], "code": ifc.POLICY_REFUSED,
-                    "settled": [], "detail": answer["holding"]}
-        settled = answer.get("settled") or []
+                          "is sent after it: %s" % read.detail}
+    points, held_now = read
+    if held_now:
+        # the hold that stops this lane still stands, or its cancel is still
+        # open: nothing is sent and nothing consumed (the reason waits)
+        return {"target": target.key, "state": "held", "lane": target.lane,
+                "session_id": view.session_id, "reason_id": None,
+                "why": held_now, "code": ifc.POLICY_REFUSED, "settled": [],
+                "detail": held_now}
+    ok, answer = _guarded("stop %s" % target.lane, _settled_by_a_stop,
+                          governor, target.lane, points, stamp)
+    if not ok:
+        return {"target": target.key, "state": "refused",
+                "code": answer.code,
+                "detail": "what the stop of this lane settled cannot be "
+                          "read, so nothing is sent: %s" % answer.detail}
+    settled = answer.get("settled") or []
     waiting = [one for one in waiting
                if one.get("reason_id") not in
                {row["reason_id"] for row in settled}]
