@@ -367,29 +367,34 @@ def _plan_text(governor, ticket):
 
     "Accepted" is the ledger's own answer: the home's text must hash to the
     digest `plan_home.current` holds for the ticket, which is the text
-    `plan_publish.dispatchable` binds the start to. A home that cannot be read,
-    a home with no text, and a text that is not the current plan all declare
-    nothing here — each names its why, and the plan gate is what refuses the
-    start itself, by its own code.
+    `plan_publish.dispatchable` binds the start to. A home with no text and a
+    text that is not the current plan declare nothing here — each names its why,
+    and the plan gate is what refuses that start, by its own code. A **read that
+    failed** is neither: the gate could not answer, so it refuses (the item does
+    not start, and the next tick reads again) rather than reading a failed read
+    as "declares nothing".
     """
     import plan_home
     try:
         raw = governor.tracker.read_plan(ticket)
-    except Exception as exc:                   # noqa: BLE001 - named, not judged
-        return (None, "the plan home cannot be read (%s: %s), so the paths the "
-                      "item declares are not compared with the ruled scope"
-                % (getattr(exc, "code", None) or type(exc).__name__,
-                   str(getattr(exc, "detail", None) or exc)[:160]))
+    except Exception as exc:                   # noqa: BLE001 - one refusal
+        raise GateRefused(
+            "plan", getattr(exc, "code", None) or ifc.ADAPTER_UNKNOWN,
+            "the plan home cannot be read (%s: %s), so the paths the item "
+            "declares are not compared with the ruled scope"
+            % (getattr(exc, "code", None) or type(exc).__name__,
+               str(getattr(exc, "detail", None) or exc)[:160])) from None
     body = getattr(raw, "body", None)
     if not isinstance(body, str) or not body.strip():
         return (None, "the plan home holds no text for %s, so the item declares "
                       "no path" % (ticket,))
     try:
         current = plan_home.current(governor.store().connection(), ticket) or {}
-    except Exception as exc:                   # noqa: BLE001 - named, not judged
-        return (None, "the ledger's current plan cannot be read (%s), so the "
-                      "home's text is not shown to be the accepted one"
-                % (type(exc).__name__,))
+    except Exception as exc:                   # noqa: BLE001 - one refusal
+        raise GateRefused(
+            "plan", ifc.SCHEMA_REFUSED,
+            "the ledger's current plan cannot be read (%s), so the home's text "
+            "is not shown to be the accepted one" % (type(exc).__name__,)) from None
     if not current.get("digest") \
             or plan_home.digest_of(body) != current.get("digest"):
         return (None, "the home's text is not the plan the ledger holds current "

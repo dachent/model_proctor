@@ -19,8 +19,9 @@ family) and the governor's own report:
   * `Unruled` -- a declared item whose ticket the owner ruled no scope about is
     refused by the gate's own `scope_ruling_missing`: nothing can be shown
     inside a scope nobody ruled;
-  * `Unread` -- a plan home that cannot be read is named, and the start is held
-    by the plan gate that asks it, never started;
+  * `Unread` -- a plan read that failed is the gate's own fault, named: the item
+    does not start in that tick and the next tick reads again -- a transient
+    failure is never read as "the item declares nothing";
   * `Crash` -- a tick killed after the refusal leaves nothing withdrawn and
     nothing twice: the next tick refuses the same item again, one page, no
     start, one condition.
@@ -224,27 +225,67 @@ class Unruled(Base):
 
 
 class Unread(Base):
-    """What cannot be read is held and named: the plan home is not judged."""
+    """A read that failed is named, never "declares nothing" (the reader's 1)."""
 
-    def test_a_plan_home_that_cannot_be_read_is_named_and_not_started(self):
+    def test_a_plan_read_that_fails_is_named_and_never_undeclared(self):
+        """One failed read, the same plan readable after it: no start, no fact.
+
+        The later plan gate read the same home successfully, so before the repair
+        the tick named the item `scope_undeclared` and opened its session: a
+        transient read failure became a start on an item declaring an outside
+        file. The fault is this gate's own, the item does not start in this tick,
+        and the next tick asks again.
+        """
         self.ruled("docs/**")
+        self.declared("vendor/lib.py")
         tracker = self.governor._raw_tracker
+        real = tracker.read_plan
+        calls = {"read": 0}
 
-        def unreadable(key):
-            raise ifc.InterfaceRefused("TrackerAdapter", "read_plan",
-                                       ifc.ADAPTER_UNKNOWN, key)
+        def fails_once(key):
+            calls["read"] += 1
+            if calls["read"] == 1:
+                raise ifc.InterfaceRefused("TrackerAdapter", "read_plan",
+                                           ifc.ADAPTER_UNKNOWN, key)
+            return real(key)
 
-        tracker.read_plan = unreadable
+        tracker.read_plan = fails_once
         report = self.tick(self.governor)
         started, refused = self.answer(report)
         self.assertEqual(started, [], report.dispatch)
-        facts = self.named(report, UNDECLARED)
-        self.assertEqual(len(facts), 1, report.named)
-        self.assertIn("cannot be read", facts[0]["detail"], facts[0])
-        # the start is held by the gate that asks the plan, never by a guess here
-        self.assertEqual([one["code"] for one in refused],
-                         ["plan_publish_refused"], report.dispatch)
+        self.assertEqual(self.named(report, UNDECLARED), [], report.named)
+        self.assertEqual(self.pages(report, UNDECLARED), [], report.pages)
+        self.assertEqual(len(refused), 1, report.dispatch)
+        self.assertIn("plan", (refused[0].get("detail") or "").lower(),
+                      refused[0])
+        self.assertIn("read", (refused[0].get("detail") or "").lower(),
+                      refused[0])
         self.assertEqual(self.sessions(), 0, "a start the plan cannot back ran")
+
+    def test_the_next_tick_asks_again_and_judges_the_same_plan(self):
+        """The failure is this tick's: the next read judges the declaration."""
+        self.ruled("docs/**")
+        self.declared("vendor/lib.py")
+        tracker = self.governor._raw_tracker
+        real = tracker.read_plan
+        calls = {"read": 0}
+
+        def fails_once(key):
+            calls["read"] += 1
+            if calls["read"] == 1:
+                raise ifc.InterfaceRefused("TrackerAdapter", "read_plan",
+                                           ifc.ADAPTER_UNKNOWN, key)
+            return real(key)
+
+        tracker.read_plan = fails_once
+        first = self.tick(self.governor)
+        self.assertEqual(self.answer(first)[0], [], first.dispatch)
+        again = self.tick(self.governor)
+        started, refused = self.answer(again)
+        self.assertEqual(started, [], again.dispatch)
+        self.assertEqual([one["code"] for one in refused],
+                         [closure_scope.SCOPE_OUTSIDE], again.dispatch)
+        self.assertEqual(self.sessions(), 0, "a refused item opened a session")
 
 
 def die_after_the_refusal(config_path, plan_file):
