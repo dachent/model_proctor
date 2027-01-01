@@ -13,18 +13,26 @@ once. The four kinds the review names:
 
 A reason is one ledger event (`entity_type='wake_reason'`, `entity_id=<lane>`,
 payload `{reason_id, kind, text, state, at}`), and its **id** is what the wake
-carries: the prompt id is `gov-<reason_id>`, so a second attempt at the same
-reason is the same prompt id and the host answers `40927` — it landed, it was
-not sent twice. The reason is `used` only after the prompt was answered done; a
-prompt whose outcome is unknown keeps the reason pending and the same prompt id,
-which is what "one reason wakes once" means under a lost reply.
+carries: the prompt id is `gov-` and the digest of the reason's ledger identity
+(`reason_prompt_id`, a fixed length whatever the reason is called), **written
+into the row when the reason is recorded** and read from there ever after
+(`prompt_id`). A row written before that release carries none and keeps the
+formula it landed under (`legacy_prompt_id`), so an upgrade recognises the
+prompt it already sent. A second attempt at the same reason is the same prompt
+id and the host answers `40927` — it landed, it was not sent twice — and two
+reasons never share one. The reason is `used` only after the prompt was
+answered done; a prompt whose outcome is unknown keeps the reason pending and
+the same prompt id, which is what "one reason wakes once" means under a lost
+reply.
 
 No reasoning here reads a clock of its own: every time comes from `clock.now`.
 
 Stdlib only, Python 3.10.
 """
+import hashlib
 import json
 import os
+import re
 import sys
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -100,6 +108,46 @@ def _append(store, conn, entity, lane, event_id, kind, payload, at):
     return payload
 
 
+def reason_prompt_id(lane, reason_id):
+    """One prompt id per reason: `gov-` and the digest of its ledger identity.
+
+    The identity is the reason's own **ledger row** — its entity's lane and its
+    reason id, the row no two reasons share — so the id has a **fixed length**
+    whatever the reason is called: a watch's name is not encoded into it, and a
+    7,500-character name is the same 68 characters as a short one (BD-1). The
+    digest is a pure function, so the same reason after a crash or a restore is
+    the same id — the host answers `40927` and the text is never sent twice.
+    """
+    identity = "reason:%s:%s" % (lane, reason_id)
+    return "gov-%s" % hashlib.sha256(identity.encode("utf-8")).hexdigest()
+
+
+def legacy_prompt_id(reason_id):
+    """The id a reason recorded before this release's row landed under (BD-1).
+
+    It is the formula that release used: the reason's id made safe for a path
+    segment, every run of unsafe characters folded to one `-`. A row without a
+    stored `prompt_id` is from that release, and recomputing it with the digest
+    would be a second prompt for a text the host already took.
+    """
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "-", str(reason_id or ""))
+    return "gov-%s" % (safe or "reason")
+
+
+def prompt_id(lane, reason):
+    """The prompt id this reason is woken under, read from its own row (BD-1).
+
+    The id is written when the reason is recorded (`record`), never derived
+    again from the reason's name: a row that carries one keeps it for ever, so
+    a crash, a restore or an upgrade wakes the same prompt id. Only a row from
+    before that release has none, and it keeps the old formula.
+    """
+    named = str((reason or {}).get("prompt_id") or "")
+    if named:
+        return named
+    return legacy_prompt_id((reason or {}).get("reason_id"))
+
+
 def record(store, conn, lane, kind, reason_id, text, *, at=None, detail="",
            prompt_id=None, due_at=None, extra=None):
     """Record one reason; the same reason twice is the same record, not a new one.
@@ -107,6 +155,8 @@ def record(store, conn, lane, kind, reason_id, text, *, at=None, detail="",
     `prompt_id` names the prompt this reason must be woken with when it is not
     the reason's own id — the first prompt of a lane carries the start's id
     (X1), so a lost reply under it is the same prompt and never a second one.
+    Every other row carries `reason_prompt_id`'s digest, written **here**: the
+    wake reads it back instead of deriving it again (BD-1).
     `due_at` is the wait a classified failure owes before its wake is due; the
     time lives on the row, so a restarted governor reads the same wait.
     """
@@ -119,8 +169,8 @@ def record(store, conn, lane, kind, reason_id, text, *, at=None, detail="",
     body = {"reason_id": reason_id, "kind": kind,
             "text": str(text or ""), "state": PENDING, "at": stamp,
             "detail": str(detail or "")}
-    if prompt_id:
-        body["prompt_id"] = str(prompt_id)
+    body["prompt_id"] = str(prompt_id) if prompt_id \
+        else reason_prompt_id(lane, reason_id)
     if due_at:
         body["due_at"] = clock.now(due_at)
     if extra:
@@ -265,7 +315,12 @@ def arm_watch(store, conn, lane, watch_id, deadline, *, at=None, event=None,
 
 
 def watches(conn, lane):
-    """The lane's watches, latest state each, in the order they were armed."""
+    """The lane's watches, latest state each, in the order they were armed.
+
+    This reads the rows by their own state; whether a row still **counts** — a
+    wake recorded after it spent it — is `watch_counts`'s answer, and the
+    decision points ask that one (BD-3).
+    """
     latest = {}
     for body in _payloads(conn, WATCH, lane):
         latest[body.get("watch_id")] = body
@@ -285,6 +340,46 @@ def watch_belongs(body, sid):
     if not named:
         return True
     return sid is not None and str(named) == str(sid)
+
+
+def _newest_wake_seq(conn, lane, sid):
+    """The ledger seq the newest recorded wake of this session counts from.
+
+    The **intent's** seq when the wake row names one (`_wake`'s `intent_seq`):
+    a wake is written down before its prompt and settled after, so the row's own
+    write can be much later than the moment the lane was told — and a watch is
+    compared with when the wake was **meant**, not when the restart wrote it
+    down (BD-3). A row from before that change counts from its own seq.
+    """
+    best = None
+    for one in _payloads(conn, WAKE, lane):
+        named = one.get("session_id")
+        if sid and named and str(named) != str(sid):
+            continue
+        seq = int(one.get("intent_seq") or one.get("seq") or 0)
+        if best is None or seq > best:
+            best = seq
+    return best
+
+
+def watch_counts(conn, lane, body):
+    """Does this watch still count? Read from the ledger, not from a later write.
+
+    A watch is for **one sleep** (GOV-2 R23/R24): the lane's own wake spends it.
+    That is **derived** here — a row armed at or before the newest recorded wake
+    of its own session no longer counts, whatever the spend wrote or did not
+    write — so a crash between a delivered wake and the spend changes nothing:
+    the restarted governor reads the same two rows and answers the same way
+    (BD-3). The wake counts from its **intent's** seq, so a watch armed after
+    the wake was written down — even in the same second, even while the wake's
+    own record was still unwritten — counts in full. A row that names no session
+    is read against the lane's wakes of any session, as `watch_belongs` reads
+    such a row as the lane's own.
+    """
+    if not isinstance(body, dict) or body.get("state") != "armed":
+        return False
+    newest = _newest_wake_seq(conn, lane, body.get("sid"))
+    return newest is None or int(body.get("seq") or 0) > newest
 
 
 WATCH_VERB = "watch"
@@ -387,12 +482,6 @@ def watch_handler(governor, report=None, at=None):
                 "lane": lane, "watch_id": str(watch_id),
                 "deadline": armed.get("deadline")}
     return apply
-
-
-def last_wake(conn, lane):
-    """The lane's newest wake record, or None."""
-    found = _payloads(conn, WAKE, lane)
-    return found[-1] if found else None
 
 
 def _newest_ended(governor, lane, view):
@@ -529,25 +618,34 @@ def _spend_watch(store, conn, lane, watch_id, *, at=None, why=""):
                    "watch:%s:%s:fired" % (lane, watch_id), "note", body, at)
 
 
-def spend_watches(governor, lane, sid, *, at=None,
+def spend_watches(governor, lane, sid, *, at=None, before=None,
                   why="the lane woke; the watch is spent"):
     """One sleep, one watch: spend every armed watch of the lane's own session.
 
     `GOV-2`'s watch is for **one** sleep: a wake of the lane — for whatever
     reason — or the close of the child it waited for spends it. Who wants to
     sleep again arms again. Only a row this session armed is spent
-    (`watch_belongs`), so another session's row is left alone.
+    (`watch_belongs`), so another session's row is left alone, and only a row
+    armed **before** the wake was written down (`before`: its intent's seq,
+    BD-3): a watch armed after that news is for the next sleep and counts in
+    full, whatever the acknowledgement said — a fresh one or a duplicate id —
+    and no comparison here reads a clock.
 
     A reason already recorded is not withdrawn by the spend: R24's deadline
     wake stands as the ledger holds it, and the crash rule keeps it (nothing
     withdrawn). What the spend stops is the watch sleeping the lane again
     (AG-6) and, for a row spent before its deadline, its deadline wake
-    altogether (AG-7a's bound).
+    altogether (AG-7a's bound). The write is the record of that; the answer is
+    derived — a row armed at or before the lane's own newest recorded wake no
+    longer counts (`watch_counts`) — so a kill between the wake and this call
+    changes nothing (BD-3).
     """
     conn = governor.store().connection()
     spent = []
     for body in watches(conn, lane):
         if not watch_belongs(body, sid):
+            continue
+        if before is not None and int(body.get("seq") or 0) >= int(before):
             continue
         _spend_watch(governor.store(), conn, lane, body.get("watch_id"),
                      at=at, why=why)
@@ -570,7 +668,7 @@ def spend_due_watches(governor, lane, sid, at=None):
     now = clock.epoch(clock.now(at))
     spent = []
     for body in watches(conn, lane):
-        if not watch_belongs(body, sid):
+        if not watch_belongs(body, sid) or not watch_counts(conn, lane, body):
             continue
         try:
             deadline = clock.epoch(body.get("deadline"))
@@ -599,7 +697,8 @@ def _watch_reasons(conn, lane, at, sid=None):
     itself — it wakes its lane, and the tick goes on for the others (GOV-2 R24).
     """
     now = clock.epoch(clock.now(at))
-    rows = [one for one in watches(conn, lane) if watch_belongs(one, sid)]
+    rows = [one for one in watches(conn, lane)
+            if watch_belongs(one, sid) and watch_counts(conn, lane, one)]
     if not rows:
         return []
     body = rows[-1]
@@ -642,32 +741,111 @@ def _run_digest(conn, lane):
         return None
 
 
-def _new_input(conn, lane, ticket, at):
-    """(c) a directive or a published plan for the ticket, after the last wake."""
+def _input_seq(conn, entity, entity_id):
+    """The ledger seq at which the input came to be for its lane, or None.
+
+    Never a later row about it: a **directive**'s age is its `create` event —
+    the governor's own write-back is written after it, and an acknowledgement
+    does not make the owner's words younger than a hold that followed them
+    (review 24) — and a **plan**'s age is the event that **published** it, not
+    its draft, so a plan drafted before a start and published after it is news
+    for that start's lane. A row with no ledger event of its own is None: it has
+    no order to be older than a hold by, or to be covered by a start or a wake.
+    """
+    rows = conn.execute(
+        "SELECT seq, id FROM events WHERE entity_type=? AND entity_id=? "
+        "ORDER BY seq", (entity, str(entity_id))).fetchall()
+    if not rows:
+        return None
+    if entity == "plan":
+        publish = "plan:%s:PUBLISHED:" % entity_id
+        for row in rows:
+            if str(row["id"]).startswith(publish):
+                return int(row["seq"])
+        return None
+    return int(rows[0]["seq"])
+
+
+def _covered_seq(conn, lane):
+    """The seq up to which this lane's input has already been carried, or 0.
+
+    Two records pass input on: a **start** (its own prompt note is the order,
+    with the directives and the plan by name) and a **wake** (the reason it
+    answers). Whatever an input's own ledger row predates is covered by them —
+    read by the ledger's sequence, never by a clock of whole seconds.
+
+    Both name **what their writer had read**, not when the record was written:
+    a wake carries `collect_seq` (the ledger as `collect` found it) and a start
+    carries `order_seq` (the ledger as the order was put together). The command
+    line is a second writer, so input can land between that read and the record
+    — and it is news, never swallowed (r2). A record from before those fields
+    has no such order and covers up to its own seq.
+    """
+    best = 0
+    for sql, args in (
+            ("SELECT MAX(COALESCE(json_extract(payload, '$.collect_seq'), seq)) "
+             "AS seq FROM events WHERE entity_type=? AND entity_id=?",
+             (WAKE, str(lane))),
+            ("SELECT MAX(COALESCE(json_extract(payload, '$.order_seq'), seq)) "
+             "AS seq FROM events WHERE entity_type='prompt' "
+             "AND entity_id=? AND json_extract(payload, '$.kind')='start'",
+             (str(lane),))):
+        row = conn.execute(sql, args).fetchone()
+        if row is not None and row["seq"] is not None:
+            best = max(best, int(row["seq"]))
+    return best
+
+
+def _new_input(governor, conn, lane, ticket):
+    """(c) a directive or a published plan for the ticket that is still news.
+
+    News is the **ledger's own order**, never a clock of whole seconds
+    (`created_at > the last wake's at` was the old test: input written in the
+    lane's last wake's own second was no news at all, so a released lane stayed
+    held — r2). Input is news when all of these hold:
+
+    * it **stands** — a superseded directive is history, read through the
+      register's own `current_directives`;
+    * no reason of its own is recorded (`directive:<id>`, `plan:<id>`): a wake
+      that answered it is the ledger's record that it was passed on;
+    * its own ledger row is **after** what the start and the wake have already
+      carried (`_covered_seq`). A row with no ledger event of its own (a store
+      built row by row, a fixture) has no order to be covered by, so it is news.
+
+    A plan the run was dispatched on is still not news (PLN-5).
+    """
     if not ticket:
         return []
-    since = (last_wake(conn, lane) or {}).get("at") or ""
+    covered = _covered_seq(conn, lane)
+    answered = {body.get("reason_id") for body in _payloads(conn, ENTITY, lane)}
     running = _run_digest(conn, lane)
     out = []
+    for row in governor.register().current_directives(ticket):
+        reason_id = "directive:%s" % row["id"]
+        if reason_id in answered:
+            continue
+        seq = _input_seq(conn, "directive", row["id"])
+        if seq is not None and seq <= covered:
+            continue
+        out.append({"kind": "new_input", "reason_id": reason_id,
+                    "text": "The owner wrote a directive for this lane; "
+                            "the governor passes it on.",
+                    "detail": "directive %s" % row["id"]})
     for row in conn.execute(
-            "SELECT id, created_at FROM directives WHERE ticket_key=? "
-            "ORDER BY created_at, id", (ticket,)):
-        if str(row["created_at"] or "") > since:
-            out.append({"kind": "new_input",
-                        "reason_id": "directive:%s" % row["id"],
-                        "text": "The owner wrote a directive for this lane; "
-                                "the governor passes it on.",
-                        "detail": "directive %s" % row["id"]})
-    for row in conn.execute(
-            "SELECT id, published_at, digest FROM plans WHERE ticket_key=? AND "
+            "SELECT id, digest FROM plans WHERE ticket_key=? AND "
             "published_at IS NOT NULL ORDER BY published_at, id", (ticket,)):
-        if str(row["published_at"] or "") > since \
-                and (not running or row["digest"] != running):
-            out.append({"kind": "new_input",
-                        "reason_id": "plan:%s" % row["id"],
-                        "text": "The lane's plan is published; the governor "
-                                "tells it to go on.",
-                        "detail": "plan %s" % row["id"]})
+        reason_id = "plan:%s" % row["id"]
+        if reason_id in answered:
+            continue
+        if running and row["digest"] == running:
+            continue
+        seq = _input_seq(conn, "plan", row["id"])
+        if seq is not None and seq <= covered:
+            continue
+        out.append({"kind": "new_input", "reason_id": reason_id,
+                    "text": "The lane's plan is published; the governor "
+                            "tells it to go on.",
+                    "detail": "plan %s" % row["id"]})
     return out
 
 
@@ -692,6 +870,10 @@ def collect(governor, lane, view, ticket=None, at=None, wait_base=None):
     """
     import turns
     conn = governor.store().connection()
+    # the ledger as this collect found it: what a wake from here may be said to
+    # have carried (r2). A directive or a plan that lands after this read is
+    # news for the next tick, even though its row predates the wake's own.
+    seen = _ledger_seq(conn)
     sid = getattr(view, "session_id", None)
     found = []
     turn = _newest_ended(governor, lane, view)
@@ -707,12 +889,21 @@ def collect(governor, lane, view, ticket=None, at=None, wait_base=None):
     # GOV-2's wake for an ended turn is the turn's own record's decision
     # (gov/turns.py, one answer per turn): recording it here as well sent two
     # prompts for one turn.
-    found.extend(_new_input(conn, lane, ticket, at))
-    # K2: the owner's or the tracker's new input releases every hold, and the
-    # input itself is the reason the lane goes on with
+    found.extend(_new_input(governor, conn, lane, ticket))
+    # K2: the owner's or the tracker's new input releases the holds it is
+    # **newer** than, and the input itself is the reason the lane goes on with.
+    # An input older than a hold — a directive whose own failure made the hold
+    # a tick later — neither lifts it nor is lost: it stays owed and goes out
+    # when something newer (or the owner) releases the hold (r3).
     if any(one.get("kind") == "new_input" for one in found):
-        release(governor.store(), conn, lane,
-                "new input from the owner or the tracker arrived", at=at)
+        order = _newest_input_seq(conn, found)
+        ready = None if order is None else [
+            one.get("reason_id") for one in held(conn, lane)
+            if one.get("reason_id") and int(one.get("seq") or 0) < order]
+        if order is None or ready:
+            release(governor.store(), conn, lane,
+                    "new input from the owner or the tracker arrived", at=at,
+                    only=ready)
     # a stall hold whose dependency ended falls by itself, before the held read
     fell = _fall_holds(governor, conn, lane, sid, at)
     # K2 for the other holds: a hold ends when a later turn of this session
@@ -739,7 +930,7 @@ def collect(governor, lane, view, ticket=None, at=None, wait_base=None):
                  "the lane is held; the watch's wake is dropped", at=at)
             dropped.append(body["reason_id"])
         return {"due": [], "held": held(conn, lane), "spent": spent,
-                "dropped": dropped, "fell": fell}
+                "dropped": dropped, "fell": fell, "seen_seq": seen}
     found.extend(_watch_reasons(conn, lane, at, sid=sid))
     for body in found:
         if body.get("recorded"):
@@ -753,7 +944,36 @@ def collect(governor, lane, view, ticket=None, at=None, wait_base=None):
             _spend_watch(governor.store(), conn, lane, body.get("watch_id"),
                          at=at, why=body.get("detail"))
     return {"due": due(conn, lane, at), "held": [], "spent": [],
-            "dropped": [], "fell": fell}
+            "dropped": [], "fell": fell, "seen_seq": seen}
+
+
+def _ledger_seq(conn):
+    """The ledger's newest seq now: the order a reader at this moment has seen."""
+    row = conn.execute("SELECT COALESCE(MAX(seq), 0) AS seq FROM events").fetchone()
+    return int(row["seq"]) if row is not None and row["seq"] is not None else 0
+
+
+def _newest_input_seq(conn, found):
+    """The seq of the newest input in `found`, or None when none has one.
+
+    An input's order is its own ledger event (`directive:<id>:create:1`, or the
+    plan's row); a store built row by row has none, and such an input has no
+    order to be older than a hold by.
+    """
+    best = None
+    for one in found or ():
+        if one.get("kind") != "new_input":
+            continue
+        reason = str(one.get("reason_id") or "")
+        if reason.startswith("directive:"):
+            seq = _input_seq(conn, "directive", reason[len("directive:"):])
+        elif reason.startswith("plan:"):
+            seq = _input_seq(conn, "plan", reason[len("plan:"):])
+        else:
+            seq = None
+        if seq is not None and (best is None or seq > best):
+            best = seq
+    return best
 
 
 def _fall_holds(governor, conn, lane, sid, at=None):

@@ -11,13 +11,15 @@ cut are stored — never the text.
 Two things live here, and they are told apart:
 
   * **the record** — `scan()` writes one `turn_check` event per (session, turn),
-    once, whatever else happens. Its id is `turn_check:<sid>:<turn>` and its
-    entity is the lane; a tick that runs the scan twice writes nothing new. The
-    turn's **effect** is the answer of `lane_state()` — the one place a tick
-    decides a lane (GOV-2): a hold, an open dependency with or without a live
-    watch, a question, a claim, empty text, or normal, first of those that
-    holds, from the facts read in that tick (never from why an earlier tick
-    decided anything).
+    once. Its id is `turn_check:<sid>:<turn>` and its entity is the lane; a tick
+    that runs the scan twice writes nothing new. A turn whose facts could not be
+    read is **not judged**: the tick writes an ask (`turn_ask:<sid>:<turn>`,
+    BD-2), names it, and every later tick asks again until the facts can be read
+    — then the ordinary answer is written, once. The turn's **effect** is the
+    answer of `lane_state()` — the one place a tick decides a lane (GOV-2): a
+    hold, an open dependency with or without a live watch, a question, a claim,
+    empty text, or normal, first of those that holds, from the facts read in
+    that tick (never from why an earlier tick decided anything).
   * **the effect** — `wake()` reads the records back and answers each one
     **once**, unless a wake reason with its own id already stands or the lane
     is held. Nothing is woken from a scan's return value, so a kill between the
@@ -36,6 +38,7 @@ endless run of resumes.
 
 Stdlib only, Python 3.10.
 """
+import json
 import os
 import sys
 
@@ -50,6 +53,11 @@ import liveness  # noqa: E402
 
 INTERFACE = "Turns"
 TURN_ENTITY = "turn_check"
+#: A turn whose judgement could not be read is **asked again**, not judged
+#: (BD-2): the ask is its own note, `turn_ask:<sid>:<turn>`, so no `turn_check`
+#: row stands for it and every tick reads the facts again until they can be read
+#: — then the ordinary answer is written, once.
+ASK_ENTITY = "turn_ask"
 #: The text the host gives for one turn is read up to this many characters.
 TEXT_BOUND = 4000
 #: GOV-3's limit (plan row 137, lesson 58): two question turns are resumed, the
@@ -82,9 +90,15 @@ class TurnsRefused(RuntimeError):
 
 
 # -- one pass: the record, then the effect ---------------------------------
-def turn_end(governor, report=None, at=None):
-    """The lanes' last finished turns, recorded once each, then their wakes."""
-    checked = scan(governor, report, at=at)
+def turn_end(governor, report=None, at=None, unjudged=None):
+    """The lanes' last finished turns, recorded once each, then their wakes.
+
+    `unjudged` names the lanes whose wake was written down and not settled yet
+    (`dispatch.settle_wake_intents`): no turn of one is judged this tick (BD-3),
+    so a wake that landed before a death still spends its watches before the
+    scan decides whether the lane sleeps.
+    """
+    checked = scan(governor, report, at=at, unjudged=unjudged)
     woken = wake(governor, report, at=at)
     body = dict(checked)
     body["woken"] = woken
@@ -93,11 +107,17 @@ def turn_end(governor, report=None, at=None):
     return body
 
 
-def scan(governor, report=None, at=None):
-    """The scan: one `turn_check` event per (session, turn), never a second."""
+def scan(governor, report=None, at=None, unjudged=None):
+    """The scan: one `turn_check` event per (session, turn), never a second.
+
+    A lane in `unjudged` is left alone: its wake is written down and not settled
+    (BD-3), and a judgement made before the settlement would read the store as
+    if the wake had not been written down at all.
+    """
     body = {"state": "not_due", "turns": []}
     if governor.host is None:
         return body
+    unsettled = {str(one) for one in (unjudged or ())}
     # the lanes are read here, not from the dispatch's body: the scan runs
     # **before** the dispatch decides, so a turn's own record decides its answer
     import lane_view
@@ -111,6 +131,9 @@ def scan(governor, report=None, at=None):
         return body
     for lane, view in sorted(lanes.items()):
         if not isinstance(view, dict):
+            continue
+        if lane in unsettled:
+            body.setdefault("unsettled", []).append(lane)
             continue
         sid = view.get("session_id")
         if not sid:
@@ -180,6 +203,13 @@ def _one_turn(governor, lane, sid, at):
         if answer.get("held_by"):
             body["held_by"] = str(answer["held_by"])
         effect = _effect(answer, sid, turn_id)
+        if answer.get("state") == "unknown":
+            # the facts this turn needs could not be read: it is asked again by
+            # the next tick and not judged (BD-2)
+            if effect is not None:
+                body["effect"] = effect
+            _record_ask(governor, sid, turn_id, body, effect, at)
+            return body
         if effect is not None:
             body["effect"] = effect
         _record_turn(governor, sid, turn_id, body, at)
@@ -226,6 +256,13 @@ def _one_turn(governor, lane, sid, at):
     if answer.get("held_by"):
         body["held_by"] = str(answer["held_by"])
     effect = _effect(answer, sid, turn_id)
+    if answer.get("state") == "unknown":
+        # the facts this turn needs could not be read: it is asked again by the
+        # next tick and not judged (BD-2)
+        if effect is not None:
+            body["effect"] = effect
+        _record_ask(governor, sid, turn_id, body, effect, at)
+        return body
     if effect is not None:
         body["effect"] = effect
     _record_turn(governor, sid, turn_id, body, at)
@@ -242,6 +279,66 @@ def _record_turn(governor, sid, turn_id, body, at):
         actor="governor", actor_role="governor",
         payload=dict(body, at=_clock(governor, at))),
         store.current_revision(conn, TURN_ENTITY, sid))
+
+
+def _record_ask(governor, sid, turn_id, body, effect, at):
+    """The turn was asked and could not be judged: a note, not a judgement.
+
+    It is another entity on purpose: `records` and `_already_checked` read
+    `turn_check` only, so an ask neither answers the turn nor breaks the
+    question islands, and the tick that finds the facts readable writes the
+    turn's one judgement then (BD-2). Written once: the same ask twice is the
+    same event id and the same note.
+    """
+    store = governor.store()
+    conn = store.connection()
+    why = (effect or {}).get("why") or body.get("why") \
+        or "the turn's facts cannot be read"
+    payload = dict(body, why=why, at=_clock(governor, at))
+    try:
+        store.append(conn, ifc.Event(
+            event_id="turn_ask:%s:%s" % (sid, turn_id), kind="note",
+            entity_type=ASK_ENTITY, entity_id=sid, at=_clock(governor, at),
+            actor="governor", actor_role="governor", payload=payload),
+            store.current_revision(conn, ASK_ENTITY, sid))
+    except ifc.InterfaceRefused as exc:
+        if exc.code != ifc.DUPLICATE_EVENT:
+            raise
+    return payload
+
+
+def asks(conn):
+    """Every turn whose facts could not be read, latest per (session, turn)."""
+    latest = {}
+    for row in conn.execute("SELECT payload FROM events WHERE entity_type=? "
+                            "ORDER BY seq", (ASK_ENTITY,)):
+        try:
+            body = json.loads(row["payload"] or "{}")
+        except ValueError:
+            continue
+        if isinstance(body, dict):
+            latest[(str(body.get("sid")), str(body.get("turn_id")))] = body
+    return list(latest.values())
+
+
+def _named_asks(governor, conn):
+    """The turns asked and not judged yet: named in this tick's answer (BD-2).
+
+    A turn whose facts became readable was judged by the scan of this tick and
+    is not named here any more.
+    """
+    out = []
+    for body in asks(conn):
+        sid, turn_id = body.get("sid"), body.get("turn_id")
+        if not sid or not turn_id:
+            continue
+        if _already_checked(governor, sid, turn_id):
+            continue
+        out.append({"lane": body.get("lane"), "turn": str(turn_id),
+                    "code": ifc.ADAPTER_UNKNOWN,
+                    "why": body.get("why")
+                    or "the turn's facts cannot be read"})
+    return out
 
 
 def lane_state(governor, lane, sid, turn=None, at=None):
@@ -456,18 +553,23 @@ def _armed_watch(governor, lane, sid):
     """The lane's newest armed watch of this session as `liveness.Watch`, or None.
 
     A watch belongs to the session that armed it: a row naming another session
-    is not this lane's (P-6). The newest one is the one that decides — arming a
-    watch replaces the older ones (`reasons.arm_watch`), and a store that still
-    holds two answers with the latest. A deadline the row cannot read is `None`
-    on the Watch: it counts as passed (`liveness.watch_due`) and the row's own
-    name wakes the lane (GOV-2 R24).
+    is not this lane's (P-6). A watch that no longer counts — armed at or before
+    this session's newest recorded wake — is not one either: the wake spent it,
+    and that is derived here rather than read from the spend's own write, so a
+    crash between the two changes nothing (BD-3). The newest remaining one is
+    the one that decides — arming a watch replaces the older ones
+    (`reasons.arm_watch`), and a store that still holds two answers with the
+    latest. A deadline the row cannot read is `None` on the Watch: it counts as
+    passed (`liveness.watch_due`) and the row's own name wakes the lane (GOV-2
+    R24).
     """
     import clock
     import reasons
     try:
-        rows = [one for one in reasons.watches(
-            governor.store().connection(), lane)
-            if reasons.watch_belongs(one, sid)]
+        conn = governor.store().connection()
+        rows = [one for one in reasons.watches(conn, lane)
+                if reasons.watch_belongs(one, sid)
+                and reasons.watch_counts(conn, lane, one)]
     except Exception:                          # noqa: BLE001 - no row, no watch
         return None
     if not rows:
@@ -841,6 +943,9 @@ def wake(governor, report=None, at=None):
                        detail=detail)
         sent.append({"lane": lane, "reason_id": reason_id,
                      "streak": one["streak"], "effect": effect})
+    # a turn whose facts could not be read keeps its ask: it is asked again by
+    # every tick until it can be judged, and named here until then (BD-2)
+    named.extend(_named_asks(governor, conn))
     return {"state": "swept", "sent": sent, "held": held,
             "unreadable": unreadable, "named": named,
             "paged": [one for one in paged if one]}
