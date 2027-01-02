@@ -238,6 +238,7 @@ PEB_PARAMETERS = 0x20
 PARAMETERS_ENVIRONMENT = 0x80
 PARAMETERS_ENVIRONMENT_SIZE = 0x3F0
 WAIT_OBJECT_0 = 0
+STILL_ACTIVE = 259
 #: A process Windows has only just started has no environment to read yet; it is
 #: asked again this often before it counts as one nobody could read.
 UNREAD_TRIES = 5
@@ -284,6 +285,9 @@ def _api():
     kernel32.ReadProcessMemory.restype = wintypes.BOOL
     kernel32.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
     kernel32.WaitForSingleObject.restype = wintypes.DWORD
+    kernel32.GetExitCodeProcess.argtypes = (wintypes.HANDLE,
+                                            ctypes.POINTER(wintypes.DWORD))
+    kernel32.GetExitCodeProcess.restype = wintypes.BOOL
     kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
     kernel32.CloseHandle.restype = wintypes.BOOL
     ntdll.NtQueryInformationProcess.argtypes = (
@@ -332,7 +336,12 @@ def _carries(pid, wanted, kernel32, ntdll):
         return "skipped"
 
     def gone():
-        return kernel32.WaitForSingleObject(handle, 0) == WAIT_OBJECT_0
+        # one Windows is still clearing away has its exit code, no memory left
+        # to read and runs nothing; on a loaded machine that can last
+        code = ctypes.c_ulong()
+        return (kernel32.WaitForSingleObject(handle, 0) == WAIT_OBJECT_0
+                or bool(kernel32.GetExitCodeProcess(handle, ctypes.byref(code))
+                        and code.value != STILL_ACTIVE))
 
     def unread():
         # a process that exited during the read carries nothing now; one that

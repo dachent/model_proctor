@@ -360,6 +360,29 @@ class Edges(Base):
         self.assertEqual(left, [born[0].pid],
                          "a child born after the scan was read as nothing left")
 
+    def test_one_being_cleared_away_is_gone_and_a_live_one_is_not(self):
+        kernel32, ntdll = stop._api()
+
+        class NotYetSignalled:
+            """The real calls, but the process's end is not announced yet."""
+            def __getattr__(self, name):
+                return getattr(kernel32, name)
+
+            def WaitForSingleObject(self, *_):
+                return 258
+
+        class Blind(NotYetSignalled):
+            def ReadProcessMemory(self, *_):
+                return 0
+
+        ended = subprocess.Popen([sys.executable, "-c", "pass"])
+        ended.wait(30)                         # its handle keeps the number
+        self.assertEqual(stop._carries(ended.pid, {b"x"}, NotYetSignalled(),
+                                       ntdll), "skipped")
+        live = self.start("import time; time.sleep(60)")
+        self.assertEqual(stop._carries(live.pid, {b"x"}, Blind(), ntdll),
+                         "unreadable")
+
     def test_one_just_started_is_asked_again(self):
         proc = self.start("import time; time.sleep(60)")
         real, asked = stop._carries, []
