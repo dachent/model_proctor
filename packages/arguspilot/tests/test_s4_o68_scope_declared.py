@@ -437,6 +437,13 @@ class Exact(Base):
         self.assertNotIn("/*.yml", said.replace("**/*.yml", ""), said)
         self.assertEqual(self.sessions(), 1, "a covered item did not start")
 
+    def test_a_file_in_a_folder_spelled_as_ruled_starts(self):
+        """A single file goes to the matcher in its own letters."""
+        self.ruled("docs/\u0131\u015f\u0131k")
+        self.declared("docs/\u0131\u015f\u0131k/report.md")
+        started, refused = self.answer(self.tick(self.governor))
+        self.assertEqual((started, refused), ([TARGET], []))
+
 
 class Containment(unittest.TestCase):
     """The containment answer is exact: one property over small globs and paths."""
@@ -496,13 +503,19 @@ class Containment(unittest.TestCase):
                         return_value=(list(ruled), None)):
             return scope_gate._outside(register, "T-1", [declared])[0]
 
-    def test_letters_have_the_matcher_s_one_case(self):
-        """The Turkish i is one letter to `re.IGNORECASE`, in every form."""
-        self.assertIsNotNone(self.gate("docs/\u0130?.md", "docs/???.md"))
-        self.assertIsNotNone(self.gate("docs/\u0130\u015f-*.md",
-                                       "docs/???-*.md"))
-        self.assertIsNone(self.gate("docs/\u0131\u015f\u0131k*.md",
-                                    "docs/I\u015eIK*.md"))
+    def test_a_letter_with_two_case_rules_goes_by_its_spelling(self):
+        """The Turkish i: inside where the ruling spells it so, never guessed."""
+        folder = "docs/\u0131\u015f\u0131k"
+        for declared, ruled, starts in (
+                ("docs/\u0130?.md", "docs/???.md", False),
+                ("docs/I\u015eIK/*.md", folder, False),
+                (folder + "/*.md", folder, True),
+                (folder + "/*.md", "docs/**", True),
+                (folder + "*.md", folder + "*.md", True),
+                ("docs/caf\u00e9*.md", "docs/CAF\u00c9*.md", True),
+                ("docs/stra\u00dfe*.md", "docs/*.md", True)):
+            self.assertEqual(self.gate(declared, ruled) is None, starts,
+                             (declared, ruled))
 
     def test_a_ruling_the_matcher_does_not_read_covers_no_pattern(self):
         """`./docs/*.md` refuses `docs/a.md` at the bar: so its pattern too."""

@@ -445,17 +445,18 @@ def _kept_paths(value):
             owner_lines.scope_paths(_masked(value))]
 
 
-def _folded(text):
-    """Every letter in the one case `re.IGNORECASE` reads it in.
+def _odd_case(text):
+    """Does a name hold a letter the tree's matcher has two case rules for?
 
-    `str.lower` is not that rule: it turns the Turkish capital dotted I into two
-    characters and keeps the dotless one apart, and both match an `i`.
+    `decisions.in_scope` reads a glob with `re.IGNORECASE` and what lies beneath
+    a bare folder with `str.lower`; they differ on a few letters (the Turkish i,
+    the Greek final sigma, ligatures). The plain `i` of every name is read as
+    itself: a dotless twin of an ordinary file is the bar's to refuse.
     """
-    out = []
-    for char in str(text):
-        upper = char.upper()
-        out.append((upper if len(upper) == 1 else char).lower()[:1] or char)
-    return "".join(out)
+    return any(not char.isascii() and char not in "\u00df\u1e9e"
+               and not (len(char.lower()) == 1 and char.lower()
+                        == char.casefold() == char.upper().lower())
+               for char in text)
 
 
 def _spelling(name):
@@ -470,7 +471,7 @@ def _spelling(name):
     and put back; and a leading `*` is left exactly where it is.
     """
     import closure_scope
-    text = _folded(name if name is not None else "").replace("\\", "/")
+    text = str(name if name is not None else "").replace("\\", "/")
     if text.endswith("/") and text.rstrip("/"):
         return closure_scope._normal_path(text.rstrip("/")) + "/"
     return closure_scope._normal_path(text)
@@ -731,7 +732,8 @@ def _outside(register, ticket, names):
         return (None, [])
     ruled, _row = closure_scope.ruled_scope(register, None, ticket=ticket)
     # the ruling as the bar reads it: `./docs` covers nothing there, nor here
-    spelled = [_folded(one).replace("\\", "/").strip() for one in ruled]
+    spelled = [str(one).replace("\\", "/").strip().lower() for one in ruled]
+    even = [one for one, raw in zip(spelled, ruled) if not _odd_case(raw)]
     protected = _glob_machine([WORKFLOWS + "/**"]
                               + list(closure_scope._frozen_files()),
                               beneath=False)
@@ -739,14 +741,21 @@ def _outside(register, ticket, names):
     for one in patterns:
         text = _spelling(one)
         machine = _glob_machine(text, beneath=False)
-        example, decided = ((None, True) if text in spelled
-                            else _uncovered(machine, spelled))
+        if text in spelled:
+            example, decided = None, True
+        elif _odd_case(one):        # decided by its own spelling, or not at all
+            example, decided = None, any(
+                text.startswith(place.rstrip("*").rstrip("/") + "/")
+                for place in spelled if place.endswith("/**")
+                or not _is_pattern(place))
+        else:
+            example, decided = _uncovered(machine, even)
         beyond, met, walked = _outside_example(machine, protected)
         if example is None and not (decided and walked):
             return ((closure_scope.SCOPE_OUTSIDE,
                      "%s is too involved to compare with the ruled scope of %s, "
                      "so it does not start: name its files or folders more "
-                     "plainly" % (one, ticket)), contained)
+                     "plainly, or as the ruling spells them" % (one, ticket)), contained)
         if example is not None:
             return ((closure_scope.SCOPE_OUTSIDE,
                      "%s is outside the ruled scope of %s, so %s does not start"
