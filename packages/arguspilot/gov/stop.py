@@ -238,6 +238,10 @@ PEB_PARAMETERS = 0x20
 PARAMETERS_ENVIRONMENT = 0x80
 PARAMETERS_ENVIRONMENT_SIZE = 0x3F0
 WAIT_OBJECT_0 = 0
+#: A process Windows has only just started has no environment to read yet; it is
+#: asked again this often before it counts as one nobody could read.
+UNREAD_TRIES = 5
+UNREAD_WAIT_S = 0.1
 
 
 class Carried:
@@ -423,6 +427,11 @@ def carrying(session_ids, *, table=None, exempt=()):
         if not pid or pid in left_alone:
             continue
         answer = _carries(pid, wanted, kernel32, ntdll)
+        for _ in range(UNREAD_TRIES):
+            if answer != "unreadable":
+                break
+            time.sleep(UNREAD_WAIT_S)          # one just started answers soon
+            answer = _carries(pid, wanted, kernel32, ntdll)
         if answer == "skipped":
             continue
         if answer == "unreadable":
@@ -648,10 +657,10 @@ def read_tree(host, settled, watched, verdicts, table, passes=2,
                 facts.append({"kind": "descendant", "pid": child, "root": pid})
     if carried is not None:
         for identity in carried.found:
-            # the scan read each of these live; one that has exited since then
-            # is not carrying anything now, and only a proven-gone pid is dropped
-            if (running or lease_store._running)(identity.pid) is not False:
-                facts.append({"kind": "env_session", "pid": identity.pid})
+            # named even when it has exited since: it may have handed over to a
+            # child the scan could not see, so only a scan that found nobody is
+            # quiet, and the next pass takes another
+            facts.append({"kind": "env_session", "pid": identity.pid})
         if carried.unreadable:
             facts.append({"kind": "env_unreadable",
                           "count": carried.unreadable})

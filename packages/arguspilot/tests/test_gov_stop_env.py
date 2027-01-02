@@ -360,6 +360,36 @@ class Edges(Base):
         self.assertEqual(left, [born[0].pid],
                          "a child born after the scan was read as nothing left")
 
+    def test_one_just_started_is_asked_again(self):
+        proc = self.start("import time; time.sleep(60)")
+        real, asked = stop._carries, []
+
+        def slow(pid, *rest):
+            if int(pid) == proc.pid and len(asked) < 2:
+                asked.append(pid)
+                return "unreadable"
+            return real(pid, *rest)
+        stop._carries = slow
+        try:
+            answer = stop.carrying((SID,), table={proc.pid: 0})
+        finally:
+            stop._carries = real
+        self.assertEqual(([one.pid for one in answer.found], answer.unreadable),
+                         ([proc.pid], 0))
+
+    def test_one_that_exited_after_the_scan_is_not_quiet(self):
+        class Idle:
+            def __getattr__(self, name):
+                raise AttributeError(name)
+        gone = subprocess.Popen([sys.executable, "-c", "pass"])
+        found = ifc.ProcessIdentity(gone.pid, ifc.process_creation_time(gone.pid))
+        gone.wait(30)
+        facts = stop.read_tree(Idle(), (), {}, None, {},
+                               carried=stop.Carried((found,), 1))
+        self.assertEqual(facts, [{"kind": "env_session", "pid": gone.pid}],
+                         "a process that may have handed over to a child was "
+                         "read as nothing left")
+
     def test_the_name_is_read_in_any_case_and_the_value_as_written(self):
         entry = "kimi_code_session_id=%s"
         mine, other = (stop._ENV_PREFIX + SID.encode("utf-16-le"), SID.upper())
