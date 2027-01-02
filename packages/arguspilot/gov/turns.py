@@ -139,7 +139,7 @@ def scan(governor, report=None, at=None, unjudged=None):
         if not sid:
             continue
         try:
-            one = _one_turn(governor, lane, sid, at)
+            one = _one_turn(governor, lane, sid, at, report)
         except Exception as exc:               # noqa: BLE001 - one lane's fault
             body["turns"].append({"lane": lane, "state": "refused",
                                   "code": getattr(exc, "code", None)
@@ -156,7 +156,7 @@ def scan(governor, report=None, at=None, unjudged=None):
     return body
 
 
-def _one_turn(governor, lane, sid, at):
+def _one_turn(governor, lane, sid, at, report=None):
     """One session's last **ended** turn, scanned once (by turn id)."""
     host = governor.host
     record = host.session(sid)
@@ -180,6 +180,11 @@ def _one_turn(governor, lane, sid, at):
     # whatever its text (the empty-text branch used to write before this check)
     if _already_checked(governor, sid, turn_id):
         return None
+    # GOV-4: a turn a stop of this lane ended is the stop's own work, and the
+    # record keeps that mark (and the kind of stop it was): the wake settles the
+    # turn instead of telling the lane to go on, so the governor never undoes
+    # its own stop (GAP-1)
+    stopped = _stopped_by(governor, sid, turn)
     # a turn the provider failed is the retry rule's answer **before** any other
     # (GOV-3, RQ5-28): its growing wait in the same session, text or not,
     # dependency or not. The record carries the failure and the wake leaves it
@@ -198,6 +203,9 @@ def _one_turn(governor, lane, sid, at):
                 "claims": {}, "claims_state": "unknown",
                 "language": {"halt": False, "notice": None},
                 "state": "checked"}
+        if stopped:
+            body["stopped"] = stopped.get("event")
+            body["stopped_kind"] = stopped.get("kind")
         answer = lane_state(governor, lane, sid,
                             turn={"kind": "unreadable"}, at=at)
         if answer.get("held_by"):
@@ -238,6 +246,9 @@ def _one_turn(governor, lane, sid, at):
             "language": {"halt": bool(halted),
                          "notice": (rendered[:200] if halted else None)},
             "state": "checked"}
+    if stopped:
+        body["stopped"] = stopped.get("event")
+        body["stopped_kind"] = stopped.get("kind")
     # a turn the provider failed is answered by retry (one retry or a hold,
     # GOV-3): the record says so, and the turn sweep leaves it alone
     if failure:
@@ -267,6 +278,83 @@ def _one_turn(governor, lane, sid, at):
         body["effect"] = effect
     _record_turn(governor, sid, turn_id, body, at)
     return body
+
+
+def _outcome(turn):
+    """A turn's own outcome, in the host's words, lowercased (GOV-2, GOV-4).
+
+    The turn's own `outcome` is the host's word for how it ended; a turn that
+    carries none has its last step's, which the description holds for the same
+    three words (`completed`, `interrupted`, `failed`).
+    """
+    if not isinstance(turn, dict):
+        return ""
+    said = str(turn.get("outcome") or "").strip().lower()
+    if said:
+        return said
+    steps = [one for one in (turn.get("steps") or ()) if isinstance(one, dict)]
+    return str(steps[-1].get("outcome") or "").strip().lower() if steps else ""
+
+
+def _stopped_by(governor, sid, turn):
+    """The stop episode this turn's end belongs to, or None (GOV-4, B).
+
+    **A window, not an identity.** Whatever the sweep finds ended in a session a
+    cancel named, while that episode is open, is the stop's: an unreadable first
+    pass or a queued prompt that moved up changes nothing, and no turn or prompt
+    has to be matched. The window is the episode's own state and nothing else:
+    its end is written **after** this sweep (`gov/upkeep.py::settle_ends`), so
+    the tick that ends it is a tick this sweep runs inside the window (#3). A
+    turn first seen ended in a **later** tick is an ordinary one — except that a
+    cancel which **gave up** keeps the turn that was still running at its last
+    pass, and that one is read by identity.
+
+    A hold's stop owes the turn it cut one go-on (C), so it names that turn on
+    its own pass and is read by identity, as before.
+    """
+    import upkeep
+    found = upkeep.episodes(governor, sid)
+    for one in found:
+        if one.get("kind") != "cancel":
+            continue
+        if one.get("state") == "open":
+            return {"event": one.get("event"), "kind": "cancel"}
+        if one.get("state") == "given_up" and _was_named(one, sid, turn):
+            return {"event": one.get("event"), "kind": "cancel"}
+    if _outcome(turn) != "interrupted":
+        return None
+    for one in found:
+        if one.get("kind") == "hold" and _was_named(one, sid, turn):
+            return {"event": one.get("event"), "kind": "hold"}
+    return None
+
+
+def _was_named(point, sid, turn):
+    """Was this turn (or its prompt) the work the stop found running? (GOV-4)"""
+    named = [one for one in (point.get("active") or ())
+             if str(one.get("sid")) == str(sid)]
+    if not named:
+        return False
+    turn_id = str((turn or {}).get("turn_id") or "")
+    prompts = set(_turn_prompts(turn))
+    for one in named:
+        if one.get("turn") and turn_id and str(one["turn"]) == turn_id:
+            return True
+        if one.get("prompt") and str(one["prompt"]) in prompts:
+            return True
+    return False
+
+
+def _turn_prompts(turn):
+    """The prompt ids a turn was given, from the messages it carries (GOV-4)."""
+    out = set()
+    for item in (turn or {}).get("items") or ():
+        if not isinstance(item, dict):
+            continue
+        for one in item.get("prompt_ids") or ():
+            if one:
+                out.add(str(one))
+    return out
 
 
 def _record_turn(governor, sid, turn_id, body, at):
@@ -735,6 +823,8 @@ SELECT s.seq, s.id AS event_id, s.lane, s.streak,
        json_extract(e.payload, '$.effect.text') AS effect_text,
        json_extract(e.payload, '$.effect.why') AS effect_why,
        json_extract(e.payload, '$.held_by') AS held_by,
+       json_extract(e.payload, '$.stopped') AS stopped,
+       json_extract(e.payload, '$.stopped_kind') AS stopped_kind,
        json_extract(e.payload, '$.effect.dependencies') AS dependencies,
        json_extract(e.payload, '$.failure.class') AS failure_class
   FROM streaks s
@@ -775,6 +865,8 @@ def records(conn):
                     "held_by": row["held_by"],
                     "dependencies": row["dependencies"],
                     "failure": row["failure_class"],
+                    "stopped": row["stopped"],
+                    "stopped_kind": row["stopped_kind"],
                     "streak": int(row["streak"] or 0)})
     return out
 
@@ -814,6 +906,15 @@ def wake(governor, report=None, at=None):
       record (`effect: unreadable`);
     * every other ended turn - "go on", once (`turn:<sid>:<turn>`).
 
+    A turn a **stop of this lane ended** — ended in a session a cancel names
+    while that cancel was open or in the tick that ended it (`GOV-4`), or the
+    turn a hold's stop cut — sends no prompt at all: an operator's stop settles
+    its reason once and names it in `settled`, and a hold's stop records the one
+    go-on it owes, which the dispatch holds back until the owner releases the
+    hold (so a released hold's lane goes on exactly once). A turn that ended by
+    itself in an ordinary tick, and a turn a later hand interrupted after the
+    stop was over, are told to go on exactly as before.
+
     A turn with no record yet is **not** woken here: the scan runs before the
     dispatch, and a turn the scan has not seen gets nothing this tick. A record
     already answered — its reason id names a pending, used or held reason, for
@@ -836,6 +937,7 @@ def wake(governor, report=None, at=None):
         answered.setdefault(str(body["reason_id"]), set()).add(
             body.get("turn_id"))
     sent, held, paged, unreadable, named = [], [], [], [], []
+    settled = []
     deps_cache = {}
 
     def open_deps(sid):
@@ -852,6 +954,46 @@ def wake(governor, report=None, at=None):
         sid = one["sid"]
         reason_id = one["reason_id"] or one["event_id"]
         effect = one.get("effect") or "go_on"
+        if one.get("stopped"):
+            # GOV-4: **no effect** of a turn a stop of this lane ended sends a
+            # prompt — not the go-on, not a question's resume, not a
+            # dependency's, not a failed turn's retry (X-15's defect 1). What
+            # the stop owes the lane depends on what kind of stop it was.
+            kind = str(one.get("stopped_kind") or "")
+            if kind == "hold":
+                # a hold's stop owes the work back: the lane sends nothing while
+                # the hold stands, and one go-on for the turn it cut is sent
+                # when the owner releases it (X-15's defect 3)
+                owed = "turn:%s:%s" % (sid, one.get("turn_id"))
+                if owed in answered:
+                    continue
+                reasons.record(store, conn, lane, "turn_ended", owed, GO_ON,
+                               at=at,
+                               detail="the hold that stopped the lane cut this "
+                                      "turn off; the governor resumes it once")
+                settled.append({"lane": lane, "reason_id": owed,
+                                "turn": one.get("turn_id"),
+                                "stop": one.get("stopped"), "owed": True})
+                answered.setdefault(owed, set()).add(one.get("turn_id"))
+                continue
+            # an operator's stop leaves 0 tasks: the turn is settled by it,
+            # once and named, and never sent after it — and so is the provider
+            # retry the turn's own failure wrote, which carries its own reason
+            # id (B: no provider retry, whatever identity the reason has)
+            settle = [reason_id]
+            if one.get("failure"):
+                settle.append("provider:%s:%s" % (sid, one.get("turn_id")))
+            for one_id in settle:
+                if one_id in answered:
+                    continue
+                reasons.drop(store, conn, lane, one_id,
+                             "the stop of the lane ended this turn (%s)"
+                             % (one.get("stopped"),), at=at)
+                settled.append({"lane": lane, "reason_id": one_id,
+                                "turn": one.get("turn_id"),
+                                "stop": one.get("stopped")})
+                answered.setdefault(str(one_id), set()).add(one.get("turn_id"))
+            continue
         if one.get("failure"):
             # the provider's failure is retry's answer (one retry, then a hold):
             # it is the first rule, before any stall, question or go-on the
@@ -947,7 +1089,7 @@ def wake(governor, report=None, at=None):
     # every tick until it can be judged, and named here until then (BD-2)
     named.extend(_named_asks(governor, conn))
     return {"state": "swept", "sent": sent, "held": held,
-            "unreadable": unreadable, "named": named,
+            "unreadable": unreadable, "named": named, "settled": settled,
             "paged": [one for one in paged if one]}
 
 

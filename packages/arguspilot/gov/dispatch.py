@@ -625,6 +625,9 @@ def tick(governor, report, comparison, at=None):
         body["lanes"] = _views(governor)
         body["state"] = "no_targets"
         return body
+    # LED-4 before the catalog: a crashed write is settled whatever the catalog
+    # answers, so the two `no_roster` returns below cannot withhold it
+    body["settled_writes"] = _settle_writes(governor, report)
     ok, models = _guarded("roster", lambda: list(governor.config.get("roster")
                                                 or roster()))
     if not ok:
@@ -703,6 +706,16 @@ def tick(governor, report, comparison, at=None):
                            governor.store(), conn, governor.code_host,
                            repo=target.repo, base_ref=target.base_ref, at=stamp)
         body["red_main"].append(red if ok else red.as_dict())
+        if ok and red.get("state") == "red":
+            # GOV-7: no lane can start on this ticket (it is the ledger's alone,
+            # with no approved plan), so the owner is told once per head
+            page_condition(governor, report, "red_main",
+                           [("ticket", red["ticket"])],
+                           "The main branch is red: %d required check(s) failed "
+                           "on its newest commit (%s). The governor cannot start "
+                           "a repair by itself: that needs a ticket with an "
+                           "approved plan."
+                           % (len(red["failed"]), red["ticket"]), stamp)
     cache = {"children": children}
     board = _board(governor, report, stamp)
     body["readiness"] = board
@@ -710,8 +723,6 @@ def tick(governor, report, comparison, at=None):
     settings = _settings(governor, report, stamp)
     body["settings"] = settings
     cache["settings"] = settings
-    settled_writes = _settle_writes(governor, report)
-    body["settled_writes"] = settled_writes
     if board is not None and wiring.no_ready_work(board):
         # TRK-1: no ready work is BLOCKED, named, and paged once for this board;
         # the loop below still answers each target with its own reason, so no
@@ -1243,6 +1254,27 @@ def _one_target(governor, target, views, active_holds, stamp, models=None,
     if not ok:
         return {"target": target.key, "state": "refused", "code": plan.code,
                 "detail": "the plan gate failed: %s" % plan.detail}
+    # AUT-4#2 (R11, 5.1 #24): the paths the item's accepted plan declares, asked
+    # here -- after the cheap gates above (the lane view, the cap, holds, the
+    # seat) and on the plan gate's own read, so an item that cannot start costs
+    # no read of the plan home and a plan home is read once per item per tick
+    ok, declared = _guarded("declared %s" % target.key,
+                            scope_gate.check_declared, governor, target, plan,
+                            report=report, at=stamp)
+    if not ok:
+        # READ7-B: a gate that could not answer this tick is not a cure for what
+        # it paged at the last tick -- its conditions stay open
+        import pages as pages_module
+        for one in pages_module.open_conditions(
+                governor.store().connection(), part=("target", target.key)):
+            if report is not None and one["entity"] \
+                    not in report.conditions_blind:
+                report.conditions_blind.append(one["entity"])
+        return {"target": target.key, "state": "refused", "code": declared.code,
+                "detail": "the scope gate could not answer: %s"
+                          % declared.detail}
+    if declared is not None:
+        return declared
     ok, _round = _guarded("council %s" % target.key, _council_round, governor,
                           target, plan)
     if not ok:
@@ -1270,6 +1302,32 @@ def _one_target(governor, target, views, active_holds, stamp, models=None,
     if view.state == lane_view.IDLE:
         return _wake_with_reason(governor, target, view, stamp, model=model,
                                  plan=plan.get("digest"))
+    import upkeep
+    # read now, not from the tick's first snapshot: the owner may have placed
+    # the hold while this tick read the board
+    ok, standing = _guarded(
+        "stop %s" % target.key, lambda: hold_eval.gating(
+            hold_eval.active(governor.register()), action=upkeep.STOP_ACTION))
+    ok, cancelled = (_guarded("stop %s" % target.key, upkeep.cancelled_start,
+                              governor, target) if ok else (ok, standing))
+    if not ok:
+        return {"target": target.key, "state": "refused",
+                "code": cancelled.code,
+                "detail": "the stop of this lane cannot be read, so nothing "
+                          "starts: %s" % cancelled.detail}
+    if cancelled is not None:
+        return {"target": target.key, "state": "held", "lane": target.lane,
+                "why": cancelled, "code": ifc.POLICY_REFUSED,
+                "detail": cancelled}
+    if standing is not None:
+        # GOV-4 (#4): a hold that covers the stop covers a START — no session is
+        # created and no first prompt is sent, and the target is named as held.
+        # A wake asks the same two facts in `_stop_now`, before it sends (A).
+        why = ("the hold %s on the stop action still stands, so no session is "
+               "created and no first prompt is sent"
+               % (getattr(standing, "hold_id", ""),))
+        return {"target": target.key, "state": "held", "lane": target.lane,
+                "why": why, "code": ifc.POLICY_REFUSED, "detail": why}
     return _start_new(governor, target, stamp, model=model,
                       plan=plan.get("digest"))
 
@@ -1832,6 +1890,38 @@ def first_reason(governor, lane, sid, at=None):
     return "first:%s" % sid
 
 
+def _stop_now(governor, sid):
+    """`(points, why)`: this lane's stop episodes, and why nothing may be sent now.
+
+    Two facts about **now**, never the newest stop row (GOV-4, A):
+
+    * does a standing hold of the register cover this lane's stop — whatever
+      other stop rows exist? Then nothing is sent and nothing consumed;
+    * is a **cancel** episode that names this session still open (neither
+      closed nor given up)? Then nothing is sent and nothing consumed either,
+      and what the owner writes meanwhile waits and goes out once after it.
+
+    `points` is every episode that named the session, each with its own newest
+    row and its own beginning (`gov/upkeep.py::episodes`); what a cancel settles
+    is asked of them by `gov/upkeep.py::drop_settled`.
+    """
+    import hold_eval
+    import upkeep
+    points = upkeep.episodes(governor, sid)
+    standing = hold_eval.gating(hold_eval.active(governor.register()),
+                                action=upkeep.STOP_ACTION)
+    if standing is not None:
+        return points, ("the hold %s on the stop action still stands, so "
+                        "nothing is sent to this lane"
+                        % (getattr(standing, "hold_id", ""),))
+    for one in points:
+        if one.get("kind") == "cancel" and one.get("state") == "open":
+            return points, ("the cancel %s of this lane is still open, so "
+                            "nothing is sent until it ends"
+                            % (one.get("episode"),))
+    return points, None
+
+
 def _wake_with_reason(governor, target, view, stamp, model=None, plan=None):
     """An idle lane is prompted only with a recorded reason (W6, N9).
 
@@ -1885,6 +1975,45 @@ def _wake_with_reason(governor, target, view, stamp, model=None, plan=None):
         # quiet here (X1): the reason carries the start's own prompt id
         first_reason(governor, target.lane, view.session_id, at=stamp)
         waiting = reasons.due(conn, target.lane, stamp)
+    # GOV-4: a stop leaves 0 tasks. Two facts about **now** are asked before
+    # anything is sent (A): a standing hold of the register that covers this
+    # lane's stop, whatever other stop rows exist, and a cancel of this lane
+    # that is still open. While either stands nothing is sent and nothing is
+    # consumed — what the owner writes meanwhile waits and goes out once after
+    # it. What the cancel settled was settled by the stop itself, at its own
+    # pass (#5), so the reasons read here are already the ones that survive it,
+    # and a hold settles nothing (C: its work goes out once on release).
+    ok, read = _guarded("stop %s" % target.lane, _stop_now, governor,
+                        view.session_id)
+    if not ok:
+        return {"target": target.key, "state": "refused", "code": read.code,
+                "detail": "the stop of this lane cannot be read, so nothing "
+                          "is sent after it: %s" % read.detail}
+    points, held_now = read
+    if held_now:
+        # the hold that stops this lane still stands, or its cancel is still
+        # open: nothing is sent and nothing consumed (the reason waits)
+        return {"target": target.key, "state": "held", "lane": target.lane,
+                "session_id": view.session_id, "reason_id": None,
+                "why": held_now, "code": ifc.POLICY_REFUSED,
+                "detail": held_now}
+    import upkeep
+    cancels = [one for one in points if one.get("kind") == "cancel"]
+    if cancels:
+        # what a cancel settles was dropped at its own pass (the stop's own
+        # rule, in every lane it named); a reason this lane's input read has
+        # just made cannot have been there then, so the lane about to be woken
+        # asks the same rule again for itself
+        ok, dropped = _guarded("settle %s" % target.lane, upkeep.drop_settled,
+                               governor, [target.lane], cancels, stamp)
+        if not ok:
+            return {"target": target.key, "state": "refused",
+                    "code": dropped.code,
+                    "detail": "what the stop settled cannot be read: %s"
+                              % dropped.detail}
+        waiting = [one for one in waiting
+                   if one.get("reason_id") not in
+                   {row["reason_id"] for row in dropped}]
     if not waiting:
         return {"target": target.key, "state": "no_start", "lane": target.lane,
                 "reason_id": None,

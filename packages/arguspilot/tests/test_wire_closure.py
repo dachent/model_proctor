@@ -73,7 +73,9 @@ class DoneDrift(GovCase):
         self.assertIn("closed_not_on_tracker", kinds, report.closure_drift)
 
     def test_a_ticket_the_tracker_does_not_hold_is_named_not_fine(self):
-        report = self.tick(self.governor())
+        governor = self.governor()
+        governor._raw_tracker.tickets.pop(TICKET)
+        report = self.tick(governor)
         rows = report.closure_drift["rows"]
         named = [one for one in rows if one["kind"] == "unreadable"]
         self.assertTrue(named, rows)

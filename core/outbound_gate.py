@@ -833,7 +833,13 @@ class GatedCodeHost:
               "first_commit_with_path",
               # LED-4#0: an adoption asks which account these writes go as; a
               # read of the platform, forwarded as the others
-              "principal_account")
+              "principal_account",
+              # MRG-3: the bar's own merged-side read (a merge made outside the
+              # train). It was not on this list, so the hook's call raised
+              # AttributeError inside the gate and every outside-train merge was
+              # read as "the merged side cannot be read": a read, forwarded as
+              # the rest are, and no write is reachable by it
+              "merged_into")
 
     def __init__(self, inner, gate):
         self._inner = inner

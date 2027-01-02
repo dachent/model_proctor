@@ -1082,9 +1082,12 @@ class SessionHost:
         sid = _text(sid, "cancel", "a session")
         inst = self._instance(instance)
         self._guard_row(inst, sid)
-        body = {"include_background": True}
-        if agent is not None:
-            body["agent_id"] = _text(agent, "cancel", "an agent")
+        # SES-1: the cancel names the agent whose work it ends. The governor reads
+        # a session's turns by the row's own agent, or by the host's default when
+        # the row records none, so the cancel names that same agent -- a cancel
+        # that names none is the whole session's, every agent of it.
+        body = {"include_background": True,
+                "agent_id": _text(agent or DEFAULT_AGENT, "cancel", "an agent")}
         try:
             data = self._call("cancel", inst, body=body, sid=sid, bearer=bearer)
         except SessionHostRefused as exc:

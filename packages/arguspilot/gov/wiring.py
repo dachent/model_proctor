@@ -390,7 +390,10 @@ class Project(object):
         binding = plan_publish.dispatchable(
             conn, self.governor.tracker, ticket, store=store)
         return {"ok": True, "digest": binding.digest, "locator": binding.locator,
-                "version": binding.version}
+                "version": binding.version,
+                # the text this answer was read from: the scope gate's declared
+                # paths are judged on it, never on a second read (AUT-4#2)
+                "body": getattr(binding, "body", None)}
 
     def record_start_plan(self, run_id, ticket, plan, at=None):
         """The run's start event names the plan digest it started on (PLN-5).

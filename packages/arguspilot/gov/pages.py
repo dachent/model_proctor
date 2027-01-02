@@ -10,8 +10,12 @@ rules this module holds:
     posted the key is looked up in the ledger **and** in the spill file, so a
     governor restarted for ever still posts one page; when the condition clears
     and comes back, its occurrence number moves and the page is new;
-  * **no path, no id, no free text in a body.** The text is a constant per
-    condition plus the code from the closed list;
+  * **no path, no exception's text, no command line in a body.** The text is a
+    constant per condition plus the code from the closed list and the facts the
+    condition names — a session's id, its activity, the number of queued
+    prompts, a process's pid — never a failure's own sentence, a stack text, a
+    path or a command line; a body that could grow with what stands is capped and
+    counts what it left out (`gov/upkeep.py`).
   * **the store that cannot be read has its own path.** The page for a store of
     another schema version goes through the *raw* tracker and the outbound scan
     (the incident gate reads that store, so it cannot answer); it is the one
@@ -450,6 +454,31 @@ def posted(conn, key):
     except ValueError:
         payload = {}
     return Page(key, payload.get("ticket", ""), "delivered",
+                payload.get("comment_id", ""), payload.get("remote_id", ""),
+                payload.get("at", ""), True)
+
+
+def posted_any(conn, code, digest):
+    """The page **any** occurrence of this condition has in the ledger, or None.
+
+    `posted` asks for one occurrence's key. A condition that closed and came
+    back stands at its next occurrence (`key_for`), and the receipt under that
+    key is the same condition's page: a reader that asks only for the first
+    occurrence's key reads a delivered page as undelivered for ever.
+    """
+    _text(code, "posted_any", "code")
+    _text(digest, "posted_any", "digest")
+    head = "page:%s%s:%s" % (KEY_PREFIX, code, digest[:16])
+    row = conn.execute(
+        "SELECT entity_id, payload FROM events WHERE id >= ? AND id < ? "
+        "ORDER BY id LIMIT 1", (head, head + ";")).fetchone()
+    if row is None:
+        return None
+    try:
+        payload = json.loads(row["payload"] or "{}")
+    except ValueError:
+        payload = {}
+    return Page(row["entity_id"], payload.get("ticket", ""), "delivered",
                 payload.get("comment_id", ""), payload.get("remote_id", ""),
                 payload.get("at", ""), True)
 
