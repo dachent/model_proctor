@@ -300,25 +300,24 @@ def _stopped_by(governor, sid, turn, report=None):
     """The stop episode this turn's end belongs to, or None (GOV-4, B).
 
     **A window, not an identity.** Whatever the sweep finds ended in a session a
-    cancel named, while that episode is open or in the very tick that ends it,
-    is the stop's: an unreadable first pass or a queued prompt that moved up
-    changes nothing, and no turn or prompt has to be matched. A turn first seen
-    ended in a **later** tick is an ordinary one — except that a cancel which
-    **gave up** keeps the turn that was still running at its last pass, and that
-    one is read by identity.
+    cancel named, while that episode is open, is the stop's: an unreadable first
+    pass or a queued prompt that moved up changes nothing, and no turn or prompt
+    has to be matched. The window is the episode's own state and nothing else:
+    its end is written **after** this sweep (`gov/upkeep.py::settle_ends`), so
+    the tick that ends it is a tick this sweep runs inside the window (#3). A
+    turn first seen ended in a **later** tick is an ordinary one — except that a
+    cancel which **gave up** keeps the turn that was still running at its last
+    pass, and that one is read by identity.
 
     A hold's stop owes the turn it cut one go-on (C), so it names that turn on
     its own pass and is read by identity, as before.
     """
     import upkeep
-    ended = {(one.get("scope"), one.get("episode") or "")
-             for one in (getattr(report, "stop_ends", None) or ())}
     found = upkeep.episodes(governor, sid)
     for one in found:
         if one.get("kind") != "cancel":
             continue
-        if one.get("state") == "open" or (
-                one.get("scope"), one.get("episode")) in ended:
+        if one.get("state") == "open":
             return {"event": one.get("event"), "kind": "cancel"}
         if one.get("state") == "given_up" and _was_named(one, sid, turn):
             return {"event": one.get("event"), "kind": "cancel"}

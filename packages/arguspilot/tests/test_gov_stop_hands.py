@@ -42,11 +42,13 @@ from gov_kit import GovCase  # noqa: E402,F401 - the counter reads a base by nam
 
 import interfaces as ifc  # noqa: E402
 import reasons  # noqa: E402
+import test_gov_stop_settles_r1 as r1  # noqa: E402
 import test_gov_stop_stands as stands  # noqa: E402
 
 LANE = stands.LANE
 SID = stands.SID
 TICKET = stands.TICKET
+CHILD_LANE = r1.CHILD_LANE
 
 
 class Base(stands.Base):
@@ -162,6 +164,218 @@ class Named(Base):
                          sorted([sid, child]),
                          "the row that closed the episode forgot what it "
                          "named: %s" % (row,))
+
+
+#: The child of the crash node: it ticks the store until the moment a cancel's
+#: **end** is written, makes that write, and dies with exit 37 on the next line.
+#: Its argv: the tests folder, the dump of the fixture, and where its own host
+#: state is left for the second process.
+CRASH_CHILD = '''
+import json
+import os
+import sys
+import time
+
+sys.path.insert(0, sys.argv[1])
+import gov_kit                                    # the tree's modules, on the path
+import gov
+import tick
+import upkeep
+
+fixture = json.loads(open(sys.argv[2], encoding="utf-8").read())
+after = sys.argv[3]
+os.environ["BVH_PATH_WT"] = fixture["wt"]
+original = upkeep._stop_event
+
+
+def wrote_then_died(governor, scope, at, body, suffix):
+    ident = original(governor, scope, at, body, suffix)
+    if isinstance(body, dict) and body.get("state") == "closed":
+        fake = governor.host.fake
+        with open(after, "w", encoding="utf-8") as out:
+            json.dump({"sessions": fake.sessions, "seq": fake._seq,
+                       "pid": os.getpid()}, out)
+        sys.stdout.write("DIED after the store's write %s\\n" % (ident,))
+        sys.stdout.flush()
+        os._exit(37)
+    return ident
+
+
+upkeep._stop_event = wrote_then_died
+gov.register("seats", lambda target, *, models=None, lock=None, observed=None: {
+    "ok": True, "model": (models or ["fake/one"])[0], "state": "passed",
+    "reason": "the crash node's stand-in",
+    "lock": "checked" if lock is not None else "none",
+    "observed": bool(observed)})
+governor = tick.Governor(fixture["config"])
+governor.host.fake.sessions.update(fixture["sessions"])
+governor.host.fake._seq = fixture["seq"]
+gov_kit.GovCase._settings_present(governor._raw_tracker,
+                                  fixture["config"]["project"],
+                                  governor._raw_code_host)
+deadline = time.monotonic() + 120.0
+while time.monotonic() < deadline:
+    governor.run_tick()
+    time.sleep(2.1)
+sys.stdout.write("NO DEATH\\n")
+sys.stdout.flush()
+os._exit(3)
+'''
+
+
+class Restart(Base):
+    """Defect 3: the end is written after the sweep, so a restart sends nothing."""
+
+    def test_a_death_right_after_the_end_is_written_sends_nothing_again(self):
+        """A real process dies at the closing write; a second process reads on.
+
+        The cancel's end and the turn it ended are one question: a governor that
+        dies between them leaves a store whose episode is over and whose turn
+        was never swept, and the next process reads that turn as news. The death
+        here is a real exit (status 37) immediately after the row is written.
+        """
+        import os
+        import subprocess
+        governor = self.governor()
+        sid = self.lane_with_a_queue(governor, queued=False)
+        turn = self.turn_id(governor, sid)
+        self.cancel(governor)
+        fixture = self.roots.tmp / "the-fixture.json"
+        after = self.roots.tmp / "the-organs.json"
+        fixture.write_text(json.dumps(
+            {"config": governor.config, "wt": str(self.wt),
+             "sessions": governor.host.fake.sessions,
+             "seq": governor.host.fake._seq}), encoding="utf-8")
+        script = self.roots.tmp / "die_after_the_end.py"
+        script.write_text(CRASH_CHILD, encoding="utf-8")
+        governor.close()                       # the store belongs to the child now
+        done = subprocess.run(
+            gov_kit.governor_start(script, [str(_HERE), str(fixture), str(after)]),
+            capture_output=True, text=True, timeout=300,
+            env=gov_kit.child_env(temp=self.roots.tmp), cwd=str(gov_kit.REPO))
+        self.assertEqual(done.returncode, 37,
+                         "the child did not die at the closing write: %s%s"
+                         % (done.stdout[-800:], done.stderr[-800:]))
+        self.assertIn("DIED after the store's write", done.stdout)
+        organs = json.loads(after.read_text(encoding="utf-8"))
+        self.assertNotEqual(organs["pid"], os.getpid(),
+                            "the death was not a process of its own")
+        reason_id = "turn:%s:%s" % (sid, turn)
+        self.assertEqual(self.episode("cancel:stop-1").get("state"), "closed",
+                         "the fixture's end was not written before the death: %s"
+                         % (self.episode("cancel:stop-1"),))
+        rows = [one for one in self.reason_rows(reason_id)
+                if one.get("state") == reasons.DROPPED]
+        self.assertEqual(len(rows), 1,
+                         "the end was written before the turn it ended was "
+                         "swept and settled: %s" % (self.reason_rows(reason_id),))
+        # the second process: the same store, the same host sessions
+        fresh = self.governor()
+        fresh.host.fake.sessions.update(organs["sessions"])
+        fresh.host.fake._seq = organs["seq"]
+        arrived = len(fresh.host.fake.requests)
+        self.tick(fresh)
+        self.tick(fresh)
+        sent = self.prompts(fresh, sid, arrived)
+        self.assertEqual(sent, [],
+                         "the second process sent the turn its own stop ended: "
+                         "%s" % ([one.get("path") for one in sent],))
+        rows = [one for one in self.reason_rows(reason_id)
+                if one.get("state") == reasons.DROPPED]
+        self.assertEqual(len(rows), 1,
+                         "the turn the stop ended was settled twice: %s"
+                         % (self.reason_rows(reason_id),))
+        self.assertEqual(self.episode("cancel:stop-1").get("state"), "closed",
+                         self.episode("cancel:stop-1"))
+
+
+class Start(Base):
+    """Defect 4: a standing hold that covers the stop covers a START."""
+
+    def test_no_session_is_created_and_no_first_prompt_sent_under_the_hold(self):
+        """A start is a send: the hold withholds it, and the release is one start.
+
+        The owner's register holds the action `stop` before the governor's first
+        tick of a configured target. The start path asks the hold on `dispatch`
+        and the stop path asks the hold on `stop`; the start itself asked
+        neither, so a session was created and its order sent while the owner had
+        said nothing runs.
+        """
+        import dispatch as dispatch_module
+        governor = self.governor()                 # a target with no session
+        register, hold = self.hold_on_stop(governor)
+        arrived = len(governor.host.fake.requests)
+        report = self.tick(governor)
+        self.assertEqual(governor.host.fake.sessions, {},
+                         "a session was created under the standing hold: %s"
+                         % ({}, ))
+        sent = [one for one in governor.host.fake.requests[arrived:]
+                if one.get("route") == "prompt"]
+        self.assertEqual(sent, [],
+                         "a prompt was sent under the standing hold: %s"
+                         % ([one.get("path") for one in sent],))
+        named = [one for one in ((report.dispatch or {}).get("no_start") or ())
+                 if one.get("state") == "held" and one.get("lane") == LANE]
+        self.assertEqual(len(named), 1,
+                         "the target the hold covers is not named as held: %s"
+                         % (report.dispatch,))
+        self.release(register, hold)                # the owner lets it go
+        self.tick(governor)
+        self.assertEqual(len(governor.host.fake.sessions), 1,
+                         "the released hold did not start the lane once: %s"
+                         % (sorted(governor.host.fake.sessions),))
+        sid = next(iter(governor.host.fake.sessions))
+        sent = [one for one in governor.host.fake.requests[arrived:]
+                if one.get("route") == "prompt"]
+        self.assertEqual(len(sent), 1,
+                         "the released hold sent the first prompt %d times: %s"
+                         % (len(sent), [one.get("path") for one in sent]))
+        self.assertIn(dispatch_module.first_prompt_id(sid),
+                      str(sent[0].get("path")),
+                      "the prompt of the one start is not the lane's first: %s"
+                      % (sent[0].get("path"),))
+        self.tick(governor)
+        sent = [one for one in governor.host.fake.requests[arrived:]
+                if one.get("route") == "prompt"]
+        self.assertEqual(len(sent), 1,
+                         "the lane started more than once: %s"
+                         % ([one.get("path") for one in sent],))
+
+
+class Drop(Base):
+    """Defect 5: the stop drops what it settles, in every lane it named."""
+
+    def test_a_cancel_of_a_lane_that_is_no_target_drops_its_older_work(self):
+        """The child's own cancel settles the child's work before it — at once.
+
+        The child is no dispatch target and the parent's lane is busy, so no
+        dispatch ever reaches it: what its cancel settles has to be settled by
+        the stop, at the cancel's pass, or it waits for a wake that never comes.
+        """
+        governor = self.governor()                 # the parent's lane is a target
+        sid = self.lane_with_a_queue(governor)     # the parent's turn runs
+        child = self.child_session(governor, parent=sid)
+        cut = governor.host.fake.finish(child, "completed")
+        self.tick(governor)                        # the child's go-on is recorded
+        reason_id = "turn:%s:%s" % (child, cut["turn_id"])
+        self.assertEqual(self.reason_state(reason_id).get("state"),
+                         reasons.PENDING,
+                         "the fixture's child work is not waiting: %s"
+                         % (self.reason_state(reason_id),))
+        arrived = len(governor.host.fake.requests)
+        self.cancel(governor, lane=CHILD_LANE, request_id="child-alone")
+        self.tick(governor)
+        row = self.episode("cancel:child-alone", scope=CHILD_LANE)
+        self.assertIn(child, row.get("sessions_named") or (),
+                      "the cancel did not name the child: %s" % (row,))
+        self.assertEqual(self.reason_state(reason_id).get("state"),
+                         reasons.DROPPED,
+                         "the child's work before its own cancel survived it: %s"
+                         % (self.reason_state(reason_id),))
+        self.assertEqual(self.prompts(governor, child, arrived), [],
+                         "the stopped child was prompted: %s"
+                         % ([one.get("path") for one in
+                             self.prompts(governor, child, arrived)],))
 
 
 if __name__ == "__main__":

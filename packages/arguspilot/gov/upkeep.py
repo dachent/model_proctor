@@ -367,14 +367,6 @@ def _watched(conn, sessions, named):
     return list(sessions) + rows
 
 
-def _ended(report, scope, body):
-    """This tick's own note that an episode ended now (the sweep's window, B)."""
-    ends = getattr(report, "stop_ends", None)
-    if isinstance(ends, list):
-        ends.append({"scope": scope,
-                     "episode": body.get("episode") or ""})
-
-
 def stop_lane(governor, scope, at=None, why="", report=None, episode=None,
               passes=1):
     """One pass of a stop that goes on; the answer is what that pass proved.
@@ -486,7 +478,7 @@ def stop_lane(governor, scope, at=None, why="", report=None, episode=None,
                     if isinstance(one, dict)
                     and (one.get("sid"), one.get("prompt_id")) not in this_pass] \
             + [one for one in refusals if isinstance(one, dict)]
-    body = {"state": "closed" if quiet else "open", "scope": scope,
+    body = {"state": "open", "scope": scope,
             "why": why, "episode": episode, "passes": passes_done,
             "stepped": step, "sessions_named": [x["sid"] for x in sessions],
             "aborted": [_plain(one) for one in aborted],
@@ -503,18 +495,59 @@ def stop_lane(governor, scope, at=None, why="", report=None, episode=None,
             "abort_refusals": [_plain(one) for one in refusals],
             "failures": failures,
             "proven": _proven(one)}
-    if quiet:
+    if quiet and not episode.startswith("cancel:"):
+        body["state"] = "closed"
         body["event"] = _stop_event(governor, scope, at, body, "closed")
-        _ended(report, scope, body)
         return body
-    if passes_done >= STOP_LIMIT:
+    if not quiet and passes_done >= STOP_LIMIT:
         body["state"] = "given_up"
         body["event"] = _stop_event(governor, scope, at, body, "given_up")
-        _ended(report, scope, body)
         return _page_unproven(governor, scope, body, at, report)
+    # a cancel that reads back quiet keeps its episode **open** and carries the
+    # proof on the row: the turns of its sessions are swept and settled while it
+    # is still open, and `settle_ends` writes the end after that (GOV-4, #3)
     body["event"] = _stop_event(governor, scope, at, body,
                                 "p%s" % passes_done)
     return body
+
+
+def settle_ends(governor, report=None, at=None):
+    """The end of a cancel, written after its turns were swept and settled.
+
+    GOV-4 (#3): a pass that reads back quiet leaves the episode open with its
+    proof on the row; the tick's turn sweep then settles every reason the
+    cancel's window covers while the window is still open, and this writes the
+    end. A governor that dies anywhere before this line finds the episode open
+    and repeats the pass; one that dies after it finds nothing to send.
+    """
+    import json
+    at = at or governor.now()
+    conn = governor.store().connection()
+    latest = {}
+    for row in conn.execute(
+            "SELECT entity_id, payload FROM events WHERE entity_type=? "
+            "ORDER BY seq", (STOP_ENTITY,)).fetchall():
+        try:
+            body = json.loads(row["payload"] or "{}")
+        except ValueError:
+            continue
+        if isinstance(body, dict):
+            latest[(row["entity_id"], str(body.get("episode") or ""))] = body
+    ended = []
+    for (scope, _episode), body in sorted(latest.items()):
+        if body.get("state") != "open" \
+                or not (body.get("proven") or {}).get("quiet"):
+            continue
+        closed = dict(body, state="closed")
+        closed.pop("skipped", None)
+        closed["event"] = _stop_event(governor, scope, at, closed, "closed")
+        ended.append(scope)
+        stops = getattr(report, "stops", None)
+        if isinstance(stops, dict):
+            if scope in (stops.get("still_open") or ()):
+                stops["still_open"].remove(scope)
+            stops.setdefault("closed", []).append(scope)
+    return ended
 
 
 #: A page's text is a fixed length at most: a tracker is not a log, and its body
