@@ -163,7 +163,7 @@ def release(handle):
     kernel32.CloseHandle(wintypes.HANDLE(int(handle)))
 
 
-def end(identity, *, creation_time=None, running=None):
+def end(identity, *, creation_time=None, running=None, tree=True):
     """End one recorded process and its recorded tree; True when it is gone.
 
     Only a process whose pid **and** creation time are the recorded ones is
@@ -183,6 +183,8 @@ def end(identity, *, creation_time=None, running=None):
     recorded — a child is not a process anybody recorded one by one, and the
     plan's stop of a tree ends it whole. The answer is read back, so a kill that
     did not land is never reported as one; a process already gone is `True`.
+    `tree=False` ends the process alone: one found by the session id it carries
+    says nothing of its children, and a child of this session carries the id too.
     """
     if not isinstance(identity, ifc.ProcessIdentity):
         return None
@@ -205,8 +207,8 @@ def end(identity, *, creation_time=None, running=None):
             return True
         try:
             if os.name == "nt":
-                subprocess.run(["taskkill", "/F", "/T", "/PID",
-                                str(identity.pid)],
+                subprocess.run(["taskkill", "/F", *(["/T"] if tree else []),
+                                "/PID", str(identity.pid)],
                                capture_output=True, text=True, timeout=60)
             else:
                 os.kill(identity.pid, 9)
@@ -314,7 +316,8 @@ def _entries(raw):
 def _carries(pid, wanted, kernel32, ntdll):
     """Is one of `wanted` an entry of this process's environment?
 
-    `"yes"`/`"no"` for a process that answered, `"skipped"` for one that cannot
+    Its `ProcessIdentity` or `"no"` for a process that answered (the creation
+    time read under the handle that pins the number), `"skipped"` for one that cannot
     be opened (another login's, protected) or that exited while it was read, and
     `"unreadable"` for one this login owns whose block did not come back. The
     comparison is over bytes and its answer is a word: the block it read is not
@@ -354,7 +357,13 @@ def _carries(pid, wanted, kernel32, ntdll):
         raw = _read(handle, block, min(size, ENV_MAX), kernel32)
         if raw is None:
             return unread()
-        return "yes" if any(one in wanted for one in _entries(raw)) else "no"
+        for one in _entries(raw):
+            # Windows takes a variable's name in any case, its value as written
+            size = len(_ENV_PREFIX)
+            if (one[size:] and one[:size].upper() == _ENV_PREFIX
+                    and _ENV_PREFIX + one[size:] in wanted):
+                return ifc.ProcessIdentity(pid, ifc.process_creation_time(pid))
+        return "no"
     finally:
         kernel32.CloseHandle(handle)
 
@@ -420,9 +429,8 @@ def carrying(session_ids, *, table=None, exempt=()):
             unreadable += 1
             continue
         read += 1
-        if answer == "yes":
-            found.append(ifc.ProcessIdentity(pid,
-                                             ifc.process_creation_time(pid)))
+        if answer != "no":
+            found.append(answer)
     return Carried(found, read, unreadable)
 
 
@@ -844,21 +852,20 @@ def stop(host, sessions, *, observed=(), kill_started=None, wait=None,
             wait(wait_seconds)
         else:
             time.sleep(wait_seconds)
-        # one table a pass, for the scan and the read-back both (`read_tree`
-        # names an unreadable one itself)
+        # what a pass ends, and then a second table and scan for the read-back:
+        # a process can start a child and exit between a table and its reading,
+        # and only a scan taken after that says nothing is left (`read_tree`
+        # names an unreadable table itself)
         table = lease_store._process_table()
+        if table is not None:
+            for identity in carrying(settled, table=table, exempt=exempt).found:
+                if ending and end(identity, creation_time=creation_time,
+                                  running=running, tree=False) is True:
+                    ended.append(identity.as_dict())
+            table = lease_store._process_table()
         carried = None
         if table is not None:
             carried = carrying(settled, table=table, exempt=exempt)
-            if ending and carried.found:
-                left = []
-                for identity in carried.found:
-                    if end(identity, creation_time=creation_time,
-                           running=running) is True:
-                        ended.append(identity.as_dict())
-                    else:
-                        left.append(identity)
-                carried = Carried(left, carried.read, carried.unreadable)
         facts = read_tree(host, settled, watched, verdicts, table,
                           creation_time=creation_time, running=running,
                           carried=carried)

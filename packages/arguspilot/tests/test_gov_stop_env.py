@@ -46,7 +46,9 @@ import interfaces as ifc  # noqa: E402
 import stop  # noqa: E402
 
 LANE = "s7a/lane-a"
-SID = "session_stop"
+#: one per test process: a stop reads the whole machine, and two runs of this
+#: file side by side must not end each other's helpers
+SID = "session_stop_%d" % os.getpid()
 ELSEWHERE = "session_elsewhere"
 #: The leaf the family leaves behind: it writes its own pid and outlives the
 #: shell that started it.
@@ -166,7 +168,8 @@ class Base(GovCase):
 class SessionWork(Base):
     def test_the_session_s_own_work_is_named_then_ended_by_its_id(self):
         governor = self.governor()
-        sid = self.lane_with_a_queue(governor, queued=False)
+        sid = self.lane_with_a_queue(governor, sid=SID,
+                                     queued=False)
         # the session itself is quiet: this is about the process, not the turn
         governor.host.fake.finish(sid)
         leaf = self.family(sid, "lane")
@@ -207,7 +210,8 @@ class SessionWork(Base):
 
     def test_a_crash_between_two_passes_repeats_nothing_and_withdraws_nothing(self):
         governor = self.governor()
-        sid = self.lane_with_a_queue(governor, queued=False)
+        sid = self.lane_with_a_queue(governor, sid=SID,
+                                     queued=False)
         governor.host.fake.finish(sid)
         leaf = self.family(sid, "lane")
         request = self.cancel(governor, request_id="stop-env-2")
@@ -236,7 +240,8 @@ class SessionWork(Base):
 
     def test_what_cannot_be_read_is_named_and_holds_the_stop(self):
         governor = self.governor()
-        sid = self.lane_with_a_queue(governor, queued=False)
+        sid = self.lane_with_a_queue(governor, sid=SID,
+                                     queued=False)
         governor.host.fake.finish(sid)
         blind = subprocess.Popen([sys.executable, "-c",
                                   "import time; time.sleep(120)"])
@@ -278,11 +283,107 @@ class SessionWork(Base):
         self.assertTrue(self.answer(governor, request).ok)
 
 
+class Edges(Base):
+    """What the scan and the kill must not get wrong, each on real processes."""
+
+    def start(self, code, env_name="KIMI_CODE_SESSION_ID", sid=SID, *argv):
+        env = {key: value for key, value in os.environ.items()
+               if key.upper() != "KIMI_CODE_SESSION_ID"}
+        env[env_name] = sid
+        # Python spells every name in capitals; the shell's `set` does not
+        proc = subprocess.Popen([sys.executable, "-c", code, *argv], env=env)
+        self.addCleanup(proc.wait, 10)
+        self.addCleanup(kill, proc.pid)
+        return proc
+
+    def pid_in(self, path):
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            if path.is_file() and path.read_text().strip():
+                return int(path.read_text())
+            time.sleep(0.05)
+        self.fail("the child never wrote its pid")
+
+    def stop_now(self):
+        """One cancel pass over a host whose session is idle."""
+        class Idle:
+            def __getattr__(self, name):
+                raise AttributeError(name)
+        saved = stop.read_tree
+        seen = {}
+
+        def only_carried(host, settled, watched, verdicts, table, **kw):
+            seen["left"] = [one.pid for one in kw["carried"].found]
+            return []
+        stop.read_tree = only_carried
+        try:
+            report = stop.stop(Idle(), [{"sid": SID}], steps=("tree",),
+                               wait_seconds=0.0, deadline_s=0.0)
+        finally:
+            stop.read_tree = saved
+        return report, seen["left"]
+
+    def test_a_child_of_another_session_outlives_its_parents_end(self):
+        where = Path(self.roots.tmp) / "other.pid"
+        parent = self.start(
+            "import os, subprocess, sys, time\n"
+            "e = dict(os.environ, KIMI_CODE_SESSION_ID='session_elsewhere')\n"
+            "p = subprocess.Popen([sys.executable, '-c', "
+            "'import time; time.sleep(60)'], env=e)\n"
+            "open(sys.argv[1], 'w').write(str(p.pid))\n"
+            "time.sleep(60)\n", "KIMI_CODE_SESSION_ID", SID, str(where))
+        child = self.pid_in(where)
+        self.addCleanup(kill, child)
+        report, left = self.stop_now()
+        self.assertIn(parent.pid, [one["pid"] for one in
+                                   report["processes_ended"]])
+        self.assertEqual(left, [])
+        self.assertTrue(running(child),
+                        "the end of one session's process took another's child")
+
+    def test_a_child_born_after_the_scan_is_still_seen(self):
+        parent = self.start("import time; time.sleep(60)")
+        real, born = stop.carrying, []
+
+        def handing_over(*args, **kwargs):
+            answer = real(*args, **kwargs)
+            if not born:
+                born.append(self.start("import time; time.sleep(60)"))
+                kill_only(parent.pid)
+                parent.wait(10)
+            return answer
+        stop.carrying = handing_over
+        try:
+            _, left = self.stop_now()
+        finally:
+            stop.carrying = real
+        self.assertEqual(left, [born[0].pid],
+                         "a child born after the scan was read as nothing left")
+
+    def test_the_name_is_read_in_any_case_and_the_value_as_written(self):
+        entry = "kimi_code_session_id=%s"
+        mine, other = (stop._ENV_PREFIX + SID.encode("utf-16-le"), SID.upper())
+        real = stop._entries
+        proc = self.start("import time; time.sleep(60)", sid="session_none")
+        kernel32, ntdll = stop._api()
+        try:
+            for value, found in ((SID, True), (other, False),
+                                 (SID + "x", False)):
+                stop._entries = lambda raw, value=value: [
+                    (entry % value).encode("utf-16-le")]
+                answer = stop._carries(proc.pid, {mine}, kernel32, ntdll)
+                self.assertEqual(answer != "no", found, (value, answer))
+        finally:
+            stop._entries = real
+        self.assertEqual(answer, "no")
+
+
 class Hold(Base):
     def test_a_hold_on_the_stop_action_ends_it_too(self):
         import grant_register
         governor = self.governor()
-        sid = self.lane_with_a_queue(governor, queued=False)
+        sid = self.lane_with_a_queue(governor, sid=SID,
+                                     queued=False)
         governor.host.fake.finish(sid)
         leaf = self.family(sid, "lane")
         elsewhere = self.family(ELSEWHERE, "elsewhere")
