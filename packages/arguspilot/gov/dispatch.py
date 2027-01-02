@@ -1271,7 +1271,22 @@ def _one_target(governor, target, views, active_holds, stamp, models=None,
         return _wake_with_reason(governor, target, view, stamp, model=model,
                                  plan=plan.get("digest"))
     import upkeep
-    standing = hold_eval.gating(active_holds, action=upkeep.STOP_ACTION)
+    # read now, not from the tick's first snapshot: the owner may have placed
+    # the hold while this tick read the board
+    ok, standing = _guarded(
+        "stop %s" % target.key, lambda: hold_eval.gating(
+            hold_eval.active(governor.register()), action=upkeep.STOP_ACTION))
+    ok, cancelled = (_guarded("stop %s" % target.key, upkeep.cancelled_start,
+                              governor, target) if ok else (ok, standing))
+    if not ok:
+        return {"target": target.key, "state": "refused",
+                "code": cancelled.code,
+                "detail": "the stop of this lane cannot be read, so nothing "
+                          "starts: %s" % cancelled.detail}
+    if cancelled is not None:
+        return {"target": target.key, "state": "held", "lane": target.lane,
+                "why": cancelled, "code": ifc.POLICY_REFUSED,
+                "detail": cancelled}
     if standing is not None:
         # GOV-4 (#4): a hold that covers the stop covers a START — no session is
         # created and no first prompt is sent, and the target is named as held.

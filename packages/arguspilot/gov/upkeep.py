@@ -348,6 +348,50 @@ def _named_rows(conn, scope, episode):
     return out
 
 
+def _watched_before(previous):
+    """The processes an episode's last pass watched, as identities (GOV-4).
+
+    A helper's child outlives its parents and is then under no recorded root, so
+    the row carries it: by pid **and** creation time, never by number alone. It
+    is watched and named, not ended: no launcher recorded it.
+    """
+    out = []
+    for one in (previous or {}).get("processes_watched") or ():
+        try:
+            out.append(ifc.ProcessIdentity(int(one["pid"]), one["created_at"]))
+        except (KeyError, TypeError, ValueError):
+            continue
+    return out
+
+
+def cancelled_start(governor, target):
+    """Why a target's first start is the work its cancel ended, or None (GOV-4).
+
+    A cancel of a lane that has no session yet ends the order waiting for it.
+    The ticket it found in the lane starts again only on the owner's newer word:
+    a directive or a published plan recorded after the cancel began. Another
+    ticket of the same lane is not this cancel's.
+    """
+    import reasons
+    conn = governor.store().connection()
+    opened = 0
+    for (scope, episode), body in _latest(conn).items():
+        if scope == target.lane and episode.startswith("cancel:") \
+                and target.tracker_ticket in (body.get("tickets") or ()):
+            opened = max(opened, _began(conn, scope, episode))
+    if not opened:
+        return None
+    inputs = [("directive", row["id"]) for row in
+              governor.register().current_directives(target.tracker_ticket)]
+    inputs += [("plan", row["id"]) for row in conn.execute(
+        "SELECT id FROM plans WHERE ticket_key=? AND published_at IS NOT NULL",
+        (target.tracker_ticket,))]
+    if any((reasons._input_seq(conn, *one) or 0) > opened for one in inputs):
+        return None
+    return ("the lane was cancelled before it started, and the owner has "
+            "written nothing for the ticket since")
+
+
 def _before(conn, reason, opened):
     """Is this reason's work older than the episode's own beginning? (GOV-4)
 
@@ -434,6 +478,9 @@ def stop_lane(governor, scope, at=None, why="", report=None, episode=None,
         except Exception:                  # noqa: BLE001 - an unreadable time
             pass
     passes_done = int((previous or {}).get("passes") or 0) if same else 0
+    tickets = sorted({str(one.get("tracker_ticket")) for one in
+                      getattr(governor, "targets", None) or ()
+                      if isinstance(one, dict) and one.get("lane") == str(scope)})
     # GOV-4 (#2): a later pass watches what any earlier row of the episode named,
     # with the tree it finds now: an episode closes only when every session it
     # ever named is quiet, never because its parent ended
@@ -443,7 +490,7 @@ def stop_lane(governor, scope, at=None, why="", report=None, episode=None,
     if not sessions:
         body = {"state": "closed", "scope": scope, "why": why,
                 "episode": episode, "passes": passes_done, "stepped": None,
-                "sessions_named": [],
+                "sessions_named": [], "tickets": tickets,
                 "proven": {"quiet": True, "sessions": 0}, "failures": []}
         body["event"] = _stop_event(governor, scope, at, body, "closed")
         if episode.startswith("cancel:"):
@@ -476,7 +523,8 @@ def stop_lane(governor, scope, at=None, why="", report=None, episode=None,
                                                 for one in ones]
                   if ones else None)
         one = stop_module.stop(
-            host, sessions, observed=recorded(conn, sessions),
+            host, sessions, observed=recorded(conn, sessions)
+            + _watched_before(previous if same else None),
             kill_started=killer if tree_now else None,
             steps=(step,), wait_seconds=0.0,
             deadline_s=STOP_DEADLINE_S,
@@ -516,6 +564,7 @@ def stop_lane(governor, scope, at=None, why="", report=None, episode=None,
     body = {"state": "open", "scope": scope,
             "why": why, "episode": episode, "passes": passes_done,
             "stepped": step, "sessions_named": [x["sid"] for x in sessions],
+            "tickets": tickets,
             "aborted": [_plain(one) for one in aborted],
             "active": [_plain(one) for one in (active or ())],
             "readback": {sid: _plain(one) for sid, one in readback.items()},
@@ -523,6 +572,7 @@ def stop_lane(governor, scope, at=None, why="", report=None, episode=None,
             # a ProcessIdentity is not JSON
             "processes_recorded": [_plain(one.as_dict())
                                    for one in recorded(conn, sessions)],
+            "processes_watched": _plain(one.get("watched") or ()),
             "process_note": _process_note(recorded(conn, sessions)),
             # what still stands, as data: the page is built from these, never
             # from an exception's text (`_page_text`)
@@ -557,14 +607,24 @@ def settle_ends(governor, report=None, at=None):
     GOV-4 (#3): a quiet pass leaves the episode open with its proof on the row,
     and the turn sweep settles its window while it is open. A governor that dies
     before this line finds the episode open and repeats the pass; one that dies
-    after it finds nothing to send.
+    after it finds nothing to send. A lane the sweep could not read keeps its
+    episode open too: its cut turn is not settled yet.
     """
     at = at or governor.now()
+    turns = getattr(report, "turns", None) or {}
+    if turns.get("code"):
+        return []                          # the sweep itself failed this tick
+    unread = {one.get("lane") for one in turns.get("turns") or ()
+              if one.get("state") == "refused"}
+    lane_of = {row["sid"]: row["lane"] for row in governor.store().connection()
+               .execute("SELECT sid, lane FROM sessions").fetchall()}
     ended = []
     for (scope, _episode), body in sorted(
             _latest(governor.store().connection()).items()):
         if body.get("state") != "open" \
-                or not (body.get("proven") or {}).get("quiet"):
+                or not (body.get("proven") or {}).get("quiet") \
+                or unread & {lane_of.get(sid)
+                             for sid in body.get("sessions_named") or ()}:
             continue
         closed = dict(body, state="closed")
         closed.pop("skipped", None)
@@ -889,7 +949,8 @@ def _cause_standing(body, reads, table):
     serves every episode that names the same session or the same table.
     """
     watched = {}
-    for one in body.get("processes_recorded") or ():
+    for one in (list(body.get("processes_recorded") or ())
+                + list(body.get("processes_watched") or ())):
         try:
             identity = ifc.ProcessIdentity(int((one or {}).get("pid")),
                                            (one or {}).get("created_at"))

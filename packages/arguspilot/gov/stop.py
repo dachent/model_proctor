@@ -283,7 +283,10 @@ def follow_roots(observed, table):
                 continue
             watched[one.pid] = one
             for child in _descendants(one.pid, table):
-                watched.setdefault(child, ifc.ProcessIdentity(child, None))
+                # its creation time is read now: a later pass must still know
+                # this process when its parents are gone and the number is reused
+                watched.setdefault(child, ifc.ProcessIdentity(
+                    child, ifc.process_creation_time(child)))
     return watched
 
 
@@ -611,6 +614,8 @@ def stop(host, sessions, *, observed=(), kill_started=None, wait=None,
                                  for (sid, prompt_id), one in
                                  sorted(refused.items())],
               "survivors": facts,
+              "watched": [one.as_dict() for one in watched.values()
+                          if one.readable],
               "notes": notes, "readback": readback, "failures": problems,
               "killed": verdicts, "quiet": not problems}
     if named is not None:
