@@ -272,18 +272,25 @@ def episodes(governor, sid):
     beginning a pass too late, so work the owner wrote meanwhile read as older
     than the stop.
 
-    The naming test runs in SQL (`json_each` over `sessions_named`), so only the
-    matched rows are decoded. A malformed row raises: a read that cannot tell
-    what a stop named is held and named by its caller.
+    The naming test runs in SQL (`json_each` over `sessions_named`) and it asks
+    **any** row of the episode, never only the row the state is read from: an
+    episode that ever named a session is that session's, and the row it is
+    carried by is its newest (a pass that finds a shrunken tree names none, and
+    a row that names none must not hide the episode). A malformed row raises: a
+    read that cannot tell what a stop named is held and named by its caller.
     """
     import json
     conn = governor.store().connection()
     rows = conn.execute(
-        "SELECT MAX(seq) AS seq, entity_id AS scope, id, at, payload, "
-        "COALESCE(json_extract(payload, '$.episode'), '') AS episode "
-        "FROM events WHERE entity_type=? AND EXISTS (SELECT 1 FROM "
-        "json_each(json_extract(events.payload, '$.sessions_named')) AS one "
-        "WHERE one.value = ?) GROUP BY entity_id, episode ORDER BY seq",
+        "SELECT MAX(e.seq) AS seq, e.entity_id AS scope, e.id, e.at, e.payload, "
+        "COALESCE(json_extract(e.payload, '$.episode'), '') AS episode "
+        "FROM events e WHERE e.entity_type=? AND EXISTS ("
+        "SELECT 1 FROM events n WHERE n.entity_type=e.entity_type "
+        "AND n.entity_id=e.entity_id AND COALESCE(json_extract(n.payload, "
+        "'$.episode'), '')=COALESCE(json_extract(e.payload, '$.episode'), '') "
+        "AND EXISTS (SELECT 1 FROM json_each(json_extract(n.payload, "
+        "'$.sessions_named')) AS one WHERE one.value=?)) "
+        "GROUP BY e.entity_id, episode ORDER BY e.seq",
         (STOP_ENTITY, str(sid))).fetchall()
     out = []
     for row in rows:
