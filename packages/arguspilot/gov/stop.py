@@ -378,10 +378,8 @@ def _carries(pid, wanted, kernel32, ntdll):
         # An owner nobody can tell counts as this login's.
         if gone():
             return "skipped"
-        owner = _owner(handle)
-        return ("skipped" if owner is not None
-                and owner != _owner(kernel32.GetCurrentProcess())
-                else "unreadable")
+        theirs, mine = _owner(handle), _owner(kernel32.GetCurrentProcess())
+        return "skipped" if theirs and mine and theirs != mine else "unreadable"
 
     try:
         info = _Information()

@@ -385,10 +385,11 @@ class Edges(Base):
         # an administrator can open another login's process: not ours to name
         mine, real = kernel32.GetCurrentProcess(), stop._owner
         self.assertTrue(real(mine))
-        for theirs, answer in ((b"another login", "skipped"),
-                               (None, "unreadable")):
-            stop._owner = lambda handle: (real(mine) if handle == mine
-                                          else theirs)
+        for own, theirs, answer in (
+                (real(mine), b"another login", "skipped"),
+                (real(mine), None, "unreadable"),
+                (None, real(mine), "unreadable")):
+            stop._owner = lambda handle: own if handle == mine else theirs
             try:
                 self.assertEqual(stop._carries(live.pid, {b"x"}, Blind(),
                                                ntdll), answer)
