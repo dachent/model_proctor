@@ -30,6 +30,7 @@ for _path in (_HERE, _PKG, _PKG / "gov", _PKG / "bar", _REPO / "core"):
     if str(_path) not in sys.path:
         sys.path.insert(0, str(_path))
 
+import test_crash_governor_kit as kit  # noqa: E402,F401 - a base by name
 import test_crash_governor_batch as batch  # noqa: E402
 import test_crash_train_marker as marker_world  # noqa: E402
 import test_crash_governor_train as trained  # noqa: E402
