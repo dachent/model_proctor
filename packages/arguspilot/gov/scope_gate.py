@@ -453,10 +453,13 @@ def _odd_case(text):
     the Greek final sigma, ligatures). The ordinary letter of such a pair is read
     as itself: a twin file spelled with the other one is the bar's to refuse.
     """
-    return any(not char.isascii() and char not in "\u00df\u1e9e"
-               and not (len(char.lower()) == 1 and char.lower()
-                        == char.casefold() == char.upper().lower())
-               for char in text)
+    for char in text:
+        low = char.lower()
+        if not (char.isascii() or char in "\u00df\u1e9e") and (
+                len(low) != 1 or char not in (low, low.upper())
+                or not low == char.casefold() == char.upper().lower()):
+            return True
+    return False
 
 
 def _spelling(name):
@@ -748,7 +751,7 @@ def _outside(register, ticket, names):
                 own.startswith(place.rstrip("*").rstrip("/") + "/")
                 for place in written if not _is_pattern(place)
                 or (place.endswith("/**") and not _is_pattern(place[:-3])))
-        elif text in spelled:
+        elif text in even:
             example, decided = None, True
         else:
             example, decided = _uncovered(machine, even)
