@@ -16,12 +16,14 @@ The rest of the plan's train sentences are the train's own tests
 (`core/tests/test_merge_train.py`, MRG-3); S5 passes the queue through and says
 so in its report rather than repeating them.
 """
+import glob
 import hashlib
 import json
 import os
 import subprocess
 import sys
 import time
+import uuid
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _REPO = os.path.dirname(os.path.dirname(os.path.dirname(_HERE)))
@@ -295,15 +297,34 @@ STDERR_PEEK = 300
 
 
 def report_name(moment, suffix=REPORT_TAIL):
-    """The name one run's report is written under: its instant and this process.
+    """The name one run's report is written under: its instant and one allocation.
 
     A kill leaves the report empty; an earlier run's exact bytes put back at that
     name used to read as this run's own `done`. The marker states the name of the
     file the run it names prints to (`start_script`), and `read_script` reads no
-    other.
+    other. The allocation is a uuid, not this process's pid and a millisecond:
+    two starts at one instant in one process were one name, and the second run's
+    `open(..., "wb")` truncated the first's report (the reader's defect 12).
     """
-    return "%s-%d-%d%s" % (REPORT_NAME, int(float(moment) * 1000),
-                           os.getpid(), suffix)
+    return "%s-%d-%s%s" % (REPORT_NAME, int(float(moment) * 1000),
+                           uuid.uuid4().hex, suffix)
+
+
+#: What a run's own files are called, for the sweep a new start makes.
+CONSUMED_NAME = REPORT_NAME + "-*"
+
+
+def prune_runs(state_root):
+    """The files of runs already consumed: one run's files stay at most.
+
+    A run's files are the report and the stderr of its own (`report_name`). A run
+    whose marker is gone was consumed by a tick that read its end, and a start
+    finds no marker (`RUN_NAME`) exactly then -- so every report and stderr still
+    standing belongs to a run already read, and it goes (the reader's defect 11:
+    three ordinary starts made six files and all six stayed).
+    """
+    for path in glob.glob(os.path.join(str(state_root), CONSUMED_NAME)):
+        _drop(path)
 
 
 def start_script(body, queue_path, state_root, *, now=None, timeout_s=300,
@@ -318,6 +339,10 @@ def start_script(body, queue_path, state_root, *, now=None, timeout_s=300,
     form that settles the records and ends.
     """
     import interfaces as ifc
+    if not os.path.isfile(os.path.join(str(state_root), RUN_NAME)):
+        # decision A #6: no marker stands, so every file still here is a run
+        # already consumed; the run this starts is the only one whose files stay
+        prune_runs(state_root)
     moment = float(now if now is not None else time.time())
     report_path = os.path.join(state_root, report_name(moment))
     stderr_path = os.path.join(state_root, report_name(moment, STDERR_TAIL))
