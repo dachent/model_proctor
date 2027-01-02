@@ -470,7 +470,7 @@ def _readback(host, sid):
 
 def stop(host, sessions, *, observed=(), kill_started=None, wait=None,
          wait_seconds=2.0, deadline_s=30.0, creation_time=None, running=None,
-         steps=("abort", "cancel")):
+         steps=("abort", "cancel"), naming=False):
     """Stop the tree by looping to a wanted state, not by a list of verbs.
 
     Each pass asks every session of the tree — children first — to drop its
@@ -486,6 +486,11 @@ def stop(host, sessions, *, observed=(), kill_started=None, wait=None,
     the recorded tree; never a process outside it) and every survivor is named.
     A recorded root is ended on **every** pass, `tree` included: the third step
     is the read-back, not a phase in which termination starts.
+
+    `naming` is the episode's **first** pass: the turn each session is running
+    is read before the abort and the cancel and carried out as `named`, so the
+    turn a stop ends is the one it found, never one a later hand interrupts
+    (GOV-4).
     """
     steps = tuple(steps or ())
     unknown = sorted(set(steps) - set(STEPS))
@@ -496,6 +501,7 @@ def stop(host, sessions, *, observed=(), kill_started=None, wait=None,
     if not settled:
         raise StopRefused("stop", ifc.ARGUMENT_MISSING,
                           "a stop names the tree it stops")
+    named = _named_work(host, settled) if naming else None
     notes, aborted, refused = [], [], {}
     before = {}
     for sid in settled:
@@ -599,6 +605,8 @@ def stop(host, sessions, *, observed=(), kill_started=None, wait=None,
               "survivors": facts,
               "notes": notes, "readback": readback, "failures": problems,
               "killed": verdicts, "quiet": not problems}
+    if named is not None:
+        report["named"] = named
     if not report["quiet"]:
         refusal = StopRefused("readback", ifc.POLICY_REFUSED,
                               f"the stop is not quiet: {report_kept(report)}")
@@ -607,6 +615,45 @@ def stop(host, sessions, *, observed=(), kill_started=None, wait=None,
         refusal.report = report
         raise refusal
     return report
+
+
+def _named_work(host, settled):
+    """The turn each session was running when the first pass began (GOV-4).
+
+    Read **before** the abort and the cancel: the turn a stop ends is the one it
+    found, and a turn a later hand interrupts — the owner in the host's window,
+    a restart — is no stop's. A session's running turn is the host's own answer
+    (`turns`, the last one not ended); the prompt it was given is the identity
+    the turn's own record carries (`items[].prompt_ids`), so a host that lists
+    no running turn yet still names it by its prompt. An unreadable answer names
+    nothing and says so: nothing is guessed.
+    """
+    out = []
+    for sid in settled:
+        one = {"sid": sid, "turn": None, "prompt": None}
+        try:
+            turns = [row for row in (host.turns(sid) or ())
+                     if isinstance(row, dict)]
+        except Exception as exc:               # noqa: BLE001 - unnamed, said
+            one["why"] = f"its turns cannot be read ({type(exc).__name__})"
+            turns = []
+        running = [row for row in turns
+                   if str(row.get("status") or "").lower() == "running"]
+        if running:
+            one["turn"] = str(running[-1].get("turn_id") or "") or None
+        try:
+            queue = host.prompts(sid)
+        except Exception as exc:               # noqa: BLE001 - unnamed, said
+            one["why"] = f"its queue cannot be read ({type(exc).__name__})"
+            queue = None
+        active = getattr(queue, "active", None)
+        if isinstance(active, dict) and active.get("prompt_id"):
+            one["prompt"] = str(active["prompt_id"])
+        if one["turn"] or one["prompt"] or one.get("why"):
+            # a session running nothing has no work to name: the row names what
+            # the stop took, and an unreadable answer is named as one
+            out.append(one)
+    return out
 
 
 def _abort_gone(result):

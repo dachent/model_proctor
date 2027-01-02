@@ -1270,6 +1270,17 @@ def _one_target(governor, target, views, active_holds, stamp, models=None,
     if view.state == lane_view.IDLE:
         return _wake_with_reason(governor, target, view, stamp, model=model,
                                  plan=plan.get("digest"))
+    import upkeep
+    standing = hold_eval.gating(active_holds, action=upkeep.STOP_ACTION)
+    if standing is not None:
+        # GOV-4 (#4): a hold that covers the stop covers a START — no session is
+        # created and no first prompt is sent, and the target is named as held.
+        # A wake asks the same two facts in `_stop_now`, before it sends (A).
+        why = ("the hold %s on the stop action still stands, so no session is "
+               "created and no first prompt is sent"
+               % (getattr(standing, "hold_id", ""),))
+        return {"target": target.key, "state": "held", "lane": target.lane,
+                "why": why, "code": ifc.POLICY_REFUSED, "detail": why}
     return _start_new(governor, target, stamp, model=model,
                       plan=plan.get("digest"))
 
@@ -1832,6 +1843,38 @@ def first_reason(governor, lane, sid, at=None):
     return "first:%s" % sid
 
 
+def _stop_now(governor, sid):
+    """`(points, why)`: this lane's stop episodes, and why nothing may be sent now.
+
+    Two facts about **now**, never the newest stop row (GOV-4, A):
+
+    * does a standing hold of the register cover this lane's stop — whatever
+      other stop rows exist? Then nothing is sent and nothing consumed;
+    * is a **cancel** episode that names this session still open (neither
+      closed nor given up)? Then nothing is sent and nothing consumed either,
+      and what the owner writes meanwhile waits and goes out once after it.
+
+    `points` is every episode that named the session, each with its own newest
+    row and its own beginning (`gov/upkeep.py::episodes`); what a cancel settles
+    is asked of them by `gov/upkeep.py::drop_settled`.
+    """
+    import hold_eval
+    import upkeep
+    points = upkeep.episodes(governor, sid)
+    standing = hold_eval.gating(hold_eval.active(governor.register()),
+                                action=upkeep.STOP_ACTION)
+    if standing is not None:
+        return points, ("the hold %s on the stop action still stands, so "
+                        "nothing is sent to this lane"
+                        % (getattr(standing, "hold_id", ""),))
+    for one in points:
+        if one.get("kind") == "cancel" and one.get("state") == "open":
+            return points, ("the cancel %s of this lane is still open, so "
+                            "nothing is sent until it ends"
+                            % (one.get("episode"),))
+    return points, None
+
+
 def _wake_with_reason(governor, target, view, stamp, model=None, plan=None):
     """An idle lane is prompted only with a recorded reason (W6, N9).
 
@@ -1885,6 +1928,45 @@ def _wake_with_reason(governor, target, view, stamp, model=None, plan=None):
         # quiet here (X1): the reason carries the start's own prompt id
         first_reason(governor, target.lane, view.session_id, at=stamp)
         waiting = reasons.due(conn, target.lane, stamp)
+    # GOV-4: a stop leaves 0 tasks. Two facts about **now** are asked before
+    # anything is sent (A): a standing hold of the register that covers this
+    # lane's stop, whatever other stop rows exist, and a cancel of this lane
+    # that is still open. While either stands nothing is sent and nothing is
+    # consumed — what the owner writes meanwhile waits and goes out once after
+    # it. What the cancel settled was settled by the stop itself, at its own
+    # pass (#5), so the reasons read here are already the ones that survive it,
+    # and a hold settles nothing (C: its work goes out once on release).
+    ok, read = _guarded("stop %s" % target.lane, _stop_now, governor,
+                        view.session_id)
+    if not ok:
+        return {"target": target.key, "state": "refused", "code": read.code,
+                "detail": "the stop of this lane cannot be read, so nothing "
+                          "is sent after it: %s" % read.detail}
+    points, held_now = read
+    if held_now:
+        # the hold that stops this lane still stands, or its cancel is still
+        # open: nothing is sent and nothing consumed (the reason waits)
+        return {"target": target.key, "state": "held", "lane": target.lane,
+                "session_id": view.session_id, "reason_id": None,
+                "why": held_now, "code": ifc.POLICY_REFUSED,
+                "detail": held_now}
+    import upkeep
+    cancels = [one for one in points if one.get("kind") == "cancel"]
+    if cancels:
+        # what a cancel settles was dropped at its own pass (the stop's own
+        # rule, in every lane it named); a reason this lane's input read has
+        # just made cannot have been there then, so the lane about to be woken
+        # asks the same rule again for itself
+        ok, dropped = _guarded("settle %s" % target.lane, upkeep.drop_settled,
+                               governor, [target.lane], cancels, stamp)
+        if not ok:
+            return {"target": target.key, "state": "refused",
+                    "code": dropped.code,
+                    "detail": "what the stop settled cannot be read: %s"
+                              % dropped.detail}
+        waiting = [one for one in waiting
+                   if one.get("reason_id") not in
+                   {row["reason_id"] for row in dropped}]
     if not waiting:
         return {"target": target.key, "state": "no_start", "lane": target.lane,
                 "reason_id": None,

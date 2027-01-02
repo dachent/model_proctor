@@ -590,6 +590,9 @@ class Governor:
         # what the lane is told once, and a turn the scan has not seen gets no
         # wake this tick (one answer per ended turn, decided in one place)
         report.turns = self._turns(report)
+        # GOV-4 (#3): the end of a cancel is written only after the turns of its
+        # sessions were swept and settled — the sweep reads it as still open
+        report.stops["settled"] = self._stop_ends(report)
         # AUT-3#1: the owner's directive is recorded before the start decision,
         # so this tick's dispatch names it unwritten; the next tick writes it
         # back, marks it, and starts the ticket
@@ -760,6 +763,16 @@ class Governor:
     def _holds(self, report):
         import dispatch
         return dispatch.holds(self, report, at=report.at)
+
+    def _stop_ends(self, report):
+        """GOV-4: a cancel's end, after its turns were swept and settled."""
+        import upkeep
+        try:
+            return upkeep.settle_ends(self, report, at=report.at)
+        except Exception as exc:               # noqa: BLE001 - one named fault
+            return {"state": "refused", "code": getattr(exc, "code", None)
+                    or ifc.ADAPTER_UNKNOWN,
+                    "detail": "%s: %s" % (type(exc).__name__, str(exc)[:300])}
 
     def _figures(self, report):
         """OPS-1's five figures and GOV-5's usage, written from what the tick saw."""

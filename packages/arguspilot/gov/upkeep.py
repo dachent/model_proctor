@@ -74,8 +74,15 @@ class _Note(object):
 
 
 # -- the tree the store names ----------------------------------------------
-def tree(conn, scope):
-    """Every session `scope` names (a lane or a sprint) and its descendants."""
+def tree(conn, scope, also=()):
+    """Every session `scope` names (a lane or a sprint) and its descendants.
+
+    `also` is what an episode already named (GOV-4, #2): the walk starts from the
+    live roots and grows by `parent_sid`, so a child whose parent ended is not
+    found from it any more — a session once named is watched to the episode's
+    end. A session the store no longer holds is carried as gone: the host still
+    answers for it, or says it is gone, which is quiet.
+    """
     rows = [dict(one) for one in conn.execute(
         "SELECT sid, parent_sid, name, lane, sprint, lease_id, state "
         "FROM sessions").fetchall()]
@@ -83,6 +90,7 @@ def tree(conn, scope):
               if one["sid"] and (one.get("lane") == scope
                                  or one.get("sprint") == scope)
               and one.get("state") not in ENDED}
+    chosen.update(str(one) for one in also or () if one)
     grown = True
     while grown:
         grown = False
@@ -92,7 +100,11 @@ def tree(conn, scope):
             if one.get("parent_sid") in chosen:
                 chosen.add(one["sid"])
                 grown = True
-    return [one for one in rows if one["sid"] in chosen]
+    held = {one["sid"] for one in rows}
+    return [one for one in rows if one["sid"] in chosen] + [
+        {"sid": sid, "parent_sid": None, "name": None, "lane": None,
+         "sprint": None, "lease_id": None, "state": "gone"}
+        for sid in sorted(chosen - held)]
 
 
 #: The roles a `lease_processes` row carries when the governor recorded itself
@@ -209,10 +221,15 @@ STOP_GOV4_WAIT_S = 2.0
 
 
 def _stop_event(governor, scope, at, body, suffix):
-    """One stop episode's own row: the ledger is where a stop lives."""
+    """One stop episode's own row: the ledger is where a stop lives.
+
+    The id carries the **episode**: a cancel and a hold on one scope are two
+    stops, and two rows that shared a key would make the second write find the
+    first and return, so one of the two would never be recorded (D).
+    """
     store = governor.store()
     conn = store.connection()
-    event_id = "stop:%s:%s:%s" % (scope, at, suffix)
+    event_id = "stop:%s:%s:%s:%s" % (scope, body.get("episode") or "", at, suffix)
     if conn.execute("SELECT 1 FROM events WHERE id=?", (event_id,)).fetchone():
         return None
     store.append(conn, ifc.Event(
@@ -223,13 +240,23 @@ def _stop_event(governor, scope, at, body, suffix):
     return event_id
 
 
-def stop_state(conn, scope):
-    """The newest stop row for a scope, as data, or None."""
+def stop_state(conn, scope, episode=None):
+    """The newest stop row of one episode of a scope, as data, or None.
+
+    The episode is part of the question: a scope's rows are its episodes' passes,
+    so the newest row of a scope says nothing about another episode on it (D).
+    `episode=None` asks the scope's newest row whatever its episode, which is
+    only what a caller that knows no episode yet can ask.
+    """
     import json
-    row = conn.execute(
-        "SELECT id, at, payload FROM events WHERE entity_type=? AND "
-        "entity_id=? ORDER BY seq DESC LIMIT 1", (STOP_ENTITY, str(scope))
-    ).fetchone()
+    sql = ("SELECT id, seq, at, payload FROM events WHERE entity_type=? AND "
+           "entity_id=?")
+    marks = [STOP_ENTITY, str(scope)]
+    if episode is not None:
+        sql += " AND COALESCE(json_extract(payload, '$.episode'), '')=?"
+        marks.append(str(episode))
+    row = conn.execute(sql + " ORDER BY seq DESC LIMIT 1",
+                       tuple(marks)).fetchone()
     if row is None:
         return None
     try:
@@ -238,8 +265,136 @@ def stop_state(conn, scope):
         body = {}
     body = dict(body if isinstance(body, dict) else {})
     body["event"] = row["id"]
+    body["seq"] = int(row["seq"])
     body.setdefault("at", row["at"])
     return body
+
+
+def episodes(governor, sid):
+    """Every stop episode that named this session, its own newest row (GOV-4).
+
+    **One episode is one stop.** An operator's `cancel:<request>` and a hold's
+    `hold:<id>` are two episodes even on one scope, and the newest row of each is
+    read here: neither hides the other, and each is carried to its own end (D).
+    The row's own ledger `seq` is the order it is read by, never a clock.
+
+    The naming test asks **any** row of the episode, never only the row the state
+    is read from: an episode that ever named a session is that session's, carried
+    by its newest row (a pass that finds a shrunken tree names none, and a row
+    that names none must not hide the episode). The beginning is the ledger `seq`
+    of the episode's first row, looked up — never the previous pass (`E`). A
+    malformed row raises: a read that cannot tell what a stop named is held and
+    named by its caller.
+    """
+    import json
+    conn = governor.store().connection()
+    rows = conn.execute(
+        "SELECT MAX(e.seq) AS seq, e.entity_id AS scope, e.id, e.at, e.payload, "
+        "COALESCE(json_extract(e.payload, '$.episode'), '') AS episode "
+        "FROM events e WHERE e.entity_type=? AND EXISTS ("
+        "SELECT 1 FROM events n WHERE n.entity_type=e.entity_type "
+        "AND n.entity_id=e.entity_id AND COALESCE(json_extract(n.payload, "
+        "'$.episode'), '')=COALESCE(json_extract(e.payload, '$.episode'), '') "
+        "AND EXISTS (SELECT 1 FROM json_each(json_extract(n.payload, "
+        "'$.sessions_named')) AS one WHERE one.value=?)) "
+        "GROUP BY e.entity_id, episode ORDER BY e.seq",
+        (STOP_ENTITY, str(sid))).fetchall()
+    out = []
+    for row in rows:
+        try:
+            body = json.loads(row["payload"] or "{}")
+        except ValueError:
+            body = {}
+        body = body if isinstance(body, dict) else {}
+        episode = str(row["episode"] or "")
+        out.append({
+            "seq": int(row["seq"]), "event": row["id"], "at": row["at"],
+            "scope": row["scope"], "episode": episode,
+            "kind": ("cancel" if episode.startswith("cancel:") else
+                     "hold" if episode.startswith("hold:") else "stop"),
+            "state": body.get("state"),
+            "opened": _began(conn, row["scope"], episode),
+            "sessions": [str(one) for one in (body.get("sessions_named") or ())
+                         if one],
+            "active": [one for one in (body.get("active") or ())
+                       if isinstance(one, dict)]})
+    return out
+
+
+def _began(conn, scope, episode):
+    """The ledger `seq` of an episode's first row: its beginning (GOV-4, E)."""
+    row = conn.execute(
+        "SELECT MIN(seq) AS seq FROM events WHERE entity_type=? AND "
+        "entity_id=? AND COALESCE(json_extract(payload, '$.episode'), '')=?",
+        (STOP_ENTITY, str(scope), str(episode))).fetchone()
+    return int((row["seq"] if row is not None else 0) or 0)
+
+
+def _named_rows(conn, scope, episode):
+    """Every session any row of this episode named, in the order they came."""
+    import json
+    out = []
+    for row in conn.execute(
+            "SELECT payload FROM events WHERE entity_type=? AND entity_id=? "
+            "AND COALESCE(json_extract(payload, '$.episode'), '')=?",
+            (STOP_ENTITY, str(scope), str(episode))).fetchall():
+        try:
+            body = json.loads(row["payload"] or "{}")
+        except ValueError:
+            continue
+        named = body.get("sessions_named") if isinstance(body, dict) else ()
+        out += [str(one) for one in named or ()
+                if one and str(one) not in out]
+    return out
+
+
+def _before(conn, reason, opened):
+    """Is this reason's work older than the episode's own beginning? (GOV-4)
+
+    The stop's moment is the episode's **first** row (`_began`), so the owner's
+    line or a plan written while it still runs is kept. An input's age is the row
+    it came to be in (`gov/reasons.py::_input_seq`), else the reason's own `seq`;
+    a lane's **first** prompt is the start's order, which a stop covers whatever
+    tick the governor notices it was never sent.
+    """
+    import reasons
+    reason_id = str(reason.get("reason_id") or "")
+    if reason_id.startswith("first:"):
+        return True
+    seq = None
+    if reason_id.startswith("plan:"):
+        seq = reasons._input_seq(conn, "plan", reason_id[len("plan:"):])
+    elif reason_id.startswith("directive:"):
+        seq = reasons._input_seq(conn, "directive",
+                                 reason_id[len("directive:"):])
+    if seq is None:
+        seq = int(reason.get("seq") or 0)
+    return seq <= int(opened or 0)
+
+
+def drop_settled(governor, lanes, points, at=None):
+    """What these cancels settle, dropped now: every reason older than theirs.
+
+    An operator's stop leaves 0 tasks (GOV-4, B). The **stop** calls this at its
+    own pass for every lane of the tree it named — target or not, idle or not,
+    once (#5). A lane about to be woken asks it again for itself: the input read
+    that materialises a reason runs at the send, and a reason it makes now cannot
+    have been there at the pass. A **hold** settles nothing (C).
+    """
+    import reasons
+    conn = governor.store().connection()
+    dropped = []
+    for point in points or ():
+        for lane in lanes or ():
+            for reason in reasons.pending(conn, lane):
+                if not reason.get("reason_id") or not _before(
+                        conn, reason, point.get("opened")):
+                    continue
+                reasons.drop(governor.store(), conn, lane, reason["reason_id"],
+                             "a stop of the lane settled it (%s)"
+                             % (point.get("event") or "a pass"), at=at)
+                dropped.append({"lane": lane, "reason_id": reason["reason_id"]})
+    return dropped
 
 
 def stop_lane(governor, scope, at=None, why="", report=None, episode=None,
@@ -258,9 +413,9 @@ def stop_lane(governor, scope, at=None, why="", report=None, episode=None,
     """
     conn = governor.store().connection()
     at = at or governor.now()
-    episode = str(episode or why or "stop")
-    previous = stop_state(conn, scope)
-    same = previous is not None and previous.get("episode") == episode
+    episode = str(episode if episode is not None else (why or "stop"))
+    previous = stop_state(conn, scope, episode)
+    same = previous is not None
     if same and previous.get("state") in ("closed", "given_up"):
         return dict(previous, done=True)
     if same and previous.get("state") == "open":
@@ -279,7 +434,11 @@ def stop_lane(governor, scope, at=None, why="", report=None, episode=None,
         except Exception:                  # noqa: BLE001 - an unreadable time
             pass
     passes_done = int((previous or {}).get("passes") or 0) if same else 0
-    sessions = tree(conn, scope)
+    # GOV-4 (#2): a later pass watches what any earlier row of the episode named,
+    # with the tree it finds now: an episode closes only when every session it
+    # ever named is quiet, never because its parent ended
+    sessions = tree(conn, scope,
+                    _named_rows(conn, scope, episode) if same else ())
     host = getattr(governor, "host", None)
     if not sessions:
         body = {"state": "closed", "scope": scope, "why": why,
@@ -287,6 +446,7 @@ def stop_lane(governor, scope, at=None, why="", report=None, episode=None,
                 "sessions_named": [],
                 "proven": {"quiet": True, "sessions": 0}, "failures": []}
         body["event"] = _stop_event(governor, scope, at, body, "closed")
+        _ended(report, scope, body)
         return body
     if host is None:
         failures = ["the governor has no session host to stop through"]
@@ -313,7 +473,11 @@ def stop_lane(governor, scope, at=None, why="", report=None, episode=None,
             host, sessions, observed=recorded(conn, sessions),
             kill_started=killer if tree_now else None,
             steps=(step,), wait_seconds=0.0,
-            deadline_s=STOP_DEADLINE_S)
+            deadline_s=STOP_DEADLINE_S,
+            # the pass that ends the episode names what it found running then:
+            # a cancel that gives up keeps the turn still running at its LAST
+            # pass, and no other (B)
+            naming=passes_done == 0 or passes_done + 1 >= STOP_LIMIT)
         quiet = bool(one.get("quiet"))
         failures = list(one.get("failures") or ())
         aborted = list(one.get("aborted") or ())
@@ -329,6 +493,11 @@ def stop_lane(governor, scope, at=None, why="", report=None, episode=None,
         survivors = list(one.get("survivors") or ())
         refusals = list(one.get("abort_refusals") or ())
     passes_done += 1
+    # the work this pass found, and — when it did not name any — the work the
+    # episode's own earlier pass named: the row carries what the episode took
+    active = one.get("named")
+    if active is None and same:
+        active = previous.get("active")
     # a refusal from an earlier pass of this episode still stands while its
     # prompt is still in the queue, so the episode keeps it (`_page_text`)
     if same:
@@ -338,10 +507,11 @@ def stop_lane(governor, scope, at=None, why="", report=None, episode=None,
                     if isinstance(one, dict)
                     and (one.get("sid"), one.get("prompt_id")) not in this_pass] \
             + [one for one in refusals if isinstance(one, dict)]
-    body = {"state": "closed" if quiet else "open", "scope": scope,
+    body = {"state": "open", "scope": scope,
             "why": why, "episode": episode, "passes": passes_done,
             "stepped": step, "sessions_named": [x["sid"] for x in sessions],
             "aborted": [_plain(one) for one in aborted],
+            "active": [_plain(one) for one in (active or ())],
             "readback": {sid: _plain(one) for sid, one in readback.items()},
             # the store's identities, as data: the spool's answer is a file, and
             # a ProcessIdentity is not JSON
@@ -354,16 +524,52 @@ def stop_lane(governor, scope, at=None, why="", report=None, episode=None,
             "abort_refusals": [_plain(one) for one in refusals],
             "failures": failures,
             "proven": _proven(one)}
-    if quiet:
-        body["event"] = _stop_event(governor, scope, at, body, "closed")
-        return body
-    if passes_done >= STOP_LIMIT:
-        body["state"] = "given_up"
-        body["event"] = _stop_event(governor, scope, at, body, "given_up")
+    suffix = "p%s" % passes_done
+    if quiet and not episode.startswith("cancel:"):
+        body["state"], suffix = "closed", "closed"
+    elif not quiet and passes_done >= STOP_LIMIT:
+        body["state"], suffix = "given_up", "given_up"
+    body["event"] = _stop_event(governor, scope, at, body, suffix)
+    if episode.startswith("cancel:"):
+        # GOV-4 (#5): the stop drops what it settled, at its own pass, in every
+        # lane of the tree it named; a quiet cancel stays open with its proof on
+        # the row and `settle_ends` writes its end after the turn sweep (#3)
+        lanes = [str(scope)] + sorted(
+            {str(one.get("lane")) for one in sessions if one.get("lane")}
+            - {str(scope)})
+        body["dropped"] = drop_settled(governor, lanes, [{
+            "event": body["event"],
+            "opened": _began(conn, scope, episode)}], at=at)
+    if body["state"] == "given_up":
         return _page_unproven(governor, scope, body, at, report)
-    body["event"] = _stop_event(governor, scope, at, body,
-                                "p%s" % passes_done)
     return body
+
+
+def settle_ends(governor, report=None, at=None):
+    """The end of a cancel, written after its turns were swept and settled.
+
+    GOV-4 (#3): a quiet pass leaves the episode open with its proof on the row,
+    and the turn sweep settles its window while it is open. A governor that dies
+    before this line finds the episode open and repeats the pass; one that dies
+    after it finds nothing to send.
+    """
+    at = at or governor.now()
+    ended = []
+    for (scope, _episode), body in sorted(
+            _latest(governor.store().connection()).items()):
+        if body.get("state") != "open" \
+                or not (body.get("proven") or {}).get("quiet"):
+            continue
+        closed = dict(body, state="closed")
+        closed.pop("skipped", None)
+        closed["event"] = _stop_event(governor, scope, at, closed, "closed")
+        ended.append(scope)
+        stops = getattr(report, "stops", None)
+        if isinstance(stops, dict):
+            if scope in (stops.get("still_open") or ()):
+                stops["still_open"].remove(scope)
+            stops.setdefault("closed", []).append(scope)
+    return ended
 
 
 #: A page's text is a fixed length at most: a tracker is not a log, and its body
@@ -614,7 +820,9 @@ def _closed_causes(conn):
 
 
 def _episode_key(one):
-    return "%s@%s" % (one["scope"], one["at"])
+    """One episode's own key: its scope, its episode and its row's moment (D)."""
+    body = one.get("body") if isinstance(one.get("body"), dict) else one
+    return "%s@%s@%s" % (one["scope"], body.get("episode") or "", one["at"])
 
 
 #: The survivors nobody could read: a failed session read, a process (or a
@@ -645,6 +853,22 @@ def _standing_fault(one, standing):
                 stop_module.describe(fact) for fact in facts)[:300]}
 
 
+def _latest(conn):
+    """Every stop episode's newest row, keyed `(scope, episode)` (GOV-4, D)."""
+    import json
+    out = {}
+    for row in conn.execute(
+            "SELECT entity_id, payload FROM events WHERE entity_type=? "
+            "ORDER BY seq", (STOP_ENTITY,)).fetchall():
+        try:
+            body = json.loads(row["payload"] or "{}")
+        except ValueError:
+            continue
+        if isinstance(body, dict):
+            out[(row["entity_id"], str(body.get("episode") or ""))] = body
+    return out
+
+
 def _cause_standing(body, reads, table):
     """What the row named still stands, as `stop.read_tree`'s facts; `[]` is quiet.
 
@@ -673,9 +897,9 @@ def _cause_standing(body, reads, table):
 def _close_cause(governor, one, at):
     """One episode's cause ended: its own row, and the condition follows.
 
-    The row is the **episode's** (`stop_cause`, keyed `scope@at`), never the
-    scope's: `stop` rows are the scope's passes, and a closure written there
-    would be read as the next episode's state.
+    The row is the **episode's** (`stop_cause`, keyed `scope@episode@at`), never
+    the scope's: `stop` rows are a scope's episodes' passes, and a closure
+    written there would be read as the next episode's state.
     """
     store = governor.store()
     conn = store.connection()
@@ -730,25 +954,18 @@ def stops(governor, report=None, at=None):
     Known and accepted: new work in the same session keeps the old episode's
     condition open until the session is quiet once.
     """
-    import json
     at = at or governor.now()
     conn = governor.store().connection()
-    latest = {}
-    for row in conn.execute(
-            "SELECT entity_id, payload FROM events WHERE entity_type=? "
-            "ORDER BY seq", (STOP_ENTITY,)).fetchall():
-        try:
-            latest[row["entity_id"]] = json.loads(row["payload"] or "{}")
-        except ValueError:
-            continue
-    open_scopes = sorted(scope for scope, body in latest.items()
-                         if isinstance(body, dict)
-                         and body.get("state") == "open")
+    # per **episode**, not per scope: a cancel and a hold on one lane are two
+    # stops, and each is carried to its own end (D)
+    latest = _latest(conn)
+    open_now = sorted(key for key, body in latest.items()
+                      if body.get("state") == "open")
     advanced, asked = [], set()
-    for scope in open_scopes:
-        body = latest.get(scope) or {}
+    for scope, episode in open_now:
+        body = latest[(scope, episode)]
         one = stop_lane(governor, scope, at=at, report=report,
-                        why=body.get("why") or "", episode=body.get("episode"))
+                        why=body.get("why") or "", episode=episode)
         advanced.append(one)
         if one.get("state") == "given_up":
             # this tick's own pass has just asked for this episode's page: one
@@ -787,7 +1004,7 @@ def stops(governor, report=None, at=None):
                            "detail": "%s: %s" % (type(exc).__name__,
                                                  str(exc)[:300])})
             _owed_unread(governor, one["scope"], one["body"], at, report)
-    return {"open": len(open_scopes),
+    return {"open": len(open_now),
             "closed": [one["scope"] for one in advanced
                        if one.get("state") == "closed"],
             "given_up": [one["scope"] for one in advanced
