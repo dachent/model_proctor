@@ -166,11 +166,19 @@ class FakeHost:
 
     # -- test knobs -------------------------------------------------------
     def add(self, session_id, title, metadata=None, activity="idle",
-            archived=False):
+            archived=False, background=False):
+        """One session; `background` marks work that outlives the cancel.
+
+        A session's background work is the host's own (`activity: background`,
+        SES-1's third word): it ends with a cancel that includes it and goes on
+        without one, so a fixture can tell the two requests apart by the host's
+        answer rather than by the request's text.
+        """
         self.sessions[session_id] = {
             "id": session_id, "title": title, "activity": activity,
             "metadata": dict(metadata or {}), "turns": [], "queued": [],
             "active": None, "turn": None, "archived": bool(archived),
+            "background": bool(background),
             "updated_at": self._now_ms()}
         return session_id
 
@@ -583,6 +591,10 @@ class FakeHost:
         if name == "cancel":
             if self.ignore_cancel:
                 return 200, OK, "success", {"cancelled": False}
+            # SES-1: the session's background work ends with the cancel only
+            # when the request includes it; without it that work goes on
+            if one.get("background") and body.get("include_background") is True:
+                one["background"] = False
             had = one.get("turn") is not None
             if had:
                 self.finish(sid, "interrupted")
@@ -590,6 +602,11 @@ class FakeHost:
                 one["queued"] = []
             else:
                 self._advance(one)
+            if one.get("turn") is None:
+                # no turn is left, so the session does what it has left: its
+                # background work, or nothing
+                one["activity"] = ("background" if one.get("background")
+                                   else "idle")
             return 200, OK, "success", {"cancelled": had}
         return 200, 40001, "unsupported action", None
 
