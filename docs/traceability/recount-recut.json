@@ -1,6 +1,6 @@
 {
   "mark": "recut:",
-  "source": "the recut: recut-rc-1..4 read at 3c3dff9b, recut-rd-1..4 read at 48e61d1e, c0ca8ae8, bcc027da and 942eb194, then recut-re-1..4 (the 57 parts that had kept an older receipt) and recut-rf-1 (AB-1#9, whose test file this train moved) read at 33669eb3; the newest row of a part is the one that stands",
+  "source": "the recut: recut-rc-1..4 read at 3c3dff9b, recut-rd-1..4 read at 48e61d1e, c0ca8ae8, bcc027da and 942eb194, then recut-re-1..4 (the 57 parts that had kept an older receipt) and recut-rf-1 (AB-1#9, whose test file this train moved) read at 33669eb3; the newest row of a part is the one that stands; then recut-rg-1..4 (27 parts whose hashed files the last repairs changed, and 9 parts those repairs close) read at 3bfaab39, recut-rg-5 (PLN-3#1 again) at e70d86c5 and recut-x-15i (the stop) at 45e4724b",
   "rule": "a part is entered only from a row whose verdict is PROVEN; PARTLY and NOT PROVEN stay open with the reader's own reason; the list a part carries names every node its final row cites",
   "parts": {
     "AB-1#1": {
@@ -26,19 +26,20 @@
       ]
     },
     "AB-1#11": {
-      "row": "recut-rc-1.md:13",
-      "review": "recut-rc-1.md",
+      "row": "recut-rg-1.md:5",
+      "review": "recut-rg-1.md",
       "verdict": "PROVEN",
+      "words": "| part AB-1#11 | \"Done without verdict or waiver refused\" | packages/arguspilot/tests/test_done_ask.py::Verdict.test_a_done_without_a_verdict_or_a_waiver_is_refused<br>packages/arguspilot/tests/test_closure_record.py::Current.test_a_record_naming_no_verdict_and_no_waiver_is_not_current<br>packages/arguspilot/tests/test_closure_record.py::Verdict.test_a_verdict_that_does_not_close_is_refused<br>packages/arguspilot/tests/test_closure_record.py::Verdict.test_a_waived_verdict_issues_with_its_waiver_ids<br>packages/arguspilot/tests/test_closure_record.py::Verdict.test_no_verdict_is_refused<br>packages/arguspilot/tests/test_closure_store.py::Incomplete.test_a_record_without_a_verdict_or_waiver_is_refused | cut: packages/arguspilot/closure_record.py:536 (`elif not tuple(record.waiver_ids or ()):` -> `elif False:`)<br>cut: packages/arguspilot/done_ask.py:516 (`raise DoneRefused( ⏎ call, VERDICT_NOT_USABLE, ⏎ \"record %r names no verdict: no Done without a comparable A/B \" ⏎ \"verdict or the owner's per-item waivers (AB-1)\" ⏎ % (record.record_hash,))` -> `return None`)<br>cut: packages/arguspilot/closure_record.py:738 (`if not answer.usable:` -> `if False:`)<br>cut: packages/arguspilot/closure_record.py:655 (`[one.waiver for one in verdict.items if one.waiver]` -> `[]`)<br>Governor tick → closing.stage → ClosureRecord.issue and DoneGate.close. The issuer binds per-item waivers; the Done gate rereads the verdict.<br>cut: packages/arguspilot/closure_store.py:361 (`if not verdict_id and not waivers:` -> `if False:`)<br>cut: packages/arguspilot/closure_store.py:546 (`if not verdict_id and not waiver_ids:` -> `if False:`)<br>ClosureRecord.issue → ClosureStore.issue_record. Removing the write and read guards in the same file admits a record containing neither. | `FAIL: test_a_record_naming_no_verdict_and_no_waiver_is_not_current (test_closure_record.Current)`<br>`AssertionError: True is not false : a record with no verdict and no waiver is current`<br>`FAIL: test_a_done_without_a_verdict_or_a_waiver_is_refused (test_done_ask.Verdict)`<br>`AssertionError: 'record_stale' != 'verdict_not_usable'`<br>`FAIL: test_a_verdict_that_does_not_close_is_refused (test_closure_record.Verdict)`<br>`AssertionError: RecordRefused not raised`<br>`FAIL: test_a_waived_verdict_issues_with_its_waiver_ids (test_closure_record.Verdict)`<br>`AssertionError: Lists differ: [] != ['jira:comment:2002']`<br>`FAIL: test_a_record_without_a_verdict_or_waiver_is_refused (test_closure_store.Incomplete)`<br>`AssertionError: ClosureRefused not raised` | PROVEN |",
+      "base": "3bfaab3941d801f996d316d19f29e4b981aa64fb",
       "after": "enter",
-      "base": "3c3dff9b1b3cec356395696b999066a952712b7d",
-      "words": "| part AB-1#11 | \"Done without verdict or waiver refused\" | packages/arguspilot/tests/test_done_ask.py::Verdict.test_a_done_without_a_verdict_or_a_waiver_is_refused; packages/arguspilot/tests/test_closure_record.py::Verdict.test_a_verdict_that_does_not_close_is_refused; packages/arguspilot/tests/test_closure_record.py::Verdict.test_a_waived_verdict_issues_with_its_waiver_ids; packages/arguspilot/tests/test_closure_record.py::Verdict.test_no_verdict_is_refused; packages/arguspilot/tests/test_closure_record.py::Current.test_a_record_naming_no_verdict_and_no_waiver_is_not_current | cut: packages/arguspilot/closure_store.py:361 (`if not verdict_id and not waivers:` -> `if False:`); cut: packages/arguspilot/closure_store.py:546 (`if not verdict_id and not waiver_ids:` -> `if False:`); cut: packages/arguspilot/closure_verdict.py:399-400 (`raise VerdictRefused(\"assess_sprint\", \"verdict_missing\", ⏎                              f\"sprint {sprint!r} has no recorded verdict\")` -> `return Answer(sprint=sprint, usable=True)`); cut: packages/arguspilot/closure_record.py:537 (`return False, \"the record names no verdict and no waiver (AB-1)\"` -> `return True, \"\"`) — Done requires a current closure record; record issue → assess_sprint and closure store | AssertionError: RecordRefused not raised; AssertionError: True is not false : a record with no verdict and no waiver is current | PROVEN |",
       "test": [
         "packages/arguspilot/tests/test_done_ask.py::Verdict.test_a_done_without_a_verdict_or_a_waiver_is_refused",
         "packages/arguspilot/tests/test_closure_record.py::Verdict",
         "packages/arguspilot/tests/test_closure_record.py::Current.test_a_record_naming_no_verdict_and_no_waiver_is_not_current",
         "packages/arguspilot/tests/test_closure_record.py::Verdict.test_a_verdict_that_does_not_close_is_refused",
         "packages/arguspilot/tests/test_closure_record.py::Verdict.test_a_waived_verdict_issues_with_its_waiver_ids",
-        "packages/arguspilot/tests/test_closure_record.py::Verdict.test_no_verdict_is_refused"
+        "packages/arguspilot/tests/test_closure_record.py::Verdict.test_no_verdict_is_refused",
+        "packages/arguspilot/tests/test_closure_store.py::Incomplete.test_a_record_without_a_verdict_or_waiver_is_refused"
       ]
     },
     "AB-1#12": {
@@ -119,18 +120,20 @@
       ]
     },
     "AB-1#2": {
-      "row": "recut-rc-1.md:20",
-      "review": "recut-rc-1.md",
+      "row": "recut-rg-1.md:6",
+      "review": "recut-rg-1.md",
       "verdict": "PROVEN",
+      "words": "| part AB-1#2 | \"Done without A/B verdict or waiver refused\" | packages/arguspilot/tests/test_done_ask.py::Verdict.test_a_done_without_a_verdict_or_a_waiver_is_refused<br>packages/arguspilot/tests/test_closure_record.py::Verdict.test_a_verdict_that_does_not_close_is_refused<br>packages/arguspilot/tests/test_closure_record.py::Verdict.test_a_waived_verdict_issues_with_its_waiver_ids<br>packages/arguspilot/tests/test_closure_record.py::Verdict.test_no_verdict_is_refused<br>packages/arguspilot/tests/test_closure_record.py::Current.test_a_record_naming_no_verdict_and_no_waiver_is_not_current<br>packages/arguspilot/tests/test_closure_store.py::Incomplete.test_a_record_without_a_verdict_or_waiver_is_refused | cut: packages/arguspilot/closure_record.py:536 (`elif not tuple(record.waiver_ids or ()):` -> `elif False:`)<br>cut: packages/arguspilot/done_ask.py:516 (`raise DoneRefused( ⏎ call, VERDICT_NOT_USABLE, ⏎ \"record %r names no verdict: no Done without a comparable A/B \" ⏎ \"verdict or the owner's per-item waivers (AB-1)\" ⏎ % (record.record_hash,))` -> `return None`)<br>cut: packages/arguspilot/closure_record.py:738 (`if not answer.usable:` -> `if False:`)<br>cut: packages/arguspilot/closure_record.py:655 (`[one.waiver for one in verdict.items if one.waiver]` -> `[]`)<br>Governor tick → closing.stage → ClosureRecord.issue and DoneGate.close. The issuer binds per-item waivers; the Done gate rereads the verdict.<br>cut: packages/arguspilot/closure_store.py:361 (`if not verdict_id and not waivers:` -> `if False:`)<br>cut: packages/arguspilot/closure_store.py:546 (`if not verdict_id and not waiver_ids:` -> `if False:`)<br>ClosureRecord.issue → ClosureStore.issue_record. Removing the write and read guards in the same file admits a record containing neither. | `FAIL: test_a_record_naming_no_verdict_and_no_waiver_is_not_current (test_closure_record.Current)`<br>`AssertionError: True is not false : a record with no verdict and no waiver is current`<br>`FAIL: test_a_done_without_a_verdict_or_a_waiver_is_refused (test_done_ask.Verdict)`<br>`AssertionError: 'record_stale' != 'verdict_not_usable'`<br>`FAIL: test_a_verdict_that_does_not_close_is_refused (test_closure_record.Verdict)`<br>`AssertionError: RecordRefused not raised`<br>`FAIL: test_a_waived_verdict_issues_with_its_waiver_ids (test_closure_record.Verdict)`<br>`AssertionError: Lists differ: [] != ['jira:comment:2002']`<br>`FAIL: test_a_record_without_a_verdict_or_waiver_is_refused (test_closure_store.Incomplete)`<br>`AssertionError: ClosureRefused not raised` | PROVEN |",
+      "base": "3bfaab3941d801f996d316d19f29e4b981aa64fb",
       "after": "enter",
-      "base": "3c3dff9b1b3cec356395696b999066a952712b7d",
-      "words": "| part AB-1#2 | \"Done without A/B verdict or waiver refused\" | packages/arguspilot/tests/test_done_ask.py::Verdict.test_a_done_without_a_verdict_or_a_waiver_is_refused; packages/arguspilot/tests/test_closure_record.py::Verdict.test_a_verdict_that_does_not_close_is_refused; packages/arguspilot/tests/test_closure_record.py::Verdict.test_a_waived_verdict_issues_with_its_waiver_ids; packages/arguspilot/tests/test_closure_record.py::Verdict.test_no_verdict_is_refused | cut: packages/arguspilot/done_ask.py:516-520 (`raise DoneRefused( ⏎                 call, VERDICT_NOT_USABLE, ⏎                 \"record %r names no verdict: no Done without a comparable A/B \" ⏎                 \"verdict or the owner's per-item waivers (AB-1)\" ⏎                 % (record.record_hash,))` -> `return None`); cut: packages/arguspilot/closure_store.py:361 (`if not verdict_id and not waivers:` -> `if False:`); cut: packages/arguspilot/closure_store.py:546 (`if not verdict_id and not waiver_ids:` -> `if False:`); cut: packages/arguspilot/closure_verdict.py:399-400 (`raise VerdictRefused(\"assess_sprint\", \"verdict_missing\", ⏎                              f\"sprint {sprint!r} has no recorded verdict\")` -> `return Answer(sprint=sprint, usable=True)`) — Done close → _closing_verdict; record issue → assess_sprint and closure store | AssertionError: 'record_stale' != 'verdict_not_usable'; AssertionError: RecordRefused not raised | PROVEN |",
       "test": [
         "packages/arguspilot/tests/test_done_ask.py::Verdict.test_a_done_without_a_verdict_or_a_waiver_is_refused",
         "packages/arguspilot/tests/test_closure_record.py::Verdict",
         "packages/arguspilot/tests/test_closure_record.py::Verdict.test_a_verdict_that_does_not_close_is_refused",
         "packages/arguspilot/tests/test_closure_record.py::Verdict.test_a_waived_verdict_issues_with_its_waiver_ids",
-        "packages/arguspilot/tests/test_closure_record.py::Verdict.test_no_verdict_is_refused"
+        "packages/arguspilot/tests/test_closure_record.py::Verdict.test_no_verdict_is_refused",
+        "packages/arguspilot/tests/test_closure_record.py::Current.test_a_record_naming_no_verdict_and_no_waiver_is_not_current",
+        "packages/arguspilot/tests/test_closure_store.py::Incomplete.test_a_record_without_a_verdict_or_waiver_is_refused"
       ]
     },
     "AB-1#3": {
@@ -220,24 +223,24 @@
       ]
     },
     "AUT-1#1": {
-      "row": "recut-rc-1.md:21",
-      "review": "recut-rc-1.md",
+      "row": "recut-rg-1.md:7",
+      "review": "recut-rg-1.md",
       "verdict": "PROVEN",
+      "words": "| part AUT-1#1 | \"missing/expired grant refused\" | packages/arguspilot/tests/test_done_ask.py::Grant.test_a_done_without_a_grant_is_refused<br>core/tests/test_grant_register.py::Grant.test_an_expired_grant_is_refused | cut: packages/arguspilot/done_ask.py:1335 (`raise DoneRefused(\"close\", exc.code, exc.detail) from None` -> `if exc.code == ifc.GRANT_MISSING: ⏎ return ifc.Grant(\"\", scope, \"active\", \"\", \"\") ⏎ raise DoneRefused(\"close\", exc.code, exc.detail) from None`)<br>cut: core/grant_register.py:1512 (`and (row[\"expires_at\"] is None or row[\"expires_at\"] > when)]` -> `]`)<br>Governor closing → DoneGate.close → _spend_grant → AuthorityRegister.require_grant. | `FAIL: test_a_done_without_a_grant_is_refused (test_done_ask.Grant)`<br>`AssertionError: DoneRefused not raised`<br>`FAIL: test_an_expired_grant_is_refused (test_grant_register.Grant)`<br>`AssertionError: InterfaceRefused not raised` | PROVEN |",
+      "base": "3bfaab3941d801f996d316d19f29e4b981aa64fb",
       "after": "enter",
-      "base": "3c3dff9b1b3cec356395696b999066a952712b7d",
-      "words": "| part AUT-1#1 | \"missing/expired grant refused\" | packages/arguspilot/tests/test_done_ask.py::Grant.test_a_done_without_a_grant_is_refused; core/tests/test_grant_register.py::Grant.test_an_expired_grant_is_refused | cut: core/grant_register.py:1511-1512 (`if row[\"state\"] == \"active\" and row[\"consumed_at\"] is None ⏎                 and (row[\"expires_at\"] is None or row[\"expires_at\"] > when)]` -> `if row[\"state\"] == \"active\" and row[\"consumed_at\"] is None]`); cut: packages/arguspilot/done_ask.py:1335 (`raise DoneRefused(\"close\", exc.code, exc.detail) from None` -> `if exc.code == ifc.GRANT_MISSING: ⏎     return ifc.Grant(\"\", scope, \"active\", \"\", \"\") ⏎ raise DoneRefused(\"close\", exc.code, exc.detail) from None`) — Done close → _spend_grant; authority register → require_grant | AssertionError: DoneRefused not raised; AssertionError: InterfaceRefused not raised | PROVEN |",
       "test": [
         "packages/arguspilot/tests/test_done_ask.py::Grant.test_a_done_without_a_grant_is_refused",
         "core/tests/test_grant_register.py::Grant.test_an_expired_grant_is_refused"
       ]
     },
     "AUT-1#2": {
-      "row": "recut-rd-1.md:14",
-      "review": "recut-rd-1.md",
+      "row": "recut-rg-1.md:8",
+      "review": "recut-rg-1.md",
       "verdict": "PROVEN",
+      "words": "| part AUT-1#2 | \"R9 (was existence-only): a scoped, unexpired exception grant lets exactly the named merge through the hard hook, and the same grant does not pass a second merge\" | packages/arguspilot/tests/test_done_ask.py::Grant.test_one_grant_s_scope_is_one_ticket_and_one_record<br>core/tests/test_grant_register.py::Grant.test_one_grant_passes_one_action<br>packages/arguspilot/tests/test_proof1_bar_grant.py::Merge.test_a_spent_grant_carries_no_further_merge_at_that_head<br>packages/arguspilot/tests/test_proof1_bar_grant.py::Merge.test_an_expired_grant_passes_no_merge<br>packages/arguspilot/tests/test_proof1_bar_grant.py::Merge.test_the_grant_names_one_head_and_no_other<br>packages/arguspilot/tests/test_proof1_bar_grant.py::Merge.test_the_named_merge_is_approved_with_its_grant_and_sent_once<br>packages/arguspilot/tests/test_proof1_bar_grant_hook.py::Merge.test_the_hook_passes_the_merge_on_the_grant_it_reads<br>packages/arguspilot/tests/test_proof1_bar_grant_hook.py::Merge.test_the_same_grant_passes_no_second_merge | cut: packages/arguspilot/gov/bar_hook.py:1195 (`grant_register=self._register()` -> `grant_register=None`)<br>cut: packages/arguspilot/bar/bar_evaluator.py:472 (`and getattr(one, \"consumed_at\", None) is None` -> `and True`)<br>cut: packages/arguspilot/bar/bar_evaluator.py:475 (`and str(one.expires_at) > when` -> `and True`)<br>cut: core/grant_register.py:1459 (`rows = _readable(conn, \"SELECT * FROM grants WHERE scope=? \" ⏎ \"ORDER BY created_at, rowid\", (scope,),` -> `rows = _readable(conn, \"SELECT * FROM grants ORDER BY created_at, rowid\", (),`)<br>Governor bar hook → evaluator → scoped register lookup. The hook tests check the approval write, spend, second request and restart.<br>cut: packages/arguspilot/bar/bar_evaluator.py:476 (`if len(live) == 1:` -> `if False:`)<br>The named merge loses its approval when the evaluator stops returning the one live grant.<br>cut: packages/arguspilot/gov/bar_hook.py:1214 (`if excepted is not None:` -> `if True:`)<br>After the first approval spends the grant, removing the hook’s requirement for a matching exception approves the second request. | `FAIL: test_the_hook_passes_the_merge_on_the_grant_it_reads (test_proof1_bar_grant_hook.Merge)`<br>`    self.assertTrue(one[\"approved\"], one)`<br>`FAIL: test_a_spent_grant_carries_no_further_merge_at_that_head (test_proof1_bar_grant.Merge)`<br>`AssertionError: True is not false : approved (governor_required)`<br>`FAIL: test_an_expired_grant_passes_no_merge (test_proof1_bar_grant.Merge)`<br>`AssertionError: True is not false : approved (governor_required)`<br>`FAIL: test_the_grant_names_one_head_and_no_other (test_proof1_bar_grant.Merge)`<br>`AssertionError: True is not false : approved (governor_required)`<br>`FAIL: test_the_named_merge_is_approved_with_its_grant_and_sent_once (test_proof1_bar_grant.Merge)`<br>`AssertionError: False is not true : refused: paths_unruled (core/state_schema.py): a T3 path no owner's ruling names`<br>`FAIL: test_the_same_grant_passes_no_second_merge (test_proof1_bar_grant_hook.Merge)`<br>`    self.assertFalse(second[\"approved\"], second)` | PROVEN |",
+      "base": "3bfaab3941d801f996d316d19f29e4b981aa64fb",
       "after": "enter",
-      "base": "48e61d1ee6700aecb062ac39a6e912266150021f",
-      "words": "| part AUT-1#2 | \"R9 (was existence-only): a scoped, unexpired exception grant lets exactly the named merge through the hard hook, and the same grant does not pass a second merge\" | core/tests/test_grant_register.py::Grant.test_one_grant_passes_one_action; packages/arguspilot/tests/test_done_ask.py::Grant.test_one_grant_s_scope_is_one_ticket_and_one_record; packages/arguspilot/tests/test_proof1_bar_grant.py::Merge.test_a_spent_grant_carries_no_further_merge_at_that_head; packages/arguspilot/tests/test_proof1_bar_grant.py::Merge.test_an_expired_grant_passes_no_merge; packages/arguspilot/tests/test_proof1_bar_grant.py::Merge.test_the_grant_names_one_head_and_no_other; packages/arguspilot/tests/test_proof1_bar_grant.py::Merge.test_the_named_merge_is_approved_with_its_grant_and_sent_once; packages/arguspilot/tests/test_proof1_bar_grant_hook.py::Merge.test_the_hook_passes_the_merge_on_the_grant_it_reads; packages/arguspilot/tests/test_proof1_bar_grant_hook.py::Merge.test_the_same_grant_passes_no_second_merge | cut: packages/arguspilot/gov/bar_hook.py:1001 (`grant_register=self._register()` -> `grant_register=None`). cut: packages/arguspilot/bar/bar_evaluator.py:476 (`if len(live) == 1:` -> `if False:`). cut: packages/arguspilot/bar/bar_evaluator.py:472 (`and getattr(one, \"consumed_at\", None) is None` -> `and True`). cut: packages/arguspilot/bar/bar_evaluator.py:475 (`and str(one.expires_at) > when` -> `and True`). cut: core/grant_register.py:1459 (`WHERE scope=?` with `(scope,)` -> no filter with `()`). The hook reads the grant from the store, sends one approval and records the spend. The second request receives no approval. Earlier reader saw reds for Done scope and a second register spend. Restored: 8/8 green. | Hook: FAIL: test_the_hook_passes_the_merge_on_the_grant_it_reads (test_proof1_bar_grant_hook.Merge) at self.assertTrue(one[\"approved\"], one). Live grant: AssertionError: False is not true : refused: paths_unruled (core/state_schema.py): a T3 path no owner's ruling names. Spent, expired and wrong head, independently: AssertionError: True is not false : approved (governor_required) | PROVEN |",
       "test": [
         "packages/arguspilot/tests/test_done_ask.py::Grant.test_one_grant_s_scope_is_one_ticket_and_one_record",
         "core/tests/test_grant_register.py::Grant.test_one_grant_passes_one_action",
@@ -377,12 +380,17 @@
       ]
     },
     "AUT-4#2": {
-      "row": "recut-rd-4.md:19",
-      "review": "recut-rd-4.md",
-      "verdict": "NOT PROVEN",
-      "after": "open",
-      "why": "The refusal runs at the PR bar. Dispatch calls scope_gate.check before starting a target and has no reader for its changed paths. The named tests observe approval and host writes, never a start refusal.",
-      "why_from": "recut-rd-4.md"
+      "row": "recut-rg-1.md:9",
+      "review": "recut-rg-1.md",
+      "verdict": "PROVEN",
+      "words": "| part AUT-4#2 | \"R11: an item outside the ruled scope is not dispatched (addition)\" | packages/arguspilot/tests/test_bar_b.py::Scope.test_a_path_outside_the_ruled_scope_is_not_approved<br>packages/arguspilot/tests/test_bar_b.py::Scope.test_a_path_inside_the_ruled_scope_is_approved<br>packages/arguspilot/tests/test_s4_o68_scope_declared.py::Exact.test_a_wider_declaration_is_refused_by_its_own_outside_example | cut: packages/arguspilot/gov/scope_gate.py:701 (`return example, True` -> `return None, True`)<br>Governor dispatch → scope_gate.check_declared. The added node checks the tick’s actual list of started tickets.<br>cut: packages/arguspilot/closure_scope.py:670 (`if violations:` -> `if False:`)<br>The bar hook also calls closure_scope.dispatch_verdict on the actual diff. | `FAIL: test_a_wider_declaration_is_refused_by_its_own_outside_example (test_s4_o68_scope_declared.Exact)`<br>`AssertionError: Lists differ: ['t-1'] != []`<br>`FAIL: test_a_path_outside_the_ruled_scope_is_not_approved (test_bar_b.Scope)`<br>`    self.assertIn(\"scope_outside\", one[\"codes\"], one)` | PROVEN |",
+      "base": "3bfaab3941d801f996d316d19f29e4b981aa64fb",
+      "after": "enter",
+      "test": [
+        "packages/arguspilot/tests/test_bar_b.py::Scope.test_a_path_outside_the_ruled_scope_is_not_approved",
+        "packages/arguspilot/tests/test_bar_b.py::Scope.test_a_path_inside_the_ruled_scope_is_approved",
+        "packages/arguspilot/tests/test_s4_o68_scope_declared.py::Exact.test_a_wider_declaration_is_refused_by_its_own_outside_example"
+      ]
     },
     "AUT-5#1": {
       "row": "recut-rc-2.md:42",
@@ -494,23 +502,23 @@
       ]
     },
     "AUT-7#5": {
-      "row": "recut-rc-3.md:6",
-      "review": "recut-rc-3.md",
+      "row": "recut-rg-1.md:10",
+      "review": "recut-rg-1.md",
       "verdict": "PROVEN",
+      "words": "| part AUT-7#5 | \"proxy close against the verbatim rule refused\" | packages/arguspilot/tests/test_closure_record.py::Verbatim.test_a_proxy_receipt_for_the_owner_rule_item_is_refused | cut: packages/arguspilot/closure_record.py:774 (`or []` -> `or rows`)<br>Governor closing → ClosureRecord.issue → _bind, which matches the receipt to the verbatim item. | `FAIL: test_a_proxy_receipt_for_the_owner_rule_item_is_refused (test_closure_record.Verbatim)`<br>`AssertionError: RecordRefused not raised` | PROVEN |",
+      "base": "3bfaab3941d801f996d316d19f29e4b981aa64fb",
       "after": "enter",
-      "base": "3c3dff9b1b3cec356395696b999066a952712b7d",
-      "words": "| part AUT-7#5 | \"proxy close against the verbatim rule refused\" | packages/arguspilot/tests/test_closure_record.py::Verbatim.test_a_proxy_receipt_for_the_owner_rule_item_is_refused | cut: packages/arguspilot/closure_record.py:774 (`or []` -> `or rows`)<br>Path gov/closing.py:280 → ClosureRecord.issue → _bind | `AssertionError: RecordRefused not raised` | PROVEN |",
       "test": [
         "packages/arguspilot/tests/test_closure_record.py::Verbatim.test_a_proxy_receipt_for_the_owner_rule_item_is_refused"
       ]
     },
     "AUT-7#6": {
-      "row": "recut-rc-3.md:7",
-      "review": "recut-rc-3.md",
+      "row": "recut-rg-1.md:11",
+      "review": "recut-rg-1.md",
       "verdict": "PROVEN",
+      "words": "| part AUT-7#6 | \"proxy close against the verbatim rule refused\" | packages/arguspilot/tests/test_closure_record.py::Verbatim.test_a_proxy_receipt_for_the_owner_rule_item_is_refused<br>packages/arguspilot/tests/test_closure_record.py::Mutants.test_the_owner_s_rule_is_in_the_acceptance_hash | cut: packages/arguspilot/closure_record.py:774 (`or []` -> `or rows`)<br>cut: packages/arguspilot/closure_record.py:371 (`if not rule:` -> `if True:`)<br>Governor closing → ClosureRecord.issue → _bind, which matches the receipt to the verbatim item. | `FAIL: test_a_proxy_receipt_for_the_owner_rule_item_is_refused (test_closure_record.Verbatim)`<br>`AssertionError: RecordRefused not raised`<br>`FAIL: test_the_owner_s_rule_is_in_the_acceptance_hash (test_closure_record.Mutants)`<br>`AssertionError: '0160f7caf649fec8dd551095a1a2d7a1f6d93e394b00752fe6d6de1a8e420c1b' != 'a0c57c8da1b2a0a6769c2a1951103ac285f8a7f6e89fa86bc6aa45de0f37a405'` | PROVEN |",
+      "base": "3bfaab3941d801f996d316d19f29e4b981aa64fb",
       "after": "enter",
-      "base": "3c3dff9b1b3cec356395696b999066a952712b7d",
-      "words": "| part AUT-7#6 | \"proxy close against the verbatim rule refused\" | packages/arguspilot/tests/test_closure_record.py::Verbatim.test_a_proxy_receipt_for_the_owner_rule_item_is_refused<br>packages/arguspilot/tests/test_closure_record.py::Mutants.test_the_owner_s_rule_is_in_the_acceptance_hash | cut: packages/arguspilot/closure_record.py:774 (`or []` -> `or rows`)<br>cut: packages/arguspilot/closure_record.py:371 (`if not rule:` -> `if True:`)<br>Path gov/closing.py:280 → ClosureRecord.issue → acceptance_text and _bind | `AssertionError: RecordRefused not raised`<br>`AssertionError: '0160f7caf649fec8dd551095a1a2d7a1f6d93e394b00752fe6d6de1a8e420c1b' != 'a0c57c8da1b2a0a6769c2a1951103ac285f8a7f6e89fa86bc6aa45de0f37a405'` | PROVEN |",
       "test": [
         "packages/arguspilot/tests/test_closure_record.py::Verbatim.test_a_proxy_receipt_for_the_owner_rule_item_is_refused",
         "packages/arguspilot/tests/test_closure_record.py::Mutants.test_the_owner_s_rule_is_in_the_acceptance_hash"
@@ -658,12 +666,12 @@
       ]
     },
     "CLO-1#2": {
-      "row": "recut-rc-4.md:38",
-      "review": "recut-rc-4.md",
+      "row": "recut-rg-1.md:12",
+      "review": "recut-rg-1.md",
       "verdict": "PROVEN",
+      "words": "| part CLO-1#2 | \"Done without governor record flagged\" | packages/arguspilot/tests/test_done_ask.py::Record.test_a_done_without_a_record_is_flagged<br>packages/arguspilot/tests/test_wire_closure.py::OneBoardOneFact.test_the_same_board_is_one_event_and_a_new_flag_pages_once<br>packages/arguspilot/tests/test_wire_closure.py::DoneDrift.test_a_ticket_done_on_the_tracker_and_not_in_the_ledger_is_reported | cut: packages/arguspilot/done_ask.py:1387 (`flagged = \"done_without_record\"` -> `flagged = None`)<br>cut: packages/arguspilot/closure_drift.py:395 (`if category == \"done\":` -> `if False:`)<br>done_ask CLI → DoneGate.observe; governor tick → wiring.closure_drift → drift.check. | `FAIL: test_a_done_without_a_record_is_flagged (test_done_ask.Record)`<br>`AssertionError: None != 'done_without_record'`<br>`FAIL: test_the_same_board_is_one_event_and_a_new_flag_pages_once (test_wire_closure.OneBoardOneFact)`<br>`AssertionError: 'done_not_recorded' not found in ['closed_not_on_tracker', 'closed_route']`<br>`FAIL: test_a_ticket_done_on_the_tracker_and_not_in_the_ledger_is_reported (test_wire_closure.DoneDrift)`<br>`    self.assertIn(\"done_not_recorded\", kinds, body[\"rows\"])` | PROVEN |",
+      "base": "3bfaab3941d801f996d316d19f29e4b981aa64fb",
       "after": "enter",
-      "base": "3c3dff9b1b3cec356395696b999066a952712b7d",
-      "words": "| part CLO-1#2 | \"Done without governor record flagged\" | packages/arguspilot/tests/test_done_ask.py::Record.test_a_done_without_a_record_is_flagged; packages/arguspilot/tests/test_wire_closure.py::OneBoardOneFact.test_the_same_board_is_one_event_and_a_new_flag_pages_once; packages/arguspilot/tests/test_wire_closure.py::DoneDrift.test_a_ticket_done_on_the_tracker_and_not_in_the_ledger_is_reported | cut: packages/arguspilot/done_ask.py:1387 (`flagged = \"done_without_record\"` -> `flagged = None`); cut: packages/arguspilot/closure_drift.py:395 (`if category == \"done\":` -> `if False:`). The Done observer and governor tracker-versus-ledger check each flagged a missing record. | `FAIL: test_a_done_without_a_record_is_flagged (test_done_ask.Record)`; `AssertionError: None != 'done_without_record'`; `FAIL: test_the_same_board_is_one_event_and_a_new_flag_pages_once (test_wire_closure.OneBoardOneFact)`; `AssertionError: 'done_not_recorded' not found in ['closed_not_on_tracker', 'closed_route']`; `FAIL: test_a_ticket_done_on_the_tracker_and_not_in_the_ledger_is_reported (test_wire_closure.DoneDrift)` Restored: Ran 3 tests / OK. | PROVEN |",
       "test": [
         "packages/arguspilot/tests/test_done_ask.py::Record.test_a_done_without_a_record_is_flagged",
         "packages/arguspilot/tests/test_wire_closure.py::OneBoardOneFact.test_the_same_board_is_one_event_and_a_new_flag_pages_once",
@@ -671,12 +679,12 @@
       ]
     },
     "CLO-1#4": {
-      "row": "recut-rd-4.md:20",
-      "review": "recut-rd-4.md",
+      "row": "recut-rg-1.md:13",
+      "review": "recut-rg-1.md",
       "verdict": "PROVEN",
+      "words": "| part CLO-1#4 | \"an acceptance text changed while the governor is down withdraws the ask at the next start\" | packages/arguspilot/tests/test_closure_invalidate.py::Down.test_a_text_changed_while_the_governor_was_down_withdraws_the_ask<br>packages/arguspilot/tests/test_done_ask.py::Record.test_a_done_with_no_record_refuses_the_close<br>packages/arguspilot/tests/test_gov_closing_way.py::TextMoved.test_a_changed_text_withdraws_the_ask_and_does_not_close<br>packages/arguspilot/tests/test_gov_dispatch.py::Complete.test_a_moved_branch_withdraws_the_ask<br>packages/arguspilot/tests/test_proof4_closure.py::Down.test_a_text_changed_while_down_withdraws_on_the_first_tick_after<br>packages/arguspilot/tests/test_proof4_closure_edit.py::EditOnDisk.test_a_file_edit_with_no_tracker_alive_withdraws_on_the_first_tick | cut: packages/arguspilot/gov/closing.py:744 (`return closure_record.is_current(record, body, verdict, rule=rule, ⏎ conn=governor.store().connection())` -> `return True, \"\"`)<br>Governor tick → closing.stage → _fresh. The disk-edit case closes the first governor, edits the tracker file in a separate process and checks the first tick after reopening. | `FAIL: test_a_changed_text_withdraws_the_ask_and_does_not_close (test_gov_closing_way.TextMoved)`<br>`AssertionError: 'receipts_waiting' != 'withdrawn'`<br>`FAIL: test_a_text_changed_while_down_withdraws_on_the_first_tick_after (test_proof4_closure.Down)`<br>`AssertionError: 'receipts_waiting' != 'withdrawn'`<br>`FAIL: test_a_file_edit_with_no_tracker_alive_withdraws_on_the_first_tick (test_proof4_closure_edit.EditOnDisk)`<br>`AssertionError: 'receipts_waiting' != 'withdrawn'` | PROVEN |",
+      "base": "3bfaab3941d801f996d316d19f29e4b981aa64fb",
       "after": "enter",
-      "base": "942eb194ddc390e0c369b5a91981ce28fb4c66b7",
-      "words": "| part CLO-1#4 | \"an acceptance text changed while the governor is down withdraws the ask at the next start\" | packages/arguspilot/tests/test_gov_closing_way.py::TextMoved.test_a_changed_text_withdraws_the_ask_and_does_not_close; packages/arguspilot/tests/test_proof4_closure.py::Down.test_a_text_changed_while_down_withdraws_on_the_first_tick_after; packages/arguspilot/tests/test_proof4_closure_edit.py::EditOnDisk.test_a_file_edit_with_no_tracker_alive_withdraws_on_the_first_tick; packages/arguspilot/tests/test_closure_invalidate.py::Down.test_a_text_changed_while_the_governor_was_down_withdraws_the_ask | cut: packages/arguspilot/gov/closing.py:744 (`return closure_record.is_current(record, body, verdict, rule=rule,` -> `return (True,`); cut: packages/arguspilot/gov/closing.py:745 (`conn=governor.store().connection())` -> `\"\")`) | FAIL: test_a_changed_text_withdraws_the_ask_and_does_not_close (test_gov_closing_way.TextMoved); AssertionError: 'receipts_waiting' != 'withdrawn'; FAIL: test_a_text_changed_while_down_withdraws_on_the_first_tick_after (test_proof4_closure.Down); AssertionError: 'receipts_waiting' != 'withdrawn'; FAIL: test_a_file_edit_with_no_tracker_alive_withdraws_on_the_first_tick (test_proof4_closure_edit.EditOnDisk); AssertionError: 'receipts_waiting' != 'withdrawn' Restored green (6). The old governor closes, a separate process replaces the tracker file, and a new governor loads the edited body before its first tick. Prior red covered comparing the text and naming the change. The closed object is still referenced by fixture cleanup; the replacement uses a fresh tracker loaded from the edited file. | PROVEN |",
       "test": [
         "packages/arguspilot/tests/test_closure_invalidate.py::Down.test_a_text_changed_while_the_governor_was_down_withdraws_the_ask",
         "packages/arguspilot/tests/test_done_ask.py::Record.test_a_done_with_no_record_refuses_the_close",
@@ -721,12 +729,12 @@
       ]
     },
     "CLO-3#2": {
-      "row": "recut-rc-1.md:36",
-      "review": "recut-rc-1.md",
+      "row": "recut-rg-2.md:5",
+      "review": "recut-rg-2.md",
       "verdict": "PROVEN",
+      "words": "| part CLO-3#2 | \"R11: a finding in the review record but absent from the close request refuses close\" | packages/arguspilot/tests/test_closure_invalidate.py::Findings.test_a_finding_absent_from_the_close_request_refuses_close | cut: packages/arguspilot/closure_invalidate.py:558 (`if found.absent:` -> `if False:`)<br>Done close calls closure_invalidate.refuse. | `AssertionError: (<class 'done_ask.DoneRefused'>, <class 'closure_invalidate.InvalidRefused'>) not raised` | PROVEN |",
+      "base": "3bfaab3941d801f996d316d19f29e4b981aa64fb",
       "after": "enter",
-      "base": "3c3dff9b1b3cec356395696b999066a952712b7d",
-      "words": "| part CLO-3#2 | \"R11: a finding in the review record but absent from the close request refuses close\" | packages/arguspilot/tests/test_closure_invalidate.py::Findings.test_a_finding_absent_from_the_close_request_refuses_close | cut: packages/arguspilot/closure_invalidate.py:558 (`if found.absent:` -> `if False:`) — Done close → closure_invalidate.refuse | AssertionError: (<class 'done_ask.DoneRefused'>, <class 'closure_invalidate.InvalidRefused'>) not raised | PROVEN |",
       "test": [
         "packages/arguspilot/tests/test_closure_invalidate.py::Findings.test_a_finding_absent_from_the_close_request_refuses_close"
       ]
@@ -797,12 +805,12 @@
       ]
     },
     "COU-4#1": {
-      "row": "recut-rd-2.md:11",
-      "review": "recut-rd-2.md",
+      "row": "recut-rg-2.md:8",
+      "review": "recut-rg-2.md",
       "verdict": "PROVEN",
+      "words": "| part COU-4#1 | \"three bar cases in S5 row\" | packages/arguspilot/tests/test_bar_approval.py::Findings.test_a_finding_is_listed_and_holds_nothing<br>packages/arguspilot/tests/test_bar_approval.py::Findings.test_the_same_finding_as_a_failing_test_turns_required_ci_red<br>packages/arguspilot/tests/test_bar_approval.py::Findings.test_a_council_pass_on_a_red_pr_gives_nothing<br>packages/arguspilot/tests/test_proof2_findings_only.py::Listed.test_a_listed_finding_does_not_withhold_the_approval | cut: packages/arguspilot/bar/approval.py:1015 (`if blank and not _list_stood(writer, pr):` -> `if True:`)<br>cut: packages/arguspilot/bar/bar_evaluator.py:555 (`if str(run.status).lower() not in (\"success\", \"green\"):` -> `if False:`)<br>cut: packages/arguspilot/bar/bar_evaluator.py:567 (`elif state != \"success\":` -> `elif False:`)<br>cut: packages/arguspilot/gov/bar_hook.py:1296 (`if approved:` -> `if approved and not entry[\"findings\"].get(\"listed\"):`)<br>The governor bar hook posts findings, evaluates required CI and posts the approval. | `AssertionError: 'already' != 'approved'`<br>`FAIL: test_a_council_pass_on_a_red_pr_gives_nothing (test_bar_approval.Findings)`<br>`FAIL: test_the_same_finding_as_a_failing_test_turns_required_ci_red (test_bar_approval.Findings)`<br>`AssertionError: True is not false : approved (governor_required)`<br>`FAIL: test_a_listed_finding_does_not_withhold_the_approval (test_proof2_findings_only.Listed)`<br>`self.assertIn(\"governor-bar\", names,` | PROVEN |",
+      "base": "3bfaab3941d801f996d316d19f29e4b981aa64fb",
       "after": "enter",
-      "base": "c0ca8ae86884be1be2cf6b2a1a9d58af6a3dd704",
-      "words": "| part COU-4#1 | \"three bar cases in S5 row\" | packages/arguspilot/tests/test_bar_approval.py::Findings.test_a_finding_is_listed_and_holds_nothing; packages/arguspilot/tests/test_bar_approval.py::Findings.test_a_council_pass_on_a_red_pr_gives_nothing; packages/arguspilot/tests/test_bar_approval.py::Findings.test_the_same_finding_as_a_failing_test_turns_required_ci_red; packages/arguspilot/tests/test_proof2_findings_only.py::Listed.test_a_listed_finding_does_not_withhold_the_approval | cut: packages/arguspilot/gov/bar_hook.py:1102 (`if approved:` -> `if approved and not entry[\"findings\"].get(\"listed\"):`) | `FAIL: test_a_listed_finding_does_not_withhold_the_approval (test_proof2_findings_only.Listed)` `self.assertIn(\"governor-bar\", names,` `AssertionError: 'governor-bar' not found in ['governor-bar-findings']` (error prefix). RC-2 already saw the findings post and both CI refusals go red. The new assertion observes the approval check on the host after a real tick. | PROVEN |",
       "test": [
         "packages/arguspilot/tests/test_bar_approval.py::Findings.test_a_finding_is_listed_and_holds_nothing",
         "packages/arguspilot/tests/test_bar_approval.py::Findings.test_a_council_pass_on_a_red_pr_gives_nothing",
@@ -811,12 +819,12 @@
       ]
     },
     "COU-4#2": {
-      "row": "recut-rd-2.md:12",
-      "review": "recut-rd-2.md",
+      "row": "recut-rg-2.md:9",
+      "review": "recut-rg-2.md",
       "verdict": "PROVEN",
+      "words": "| part COU-4#2 | \"bar cases in S5 row; import scan\" | packages/arguspilot/tests/test_bar_approval.py::Findings.test_a_finding_is_listed_and_holds_nothing<br>packages/arguspilot/tests/test_bar_approval.py::Findings.test_the_same_finding_as_a_failing_test_turns_required_ci_red<br>packages/arguspilot/tests/test_bar_approval.py::Findings.test_a_council_pass_on_a_red_pr_gives_nothing<br>packages/arguspilot/tests/test_proof2_findings_only.py::Listed.test_a_listed_finding_does_not_withhold_the_approval<br>packages/arguspilot/tests/test_bar_suite.py::Council.test_no_bar_module_imports_a_council_or_disproof_module<br>packages/arguspilot/tests/test_bar_suite.py::Council.test_the_scan_does_see_a_council_import_when_it_is_there<br>packages/arguspilot/tests/test_bar_suite.py::Council.test_no_bar_module_imports_a_council_row_reader<br>packages/arguspilot/tests/test_no_council_import.py::NoCouncilImport.test_no_module_imports_a_cut_module<br>packages/arguspilot/tests/test_no_council_import.py::NoCouncilImport.test_no_entry_point_reaches_a_cut_module<br>packages/arguspilot/tests/test_no_council_import.py::NoCouncilImport.test_the_walker_does_see_council_when_it_is_there<br>packages/arguspilot/tests/test_no_council_import.py::NoCouncilImport.test_a_relative_import_reaches_the_cut_module_too<br>packages/arguspilot/tests/test_cou4_import_scan.py::SelfCheck.test_the_walker_sees_a_planted_council_import<br>packages/arguspilot/tests/test_cou4_import_scan.py::SelfCheck.test_the_walker_sees_a_relative_council_import<br>packages/arguspilot/tests/test_cou4_import_scan.py::SelfCheck.test_the_shipped_scan_agrees_on_the_relative_form | cut: packages/arguspilot/bar/approval.py:1015 (`if blank and not _list_stood(writer, pr):` -> `if True:`)<br>cut: packages/arguspilot/bar/bar_evaluator.py:555 (`if str(run.status).lower() not in (\"success\", \"green\"):` -> `if False:`)<br>cut: packages/arguspilot/bar/bar_evaluator.py:567 (`elif state != \"success\":` -> `elif False:`)<br>cut: packages/arguspilot/gov/bar_hook.py:1296 (`if approved:` -> `if approved and not entry[\"findings\"].get(\"listed\"):`)<br>cut: packages/arguspilot/bar/cli.py:283 (`if hit:` -> `if False:`)<br>The governor bar hook posts findings, evaluates required CI and posts the approval. The bar council command calls council_imports. | `AssertionError: 'already' != 'approved'`<br>`FAIL: test_a_council_pass_on_a_red_pr_gives_nothing (test_bar_approval.Findings)`<br>`FAIL: test_the_same_finding_as_a_failing_test_turns_required_ci_red (test_bar_approval.Findings)`<br>`AssertionError: True is not false : approved (governor_required)`<br>`FAIL: test_a_listed_finding_does_not_withhold_the_approval (test_proof2_findings_only.Listed)`<br>`FAIL: test_the_scan_does_see_a_council_import_when_it_is_there (test_bar_suite.Council)`<br>`FAIL: test_the_shipped_scan_agrees_on_the_relative_form (test_cou4_import_scan.SelfCheck)`<br>`AssertionError: 0 != 1 : {`<br>`self.assertIn(\"governor-bar\", names,` | PROVEN |",
+      "base": "3bfaab3941d801f996d316d19f29e4b981aa64fb",
       "after": "enter",
-      "base": "c0ca8ae86884be1be2cf6b2a1a9d58af6a3dd704",
-      "words": "| part COU-4#2 | \"bar cases in S5 row; import scan\" | packages/arguspilot/tests/test_bar_suite.py::Council.test_no_bar_module_imports_a_council_or_disproof_module; packages/arguspilot/tests/test_bar_suite.py::Council.test_the_scan_does_see_a_council_import_when_it_is_there; packages/arguspilot/tests/test_bar_suite.py::Council.test_no_bar_module_imports_a_council_row_reader; packages/arguspilot/tests/test_bar_approval.py::Findings.test_a_finding_is_listed_and_holds_nothing; packages/arguspilot/tests/test_bar_approval.py::Findings.test_the_same_finding_as_a_failing_test_turns_required_ci_red; packages/arguspilot/tests/test_bar_approval.py::Findings.test_a_council_pass_on_a_red_pr_gives_nothing; packages/arguspilot/tests/test_proof2_findings_only.py::Listed.test_a_listed_finding_does_not_withhold_the_approval | cut: packages/arguspilot/gov/bar_hook.py:1102 (`if approved:` -> `if approved and not entry[\"findings\"].get(\"listed\"):`) | `FAIL: test_a_listed_finding_does_not_withhold_the_approval (test_proof2_findings_only.Listed)` `self.assertIn(\"governor-bar\", names,` `AssertionError: 'governor-bar' not found in ['governor-bar-findings']` (error prefix). RC-2 already saw the findings post and both CI refusals go red, along with the import scan. The new assertion observes the approval check on the host after a real tick. | PROVEN |",
       "test": [
         "packages/arguspilot/tests/test_no_council_import.py",
         "packages/arguspilot/tests/test_bar_suite.py::Council",
@@ -827,16 +835,23 @@
         "packages/arguspilot/tests/test_bar_suite.py::Council.test_no_bar_module_imports_a_council_row_reader",
         "packages/arguspilot/tests/test_bar_approval.py::Findings.test_a_finding_is_listed_and_holds_nothing",
         "packages/arguspilot/tests/test_bar_approval.py::Findings.test_a_council_pass_on_a_red_pr_gives_nothing",
-        "packages/arguspilot/tests/test_proof2_findings_only.py::Listed.test_a_listed_finding_does_not_withhold_the_approval"
+        "packages/arguspilot/tests/test_proof2_findings_only.py::Listed.test_a_listed_finding_does_not_withhold_the_approval",
+        "packages/arguspilot/tests/test_no_council_import.py::NoCouncilImport.test_no_module_imports_a_cut_module",
+        "packages/arguspilot/tests/test_no_council_import.py::NoCouncilImport.test_no_entry_point_reaches_a_cut_module",
+        "packages/arguspilot/tests/test_no_council_import.py::NoCouncilImport.test_the_walker_does_see_council_when_it_is_there",
+        "packages/arguspilot/tests/test_no_council_import.py::NoCouncilImport.test_a_relative_import_reaches_the_cut_module_too",
+        "packages/arguspilot/tests/test_cou4_import_scan.py::SelfCheck.test_the_walker_sees_a_planted_council_import",
+        "packages/arguspilot/tests/test_cou4_import_scan.py::SelfCheck.test_the_walker_sees_a_relative_council_import",
+        "packages/arguspilot/tests/test_cou4_import_scan.py::SelfCheck.test_the_shipped_scan_agrees_on_the_relative_form"
       ]
     },
     "COU-4#3": {
-      "row": "recut-rd-2.md:13",
-      "review": "recut-rd-2.md",
+      "row": "recut-rg-2.md:10",
+      "review": "recut-rg-2.md",
       "verdict": "PROVEN",
+      "words": "| part COU-4#3 | \"bar cases in S5 row; import scan\" | packages/arguspilot/tests/test_bar_approval.py::Findings.test_a_finding_is_listed_and_holds_nothing<br>packages/arguspilot/tests/test_bar_approval.py::Findings.test_the_same_finding_as_a_failing_test_turns_required_ci_red<br>packages/arguspilot/tests/test_bar_approval.py::Findings.test_a_council_pass_on_a_red_pr_gives_nothing<br>packages/arguspilot/tests/test_proof2_findings_only.py::Listed.test_a_listed_finding_does_not_withhold_the_approval<br>packages/arguspilot/tests/test_bar_suite.py::Council.test_no_bar_module_imports_a_council_or_disproof_module<br>packages/arguspilot/tests/test_bar_suite.py::Council.test_the_scan_does_see_a_council_import_when_it_is_there<br>packages/arguspilot/tests/test_bar_suite.py::Council.test_no_bar_module_imports_a_council_row_reader<br>packages/arguspilot/tests/test_no_council_import.py::NoCouncilImport.test_no_module_imports_a_cut_module<br>packages/arguspilot/tests/test_no_council_import.py::NoCouncilImport.test_no_entry_point_reaches_a_cut_module<br>packages/arguspilot/tests/test_no_council_import.py::NoCouncilImport.test_the_walker_does_see_council_when_it_is_there<br>packages/arguspilot/tests/test_no_council_import.py::NoCouncilImport.test_a_relative_import_reaches_the_cut_module_too<br>packages/arguspilot/tests/test_cou4_import_scan.py::SelfCheck.test_the_walker_sees_a_planted_council_import<br>packages/arguspilot/tests/test_cou4_import_scan.py::SelfCheck.test_the_walker_sees_a_relative_council_import<br>packages/arguspilot/tests/test_cou4_import_scan.py::SelfCheck.test_the_shipped_scan_agrees_on_the_relative_form | cut: packages/arguspilot/bar/approval.py:1015 (`if blank and not _list_stood(writer, pr):` -> `if True:`)<br>cut: packages/arguspilot/bar/bar_evaluator.py:555 (`if str(run.status).lower() not in (\"success\", \"green\"):` -> `if False:`)<br>cut: packages/arguspilot/bar/bar_evaluator.py:567 (`elif state != \"success\":` -> `elif False:`)<br>cut: packages/arguspilot/gov/bar_hook.py:1296 (`if approved:` -> `if approved and not entry[\"findings\"].get(\"listed\"):`)<br>cut: packages/arguspilot/bar/cli.py:283 (`if hit:` -> `if False:`)<br>The governor bar hook posts findings, evaluates required CI and posts the approval. The bar council command calls council_imports. | `AssertionError: 'already' != 'approved'`<br>`FAIL: test_a_council_pass_on_a_red_pr_gives_nothing (test_bar_approval.Findings)`<br>`FAIL: test_the_same_finding_as_a_failing_test_turns_required_ci_red (test_bar_approval.Findings)`<br>`AssertionError: True is not false : approved (governor_required)`<br>`FAIL: test_a_listed_finding_does_not_withhold_the_approval (test_proof2_findings_only.Listed)`<br>`FAIL: test_the_scan_does_see_a_council_import_when_it_is_there (test_bar_suite.Council)`<br>`FAIL: test_the_shipped_scan_agrees_on_the_relative_form (test_cou4_import_scan.SelfCheck)`<br>`AssertionError: 0 != 1 : {`<br>`self.assertIn(\"governor-bar\", names,` | PROVEN |",
+      "base": "3bfaab3941d801f996d316d19f29e4b981aa64fb",
       "after": "enter",
-      "base": "c0ca8ae86884be1be2cf6b2a1a9d58af6a3dd704",
-      "words": "| part COU-4#3 | \"bar cases in S5 row; import scan\" | packages/arguspilot/tests/test_no_council_import.py::NoCouncilImport.test_no_module_imports_a_cut_module; packages/arguspilot/tests/test_no_council_import.py::NoCouncilImport.test_no_entry_point_reaches_a_cut_module; packages/arguspilot/tests/test_no_council_import.py::NoCouncilImport.test_the_walker_does_see_council_when_it_is_there; packages/arguspilot/tests/test_no_council_import.py::NoCouncilImport.test_a_relative_import_reaches_the_cut_module_too; packages/arguspilot/tests/test_cou4_import_scan.py::SelfCheck.test_the_walker_sees_a_planted_council_import; packages/arguspilot/tests/test_cou4_import_scan.py::SelfCheck.test_the_walker_sees_a_relative_council_import; packages/arguspilot/tests/test_cou4_import_scan.py::SelfCheck.test_the_shipped_scan_agrees_on_the_relative_form; packages/arguspilot/tests/test_bar_suite.py::Council.test_no_bar_module_imports_a_council_or_disproof_module; packages/arguspilot/tests/test_bar_approval.py::Findings.test_the_same_finding_as_a_failing_test_turns_required_ci_red; packages/arguspilot/tests/test_bar_approval.py::Findings.test_a_council_pass_on_a_red_pr_gives_nothing; packages/arguspilot/tests/test_proof2_findings_only.py::Listed.test_a_listed_finding_does_not_withhold_the_approval | cut: packages/arguspilot/gov/bar_hook.py:1102 (`if approved:` -> `if approved and not entry[\"findings\"].get(\"listed\"):`) | `FAIL: test_a_listed_finding_does_not_withhold_the_approval (test_proof2_findings_only.Listed)` `self.assertIn(\"governor-bar\", names,` `AssertionError: 'governor-bar' not found in ['governor-bar-findings']` (error prefix). RC-2 already saw the findings post and both CI refusals go red, along with the import scan. The new assertion observes the approval check on the host after a real tick. | PROVEN |",
       "test": [
         "packages/arguspilot/tests/test_no_council_import.py::NoCouncilImport",
         "packages/arguspilot/tests/test_cou4_import_scan.py::SelfCheck",
@@ -850,7 +865,10 @@
         "packages/arguspilot/tests/test_cou4_import_scan.py::SelfCheck.test_the_walker_sees_a_planted_council_import",
         "packages/arguspilot/tests/test_cou4_import_scan.py::SelfCheck.test_the_walker_sees_a_relative_council_import",
         "packages/arguspilot/tests/test_cou4_import_scan.py::SelfCheck.test_the_shipped_scan_agrees_on_the_relative_form",
-        "packages/arguspilot/tests/test_proof2_findings_only.py::Listed.test_a_listed_finding_does_not_withhold_the_approval"
+        "packages/arguspilot/tests/test_proof2_findings_only.py::Listed.test_a_listed_finding_does_not_withhold_the_approval",
+        "packages/arguspilot/tests/test_bar_approval.py::Findings.test_a_finding_is_listed_and_holds_nothing",
+        "packages/arguspilot/tests/test_bar_suite.py::Council.test_the_scan_does_see_a_council_import_when_it_is_there",
+        "packages/arguspilot/tests/test_bar_suite.py::Council.test_no_bar_module_imports_a_council_row_reader"
       ]
     },
     "CTL-1#1": {
@@ -1301,20 +1319,35 @@
       ]
     },
     "GOV-4#1": {
-      "row": "recut-rd-4.md:21",
-      "review": "recut-rd-4.md",
-      "verdict": "PARTLY",
-      "after": "open",
-      "why": "The live child correctly produces an unproven stop under S7a row 59. Keeping only the last host session in cancel and read-back leaves the named tests green, so the zero count across the session tree is missing. The fixture supplies the process root and kills the child before retry. The reported third-step gap is confirmed by gov/upkeep.py:194,305 and gov/stop.py:288–291.",
-      "why_from": "recut-rd-4.md"
+      "row": "recut-x-15i.md:5",
+      "review": "recut-x-15i.md",
+      "verdict": "PROVEN",
+      "words": "| part GOV-4#1 | 0 processes and tasks remain | packages/arguspilot/tests/test_gov_stop_env.py::Edges.test_one_being_cleared_away_is_gone_and_a_live_one_is_not<br>packages/arguspilot/tests/test_gov_stop_env.py::Edges.test_one_that_exited_after_the_scan_is_not_quiet<br>packages/arguspilot/tests/test_gov_stop_env.py::SessionWork.test_the_session_s_own_work_is_named_then_ended_by_its_id<br>packages/arguspilot/tests/test_gov_stop_env.py::Hold.test_a_hold_on_the_stop_action_ends_it_too<br>packages/arguspilot/tests/test_gov_stop_env.py::Edges.test_a_child_born_after_the_scan_is_still_seen | Exit code — treat every successful query as proof of exit, including 259.<br>Survivor — discard a match that exited during read-back.<br>Find — discard matched identities.<br>Name — write PID zero.<br>End — skip termination.<br>Abort — enable termination on abort.<br>Second scan — reuse the first table. | Exit code — AssertionError: 'skipped' != 'unreadable'<br>Survivor — AssertionError: Lists differ: [] != [{'kind': 'env_session', 'pid': 33924}]<br>Find — AssertionError: 52908 not found in [] : no pass names the process carrying the lane's own id (52908): the stop read a helper it could not see<br>Name — AssertionError: 37988 not found in [0] : no pass names the process carrying the lane's own id (37988): the stop read a helper it could not see<br>End — AssertionError: 'given_up' != 'closed'<br>Abort — AssertionError: Lists differ: [] != ['s7a/lane-a']<br>Second scan — AssertionError: Lists differ: [] != [58564] | PROVEN |",
+      "base": "45e4724bde896e9d14108c99b24656df45994f72",
+      "after": "enter",
+      "test": [
+        "packages/arguspilot/tests/test_gov_host_tree.py::HostTree.test_a_start_writes_the_host_it_runs_in_on_the_lane_s_lease",
+        "packages/arguspilot/tests/test_gov_upkeep.py::Cancel.test_the_stop_ends_the_tree_the_launcher_recorded",
+        "packages/arguspilot/tests/test_gov_stop_env.py::Edges.test_one_being_cleared_away_is_gone_and_a_live_one_is_not",
+        "packages/arguspilot/tests/test_gov_stop_env.py::Edges.test_one_that_exited_after_the_scan_is_not_quiet",
+        "packages/arguspilot/tests/test_gov_stop_env.py::SessionWork.test_the_session_s_own_work_is_named_then_ended_by_its_id",
+        "packages/arguspilot/tests/test_gov_stop_env.py::Hold.test_a_hold_on_the_stop_action_ends_it_too",
+        "packages/arguspilot/tests/test_gov_stop_env.py::Edges.test_a_child_born_after_the_scan_is_still_seen"
+      ]
     },
     "GOV-4#2": {
-      "row": "recut-rd-4.md:22",
-      "review": "recut-rd-4.md",
-      "verdict": "PARTLY",
-      "after": "open",
-      "why": "The queue-only cut now fails and the cancel-pass record contains the host's queued prompt ID. Turning off include_background on the shipped cancel request leaves every named assertion green. S3's cancel explicitly includes the session's background work.",
-      "why_from": "recut-rd-4.md"
+      "row": "recut-x-15i.md:6",
+      "review": "recut-x-15i.md",
+      "verdict": "PROVEN",
+      "words": "| part GOV-4#2 | for a lane in a host session by the host's cancel and the read-back S3 established, GOV-4 | packages/arguspilot/tests/test_survivors_background.py::Background.test_the_cancel_takes_the_session_s_background_work<br>packages/arguspilot/tests/test_f49_cancel_agent.py::TwoAgents.test_a_cancel_for_one_agent_leaves_another_agent_running<br>packages/arguspilot/tests/test_gov_host_tree.py::HostTree.test_the_killer_still_takes_a_launcher_s_row<br>packages/arguspilot/tests/test_gov_upkeep.py::Cancel.test_the_stop_ends_the_tree_the_launcher_recorded | Turn off include_background. Separately omit the agent ID. | Background — AssertionError: 'given_up' != 'closed'<br>Agent — 'main' : the cancel named no agent, so it names every agent of the session: [None] | PROVEN |",
+      "base": "45e4724bde896e9d14108c99b24656df45994f72",
+      "after": "enter",
+      "test": [
+        "packages/arguspilot/tests/test_gov_host_tree.py::HostTree.test_the_killer_still_takes_a_launcher_s_row",
+        "packages/arguspilot/tests/test_gov_upkeep.py::Cancel.test_the_stop_ends_the_tree_the_launcher_recorded",
+        "packages/arguspilot/tests/test_survivors_background.py::Background.test_the_cancel_takes_the_session_s_background_work",
+        "packages/arguspilot/tests/test_f49_cancel_agent.py::TwoAgents.test_a_cancel_for_one_agent_leaves_another_agent_running"
+      ]
     },
     "GOV-5#1": {
       "row": "recut-rc-2.md:13",
@@ -1516,12 +1549,14 @@
       ]
     },
     "LED-2#1": {
-      "row": "recut-rd-3.md:7",
-      "review": "recut-rd-3.md",
+      "row": "recut-rg-2.md:12",
+      "review": "recut-rg-2.md",
       "verdict": "PARTLY",
+      "words": "| part LED-2#1 | \"the governor is killed after each kind of remote write and before its result row: after the restart one remote object and one completed row exist, and a landed batch is attributed\" | packages/arguspilot/tests/test_crash_governor_producers.py::Producers.test_each_produced_kind_is_one_object_and_one_row_after_the_restart<br>core/tests/test_remote_writes.py::KillAfterTheWrite.test_each_kind_killed_after_its_write_leaves_one_object_and_one_row<br>core/tests/test_remote_writes.py::Crash.test_one_remote_object_and_one_completed_row<br>packages/arguspilot/tests/test_crash_plan_one_copy.py::OneCopy.test_a_plan_publication_is_one_copy_and_its_row_names_it<br>packages/arguspilot/tests/test_crash_governor_one_object.py::One.test_each_produced_kind_is_one_object_at_the_kill_and_after<br>packages/arguspilot/tests/test_wire_d.py::MergedSide.test_a_landed_batch_attributes_its_merges_and_the_fact_survives_a_restart<br>packages/arguspilot/tests/test_s4_train_hands.py::Once.test_single_ticks_settle_a_batch_left_at_merged<br>core/tests/test_sprint_ab.py::Survivors.test_a_merge_no_pull_request_names_is_unattributed<br>packages/arguspilot/tests/test_gov_smoke_legs.py::Legs.test_every_writer_kind_is_killed_as_a_process_or_named | cut: core/remote_writes.py:970 (`'OUTCOME_UNKNOWN'` -> `'LANDED'`)<br>cut: core/remote_writes.py:1423 (`if not attempted and not reading.compared:` -> `if True:`)<br>cut: packages/arguspilot/bar/hosts.py:1227 (`\"the bar approved %s\" % intent_key` -> `\"the bar approved\"`)<br>cut: core/remote_writes.py:1931 (`return self._after(intent, lease, adapter, state=intended,` -> `return (self._after(intent, lease, adapter, state=intended,`)<br>cut: core/remote_writes.py:1932 (`answered=answered)` -> `answered=answered), call(watched, intent.key))[0]`)<br>cut: packages/arguspilot/gov/bar_hook.py:598 (`self._landed &#124;= set(numbers or ())` -> `self._landed.difference_update(numbers or ())`)<br>cut: core/merge_train.py:2816 (`self.repo.push(ref, sha, f\"train: composed {kind} {sha[:12]}\")` -> `pass`)<br>The governor tick settles interrupted writes. The bar hook records landed batch members. Removing the train push left the all-kinds writer test green. | `FAIL: test_each_produced_kind_is_one_object_and_one_row_after_the_restart (test_crash_governor_producers.Producers) (kind='approval')`<br>`AssertionError: 'LANDED' != 'OUTCOME_UNKNOWN'`<br>`AssertionError: 'OUTCOME_UNKNOWN' != 'CONFIRMED'`<br>`AssertionError: 'OUTCOME_UNKNOWN' != 'LANDED'`<br>`FAIL: test_each_produced_kind_is_one_object_at_the_kill_and_after (test_crash_governor_one_object.One) (kind='approval')`<br>`AssertionError: 0 != 1 : the far side holds 0 objects for the killed 'approval' write: []`<br>`FAIL: test_one_remote_object_and_one_completed_row (test_remote_writes.Crash) (kill_at=0)`<br>`    self.assertEqual(len(case.remote.objects()), 1,`<br>`AssertionError: Lists differ: [] != [1, 2]`<br>`AssertionError: Items in the second set but not the first:` | PARTLY |",
+      "base": "3bfaab3941d801f996d316d19f29e4b981aa64fb",
       "after": "open",
-      "why": "Recovery and attribution have assertion reds, but the child is a fixture calling send and the parent calls reconcile. Disabling the governor’s actual page write leaves the named tests green.",
-      "why_from": "recut-rd-3.md"
+      "why": "The process-kill fixture covers five writer kinds and misses the shipped train push. At the kill it reads an existing OUTCOME_UNKNOWN result row. The restart completes that row. The evidence supports a kill before completion but contradicts a kill before the row exists.",
+      "why_from": "recut-rg-2.md"
     },
     "LED-2#2": {
       "row": "recut-rd-3.md:8",
@@ -1561,12 +1596,14 @@
       ]
     },
     "LED-2#5": {
-      "row": "recut-rd-3.md:9",
-      "review": "recut-rd-3.md",
-      "verdict": "NOT PROVEN",
+      "row": "recut-rg-2.md:11",
+      "review": "recut-rg-2.md",
+      "verdict": "PARTLY",
+      "words": "| part LED-2#5 | \"the governor is killed after each kind of remote write\" | packages/arguspilot/tests/test_crash_governor_table.py::TheTable.test_the_table_covers_the_product_s_own_list<br>packages/arguspilot/tests/test_crash_governor_table.py::TheTable.test_every_writer_of_every_kind_is_the_set_this_table_names<br>packages/arguspilot/tests/test_crash_governor_table.py::TheTable.test_a_kind_a_shipped_path_cannot_reach_is_red_when_one_appears<br>packages/arguspilot/tests/test_crash_governor_table.py::TheTable.test_a_kind_with_no_writer_has_a_send_site_nowhere<br>packages/arguspilot/tests/test_crash_governor_table.py::TheTable.test_each_produced_kind_names_an_entry_point_and_its_own_module<br>packages/arguspilot/tests/test_gov_smoke_legs.py::Legs.test_every_writer_kind_is_killed_as_a_process_or_named<br>packages/arguspilot/tests/test_crash_governor_producers.py::Producers.test_each_produced_kind_is_one_object_and_one_row_after_the_restart<br>core/tests/test_remote_writes.py::KillAfterTheWrite.test_each_kind_killed_after_its_write_leaves_one_object_and_one_row | cut: packages/arguspilot/gov/pages.py:334 (`kind=\"page\"` -> `kind=\"prompt\"`)<br>cut: core/remote_writes.py:970 (`'OUTCOME_UNKNOWN'` -> `'LANDED'`)<br>cut: core/merge_train.py:2816 (`self.repo.push(ref, sha, f\"train: composed {kind} {sha[:12]}\")` -> `pass`)<br>The tick reached five writer kinds. The two assigned methods stayed green with the train push removed. | `AssertionError: Lists differ: ['packages/arguspilot/gov/pages.py'] != []`<br>`FAIL: test_each_produced_kind_is_one_object_and_one_row_after_the_restart (test_crash_governor_producers.Producers) (kind='approval')`<br>`FAIL: test_each_produced_kind_is_one_object_and_one_row_after_the_restart (test_crash_governor_producers.Producers) (kind='comment')`<br>`FAIL: test_each_produced_kind_is_one_object_and_one_row_after_the_restart (test_crash_governor_producers.Producers) (kind='page')`<br>`FAIL: test_each_produced_kind_is_one_object_and_one_row_after_the_restart (test_crash_governor_producers.Producers) (kind='plan_publish')`<br>`FAIL: test_each_produced_kind_is_one_object_and_one_row_after_the_restart (test_crash_governor_producers.Producers) (kind='status_write')`<br>`AssertionError: 'LANDED' != 'OUTCOME_UNKNOWN'` | PARTLY |",
+      "base": "3bfaab3941d801f996d316d19f29e4b981aa64fb",
       "after": "open",
-      "why": "The real process death covers the writer primitive. The child never runs the governor. Disabling even its page write leaves the named cases green.",
-      "why_from": "recut-rd-3.md"
+      "why": "The governor process was killed inside approval, comment, page, plan publication and status writes. The twelve-kind test simulates interruption in one process. The governor also launches the merge train, whose push is outside those five process kills. Removing that push left the assigned kill tests green.",
+      "why_from": "recut-rg-2.md"
     },
     "LED-2#6": {
       "row": "recut-rd-3.md:10",
@@ -1622,12 +1659,12 @@
       ]
     },
     "LED-4#1": {
-      "row": "recut-rc-2.md:5",
-      "review": "recut-rc-2.md",
+      "row": "recut-rg-2.md:6",
+      "review": "recut-rg-2.md",
       "verdict": "PROVEN",
+      "words": "| part LED-4#1 | \"M07 stub detected\" | core/tests/test_remote_writes.py::Drift.test_a_keyless_persons_comment_is_ordinary_and_the_bots_is_drift | cut: core/remote_writes.py:2150 (`elif own is not None and author == own:` -> `elif False:`)<br>The state command calls RemoteWriter.drift.<br>cut: core/remote_writes.py:2150 (`elif own is not None and author == own:` -> `elif own is not None:`) | `AssertionError: Lists differ: [] != [('C-2', 'comment:no-key')]`<br>`AssertionError: Lists differ: [('C-1', 'comment:no-key'), ('C-2', 'comment:no-key')] != [('C-2', 'comment:no-key')]` | PROVEN |",
+      "base": "3bfaab3941d801f996d316d19f29e4b981aa64fb",
       "after": "enter",
-      "base": "3c3dff9b1b3cec356395696b999066a952712b7d",
-      "words": "| part LED-4#1 | \"M07 stub detected\" | core/tests/test_remote_writes.py::Drift.test_a_keyless_persons_comment_is_ordinary_and_the_bots_is_drift | cut: core/remote_writes.py:2150 (`elif own is not None and author == own:` -> `elif False:`) | `FAIL: test_a_keyless_persons_comment_is_ordinary_and_the_bots_is_drift (test_remote_writes.Drift)` `AssertionError: Lists differ: [] != [('C-2', 'comment:no-key')]` | PROVEN |",
       "test": [
         "core/tests/test_remote_writes.py::Drift.test_a_keyless_persons_comment_is_ordinary_and_the_bots_is_drift"
       ]
@@ -1646,75 +1683,88 @@
       ]
     },
     "LED-4#2": {
-      "row": "recut-rc-2.md:6",
-      "review": "recut-rc-2.md",
+      "row": "recut-rg-2.md:7",
+      "review": "recut-rg-2.md",
       "verdict": "PROVEN",
+      "words": "| part LED-4#2 | \"raw-tool drift flagged\" | core/tests/test_remote_writes.py::Drift.test_an_unattributed_write_is_flagged | cut: core/remote_writes.py:2172 (`if self.intent_by_key(key) is None:` -> `if False:`)<br>The state command calls RemoteWriter.drift.<br>cut: core/remote_writes.py:2172 (`if self.intent_by_key(key) is None:` -> `if True:`) | `FAIL: test_an_unattributed_write_is_flagged (test_remote_writes.Drift)`<br>`self.assertIn(raw_key, keys)`<br>`self.assertNotIn(honest.intent.key, keys)` | PROVEN |",
+      "base": "3bfaab3941d801f996d316d19f29e4b981aa64fb",
       "after": "enter",
-      "base": "3c3dff9b1b3cec356395696b999066a952712b7d",
-      "words": "| part LED-4#2 | \"raw-tool drift flagged\" | core/tests/test_remote_writes.py::Drift.test_an_unattributed_write_is_flagged | cut: core/remote_writes.py:2172 (`if self.intent_by_key(key) is None:` -> `if False:`) | `FAIL: test_an_unattributed_write_is_flagged (test_remote_writes.Drift)` `self.assertIn(raw_key, keys)` | PROVEN |",
       "test": [
         "core/tests/test_remote_writes.py::Drift.test_an_unattributed_write_is_flagged"
       ]
     },
     "LED-4#3": {
-      "row": "recut-rd-2.md:20",
-      "review": "recut-rd-2.md",
+      "row": "recut-rg-2.md:13",
+      "review": "recut-rg-2.md",
       "verdict": "PARTLY",
+      "words": "| part LED-4#3 | \"the governor is killed after each kind of remote write and before its result row: after the restart one remote object and one completed row exist, and a landed batch is attributed\" | packages/arguspilot/tests/test_crash_governor_producers.py::Producers.test_each_produced_kind_is_one_object_and_one_row_after_the_restart<br>core/tests/test_remote_writes.py::KillAfterTheWrite.test_each_kind_killed_after_its_write_leaves_one_object_and_one_row<br>core/tests/test_remote_writes.py::Crash.test_one_remote_object_and_one_completed_row<br>packages/arguspilot/tests/test_crash_plan_one_copy.py::OneCopy.test_a_plan_publication_is_one_copy_and_its_row_names_it<br>packages/arguspilot/tests/test_crash_governor_one_object.py::One.test_each_produced_kind_is_one_object_at_the_kill_and_after<br>packages/arguspilot/tests/test_wire_d.py::MergedSide.test_a_landed_batch_attributes_its_merges_and_the_fact_survives_a_restart<br>packages/arguspilot/tests/test_s4_train_hands.py::Once.test_single_ticks_settle_a_batch_left_at_merged<br>core/tests/test_sprint_ab.py::Survivors.test_a_merge_no_pull_request_names_is_unattributed<br>packages/arguspilot/tests/test_gov_smoke_legs.py::Legs.test_every_writer_kind_is_killed_as_a_process_or_named | cut: core/remote_writes.py:970 (`'OUTCOME_UNKNOWN'` -> `'LANDED'`)<br>cut: core/remote_writes.py:1423 (`if not attempted and not reading.compared:` -> `if True:`)<br>cut: packages/arguspilot/bar/hosts.py:1227 (`\"the bar approved %s\" % intent_key` -> `\"the bar approved\"`)<br>cut: core/remote_writes.py:1931 (`return self._after(intent, lease, adapter, state=intended,` -> `return (self._after(intent, lease, adapter, state=intended,`)<br>cut: core/remote_writes.py:1932 (`answered=answered)` -> `answered=answered), call(watched, intent.key))[0]`)<br>cut: packages/arguspilot/gov/bar_hook.py:598 (`self._landed &#124;= set(numbers or ())` -> `self._landed.difference_update(numbers or ())`)<br>cut: core/merge_train.py:2816 (`self.repo.push(ref, sha, f\"train: composed {kind} {sha[:12]}\")` -> `pass`)<br>The governor tick settles interrupted writes. The bar hook records landed batch members. Removing the train push left the all-kinds writer test green. | `FAIL: test_each_produced_kind_is_one_object_and_one_row_after_the_restart (test_crash_governor_producers.Producers) (kind='approval')`<br>`AssertionError: 'LANDED' != 'OUTCOME_UNKNOWN'`<br>`AssertionError: 'OUTCOME_UNKNOWN' != 'CONFIRMED'`<br>`AssertionError: 'OUTCOME_UNKNOWN' != 'LANDED'`<br>`FAIL: test_each_produced_kind_is_one_object_at_the_kill_and_after (test_crash_governor_one_object.One) (kind='approval')`<br>`AssertionError: 0 != 1 : the far side holds 0 objects for the killed 'approval' write: []`<br>`FAIL: test_one_remote_object_and_one_completed_row (test_remote_writes.Crash) (kill_at=0)`<br>`    self.assertEqual(len(case.remote.objects()), 1,`<br>`AssertionError: Lists differ: [] != [1, 2]`<br>`AssertionError: Items in the second set but not the first:` | PARTLY |",
+      "base": "3bfaab3941d801f996d316d19f29e4b981aa64fb",
       "after": "open",
-      "why": "Recovery and batch attribution have assertion evidence. The all-kinds child uses its own write sequence. It reads a placeholder result row after the kill, and the host double counts distinct keys rather than PRs.",
-      "why_from": "recut-rd-2.md"
+      "why": "The process-kill fixture covers five writer kinds and misses the shipped train push. At the kill it reads an existing OUTCOME_UNKNOWN result row. The restart completes that row. The evidence supports a kill before completion but contradicts a kill before the row exists.",
+      "why_from": "recut-rg-2.md"
     },
     "LED-4#4": {
-      "row": "recut-rd-2.md:18",
-      "review": "recut-rd-2.md",
-      "verdict": "NOT PROVEN",
+      "row": "recut-rg-3.md:5",
+      "review": "recut-rg-3.md",
+      "verdict": "PARTLY",
+      "words": "| part LED-4#4 | \"the governor is killed after each kind of remote write and before its result row\" | core/tests/test_remote_writes.py::KillAfterTheWrite.test_each_kind_killed_after_its_write_leaves_one_object_and_one_row<br>core/tests/test_remote_writes.py::KillAfterTheWrite.test_the_trackers_status_kind_confirms_on_its_transition<br>packages/arguspilot/tests/test_crash_governor_producers.py::Producers.test_each_produced_kind_is_one_object_and_one_row_after_the_restart | cut: core/remote_writes.py:970 (`'OUTCOME_UNKNOWN'` -> `'LANDED'`)<br>The tick reaches the claim through its planner, bar, pages and directive write-back. | `AssertionError: 'LANDED' != 'OUTCOME_UNKNOWN'`<br>`FAIL: test_each_produced_kind_is_one_object_and_one_row_after_the_restart (test_crash_governor_producers.Producers) (kind='approval')` | PARTLY |",
+      "base": "3bfaab3941d801f996d316d19f29e4b981aa64fb",
       "after": "open",
-      "why": "The test controls the kill point in a replacement for the governor’s send sequence. It never kills the governor at each kind. The all-kinds loop also takes its case list from KIND_TABLE. In addition, claim inserts an OUTCOME_UNKNOWN result row before the remote call. The test checks for a missing return timestamp, not an absent result row.",
-      "why_from": "recut-rd-2.md"
+      "why": "The governor process was killed with an object present and an unfinished result for approval, comment, page, plan_publish and status_write. The twelve-kind ledger test calls the adapter in its own process. It supplies no governor kill for anchor_post, custody_export, field_write, pr_merge, pr_open, prompt or push.",
+      "why_from": "recut-rg-3.md"
     },
     "LED-4#5": {
-      "row": "recut-rd-2.md:21",
-      "review": "recut-rd-2.md",
-      "verdict": "PARTLY",
-      "after": "open",
-      "why": "The completed row has a red. The host fixture allocates a new PR on every open, overwrites the dictionary entry under its key, and compares write counts only from after the kill. It can report one object for two PRs.",
-      "why_from": "recut-rd-2.md"
+      "row": "recut-rg-3.md:6",
+      "review": "recut-rg-3.md",
+      "verdict": "PROVEN",
+      "words": "| part LED-4#5 | \"after the restart one remote object and one completed row exist\" | core/tests/test_remote_writes.py::Crash.test_one_remote_object_and_one_completed_row<br>packages/arguspilot/tests/test_wire_d.py::MergedSide.test_a_landed_batch_attributes_its_merges_and_the_fact_survives_a_restart<br>packages/arguspilot/tests/test_crash_plan_one_copy.py::OneCopy.test_a_plan_publication_is_one_copy_and_its_row_names_it | cut: core/plan_publish.py:417 (`based_on =` -> `call(gated, intent_key)<br>base_version = gated.read_plan(ticket).version<br>call(gated, intent_key)<br>base_version = gated.read_plan(ticket).version<br>based_on =`)<br>cut: core/remote_writes.py:1530 (`stored.body_hash, self._now(), self._now(),` -> `stored.body_hash, self._now(), None,`)<br>cut: core/remote_writes.py:2034 (`outcomes.append(self.settle(adapter, intent, lease))` -> `outcomes.append(self.settle(adapter, intent, lease))<br>if intent.kind == \"comment\":<br>    for note in adapter.read_comments(intent.target):<br>        if note.key == intent.key:<br>            adapter.comment(intent.target, note.body, intent.key)<br>            break`)<br>The planner calls plan_publish.publish and the restart settles the stored intent. Exploratory cut: packages/arguspilot/gov/wiring.py:823 (`chosen = pending[:SETTLE_PER_TICK]` -> `chosen = pending[:SETTLE_PER_TICK]<br>for one in chosen:<br>    if one.kind == \"plan_publish\":<br>        home = governor.tracker.read_plan(one.target)<br>        governor.tracker.publish_plan(one.target, home.body, home.version, one.key)`). This cut stayed green. The restart object-count failure came from replaying a comment in reconcile. | `FAIL: test_a_plan_publication_is_one_copy_and_its_row_names_it (test_crash_plan_one_copy.OneCopy)`<br>`self.assertEqual(len(at_kill), 1,`<br>`self.assertIsNotNone(result[\"confirmed_at\"], result)`<br>`FAIL: test_one_remote_object_and_one_completed_row (test_remote_writes.Crash) (kill_at=3)`<br>`self.assertEqual(len(case.remote.objects()), 1,` | PROVEN |",
+      "base": "3bfaab3941d801f996d316d19f29e4b981aa64fb",
+      "after": "enter",
+      "test": [
+        "core/tests/test_remote_writes.py::Crash.test_one_remote_object_and_one_completed_row",
+        "packages/arguspilot/tests/test_wire_d.py::MergedSide.test_a_landed_batch_attributes_its_merges_and_the_fact_survives_a_restart",
+        "packages/arguspilot/tests/test_crash_plan_one_copy.py::OneCopy.test_a_plan_publication_is_one_copy_and_its_row_names_it"
+      ]
     },
     "LED-4#6": {
-      "row": "recut-rc-2.md:10",
-      "review": "recut-rc-2.md",
+      "row": "recut-rg-3.md:7",
+      "review": "recut-rg-3.md",
       "verdict": "PROVEN",
+      "words": "| part LED-4#6 | \"and a landed batch is attributed\" | core/tests/test_remote_writes.py::KillAfterTheWrite.test_each_kind_killed_after_its_write_leaves_one_object_and_one_row<br>packages/arguspilot/tests/test_wire_d.py::MergedSide.test_a_landed_merge_is_never_paged_outside_across_batches_and_restarts | cut: packages/arguspilot/gov/bar_hook.py:787 (`[sorted(ours)] if ours else []` -> `[]`)<br>The bar hook compares the host merge listing with the train’s persisted batch membership. | `AssertionError: Lists differ: ['1'] != []` | PROVEN |",
+      "base": "3bfaab3941d801f996d316d19f29e4b981aa64fb",
       "after": "enter",
-      "base": "3c3dff9b1b3cec356395696b999066a952712b7d",
-      "words": "| part LED-4#6 | \"and a landed batch is attributed\" | core/tests/test_remote_writes.py::KillAfterTheWrite.test_each_kind_killed_after_its_write_leaves_one_object_and_one_row; packages/arguspilot/tests/test_wire_d.py::MergedSide.test_a_landed_merge_is_never_paged_outside_across_batches_and_restarts | cut: core/remote_writes.py:1490 (`remote = getattr(found, \"remote_id\", None) or None` -> `remote = None`); cut: packages/arguspilot/gov/bar_hook.py:602 (`landed = {\"landed\": [sorted(self._landed)] if self._landed else []}` -> `landed = {\"landed\": []}`) | `FAIL: test_each_kind_killed_after_its_write_leaves_one_object_and_one_row (test_remote_writes.KillAfterTheWrite) (kind='pr_merge')` `AssertionError: None != '1' : pr_merge`; `FAIL: test_a_landed_merge_is_never_paged_outside_across_batches_and_restarts (test_wire_d.MergedSide)` `AssertionError: Lists differ: ['1'] != []` | PROVEN |",
       "test": [
         "core/tests/test_remote_writes.py::KillAfterTheWrite.test_each_kind_killed_after_its_write_leaves_one_object_and_one_row",
         "packages/arguspilot/tests/test_wire_d.py::MergedSide.test_a_landed_merge_is_never_paged_outside_across_batches_and_restarts"
       ]
     },
     "LED-4#7": {
-      "row": "recut-rd-2.md:19",
-      "review": "recut-rd-2.md",
-      "verdict": "NOT PROVEN",
+      "row": "recut-rg-3.md:8",
+      "review": "recut-rg-3.md",
+      "verdict": "PARTLY",
+      "words": "| part LED-4#7 | \"the governor is killed after each kind of remote write\" | packages/arguspilot/tests/test_gov_smoke_legs.py::Legs.test_every_writer_kind_is_killed_as_a_process_or_named<br>core/tests/test_remote_writes.py::KillAfterTheWrite.test_each_kind_killed_after_its_write_leaves_one_object_and_one_row<br>packages/arguspilot/tests/test_crash_governor_producers.py::Producers.test_each_produced_kind_is_one_object_and_one_row_after_the_restart | cut: packages/arguspilot/bar/approval.py:499 (`send(host, call,` -> `send(host, lambda *_: None,`)<br>The governor tick’s bar stage calls approve_one. | `AssertionError: the 'approval' write did not land before the governor finished: {\"rc\": 0, \"stderr\": \"\"}` | PARTLY |",
+      "base": "3bfaab3941d801f996d316d19f29e4b981aa64fb",
       "after": "open",
-      "why": "The test controls the kill point in a replacement for the governor’s send sequence. It never kills the governor at each kind. The all-kinds loop also takes its case list from KIND_TABLE. The new test’s parent calls reconcile on its already-open writer.",
-      "why_from": "recut-rd-2.md"
+      "why": "The five producer cases kill the governor. Suppressing the approval write defeats that kill window. The smoke test accepts named omissions, and the all-kinds ledger loop never kills a governor. The other seven registered kinds lack an observed governor kill.",
+      "why_from": "recut-rg-3.md"
     },
     "LED-4#8": {
-      "row": "recut-rd-2.md:5",
-      "review": "recut-rd-2.md",
-      "verdict": "NOT PROVEN",
+      "row": "recut-rg-3.md:9",
+      "review": "recut-rg-3.md",
+      "verdict": "PARTLY",
+      "words": "| part LED-4#8 | \"after each kind of remote write\" | packages/arguspilot/tests/test_gov_settle.py::KindsSettle.test_every_kind_is_looked_up_and_settled_in_one_tick<br>packages/arguspilot/tests/test_crash_governor_counts.py::Counts.test_each_counted_kind_is_written_once_and_the_settle_adds_nothing<br>packages/arguspilot/tests/test_crash_governor_settle.py::EveryKind.test_every_kind_a_crash_leaves_is_settled_by_the_restart | cut: packages/arguspilot/gov/wiring.py:823 (`pending[:SETTLE_PER_TICK]` -> `[]`)<br>The governor dispatch calls wiring.settle_writes. | `FAIL: test_every_kind_is_looked_up_and_settled_in_one_tick (test_gov_settle.KindsSettle)`<br>`AssertionError: 'nothing_open' != 'swept'`<br>`FAIL: test_every_kind_a_crash_leaves_is_settled_by_the_restart (test_crash_governor_settle.EveryKind) (kind='anchor_post')` | PARTLY |",
+      "base": "3bfaab3941d801f996d316d19f29e4b981aa64fb",
       "after": "open",
-      "why": "The test chooses the adapter itself and calls reconcile directly. The shipped tick can omit an entire kind without either named test failing.",
-      "why_from": "recut-rd-2.md"
+      "why": "The tick sweeps prepared intents. The broader restart fixture covers ten kinds, the counted push stays in doubt, and the governor has no custody adapter. A prepared intent does not establish that the governor issued that kind of write.",
+      "why_from": "recut-rg-3.md"
     },
     "LED-4#9": {
-      "row": "recut-rc-2.md:17",
-      "review": "recut-rc-2.md",
+      "row": "recut-rg-3.md:10",
+      "review": "recut-rg-3.md",
       "verdict": "PROVEN",
+      "words": "| part LED-4#9 | \"and before its result row\" | packages/arguspilot/tests/test_s3f_ledger_kills.py::TheWithdrawalKill.test_github_completes_the_withdrawal_s_own_row<br>packages/arguspilot/tests/test_s3f_ledger_kills.py::TheWithdrawalKill.test_bitbucket_never_confirms_a_withdrawal_it_did_not_hear_back_from<br>packages/arguspilot/tests/test_s3f_ledger_kills.py::TheFindingsKill.test_the_findings_row_is_completed_at_the_code_host | cut: core/remote_writes.py:970 (`'OUTCOME_UNKNOWN'` -> `'LANDED'`)<br>The bar sends the withdrawal and findings check through RemoteWriter.claim. | `AssertionError: 'LANDED' != 'OUTCOME_UNKNOWN'`<br>`FAIL: test_github_completes_the_withdrawal_s_own_row (test_s3f_ledger_kills.TheWithdrawalKill)`<br>`FAIL: test_the_findings_row_is_completed_at_the_code_host (test_s3f_ledger_kills.TheFindingsKill)` | PROVEN |",
+      "base": "3bfaab3941d801f996d316d19f29e4b981aa64fb",
       "after": "enter",
-      "base": "3c3dff9b1b3cec356395696b999066a952712b7d",
-      "words": "| part LED-4#9 | \"and before its result row\" | packages/arguspilot/tests/test_s3f_ledger_kills.py::TheWithdrawalKill.test_github_completes_the_withdrawal_s_own_row; packages/arguspilot/tests/test_s3f_ledger_kills.py::TheWithdrawalKill.test_bitbucket_never_confirms_a_withdrawal_it_did_not_hear_back_from; packages/arguspilot/tests/test_s3f_ledger_kills.py::TheFindingsKill.test_the_findings_row_is_completed_at_the_code_host | cut: core/remote_writes.py:970 (`\"'OUTCOME_UNKNOWN', NULL, NULL, ?, NULL, NULL, ?)\",` -> `\"'LANDED', NULL, NULL, ?, NULL, NULL, ?)\",`) | `FAIL: test_github_completes_the_withdrawal_s_own_row (test_s3f_ledger_kills.TheWithdrawalKill)` `AssertionError: 'LANDED' != 'OUTCOME_UNKNOWN'`; `FAIL: test_the_findings_row_is_completed_at_the_code_host (test_s3f_ledger_kills.TheFindingsKill)` `AssertionError: 'LANDED' != 'OUTCOME_UNKNOWN'` | PROVEN |",
       "test": [
         "packages/arguspilot/tests/test_s3f_ledger_kills.py::TheWithdrawalKill.test_github_completes_the_withdrawal_s_own_row",
         "packages/arguspilot/tests/test_s3f_ledger_kills.py::TheWithdrawalKill.test_bitbucket_never_confirms_a_withdrawal_it_did_not_hear_back_from",
@@ -1853,11 +1903,11 @@
       ]
     },
     "MRG-3#1": {
-      "row": "recut-re-1.md:5",
-      "review": "recut-re-1.md",
+      "row": "recut-rg-3.md:11",
+      "review": "recut-rg-3.md",
       "verdict": "PROVEN",
-      "words": "| part MRG-3#1 | \"a change lost from either parent in a hand-resolved conflict is named\" | core/tests/test_merge_train.py::DropTest.test_dropped_change_is_named_and_stops_the_batch | cut: core/merge_train.py:1354 (`if side_index[name].get(path) != final:` -> `if False:`)<br>cut: core/merge_train.py:2378 (`names = \", \".join(sorted({item[\"path\"] for item in undeclared}))` -> `names = \"\"`)<br>Reached by the merge_train.py command through MergeTrain.run. | Both parent choices: `AssertionError: unexpectedly None`<br>Both path assertions: `AssertionError: 'src/app.txt' not found in 'PR 2: the hand resolution drops a change that is not declared:  (a lost change is named, or the batch stops)'` | PROVEN |",
-      "base": "33669eb32635ebc1953ba04cf2185769ccc33657",
+      "words": "| part MRG-3#1 | \"a change lost from either parent in a hand-resolved conflict is named\" | core/tests/test_merge_train.py::DropTest.test_dropped_change_is_named_and_stops_the_batch | cut: core/merge_train.py:1354 (`side_index[name].get(path) != final` -> `False`)<br>cut: core/merge_train.py:2391 (`\", \".join(sorted({item[\"path\"] for item in undeclared}))` -> `\"\"`)<br>The merge_train command reaches conflict resolution and refusal through MergeTrain.run. | `FAIL: test_dropped_change_is_named_and_stops_the_batch (test_merge_train.DropTest) (take='batch')`<br>`FAIL: test_dropped_change_is_named_and_stops_the_batch (test_merge_train.DropTest) (take='pr')`<br>`AssertionError: unexpectedly None`<br>`AssertionError: 'src/app.txt' not found in 'PR 2: the hand resolution drops a change that is not declared:  (a lost change is named, or the batch stops)'` | PROVEN |",
+      "base": "3bfaab3941d801f996d316d19f29e4b981aa64fb",
       "after": "enter",
       "test": [
         "core/tests/test_merge_train.py::DropTest.test_dropped_change_is_named_and_stops_the_batch",
@@ -1869,11 +1919,11 @@
       ]
     },
     "MRG-3#2": {
-      "row": "recut-re-1.md:6",
-      "review": "recut-re-1.md",
+      "row": "recut-rg-3.md:12",
+      "review": "recut-rg-3.md",
       "verdict": "PROVEN",
-      "words": "| part MRG-3#2 | \"R24: a test that reads the base ref through a helper, green in its PR, fails in the B run whose base is the frozen head\" | core/tests/test_merge_train.py::DropTest.test_base_ref_test_green_in_its_pr_fails_on_the_frozen_base | cut: core/merge_train.py:1477 (`f\"refs/remotes/origin/{base_ref}\", base_sha]` -> `f\"refs/remotes/origin/{base_ref}\", sha]`)<br>cut: core/merge_train.py:2778 (`base_ref=self.base_ref, base_sha=sha,` -> `base_ref=self.base_ref, base_sha=self.host.read_head(self.base_ref),`)<br>Reached by the merge_train.py command through MergeTrain.run. The fixture helper reads the installed ref in both CI processes. | PR base: `FAIL: test_base_ref_test_green_in_its_pr_fails_on_the_frozen_base (test_merge_train.DropTest)` at `self.assertIn(\"BASE_REF_SHA=%s\" % base, own[\"log\"],`<br>B run: `AssertionError: [] is not true : the composed run must be red on the frozen base` | PROVEN |",
-      "base": "33669eb32635ebc1953ba04cf2185769ccc33657",
+      "words": "| part MRG-3#2 | \"R24: a test that reads the base ref through a helper, green in its PR, fails in the B run whose base is the frozen head\" | core/tests/test_merge_train.py::DropTest.test_base_ref_test_green_in_its_pr_fails_on_the_frozen_base | cut: core/merge_train.py:1477 (`base_sha]` -> `sha]`)<br>cut: core/merge_train.py:2791 (`base_sha=sha` -> `base_sha=self.host.read_head(self.base_ref)`)<br>The merge_train command reaches LocalRunHost.run for the entry and the composed run. | `FAIL: test_base_ref_test_green_in_its_pr_fails_on_the_frozen_base (test_merge_train.DropTest)`<br>`AssertionError: 'BASE_REF_SHA=314ad1c9b90a4d65e597636d5a607cae37404055' not found in 'BASE_REF_SHA=3802055b77ee23f853f90a98ac853f9e8ed55728\\n' : the PR run's base ref is not the frozen base`<br>`self.assertIn(\"BASE_REF_SHA=%s\" % base, own[\"log\"],`<br>`AssertionError: [] is not true : the composed run must be red on the frozen base` | PROVEN |",
+      "base": "3bfaab3941d801f996d316d19f29e4b981aa64fb",
       "after": "enter",
       "test": [
         "core/tests/test_merge_train.py::DropTest.test_base_ref_test_green_in_its_pr_fails_on_the_frozen_base"
@@ -1901,11 +1951,11 @@
       ]
     },
     "MRG-3#5": {
-      "row": "recut-re-1.md:9",
-      "review": "recut-re-1.md",
+      "row": "recut-rg-3.md:13",
+      "review": "recut-rg-3.md",
       "verdict": "PROVEN",
-      "words": "| part MRG-3#5 | \"the failing PR ejected and the rest merged\" | core/tests/test_merge_train.py::EjectTest.test_third_pr_ejected_with_its_dependent_and_the_rest_land<br>packages/arguspilot/tests/test_wire_d.py::LandThroughTheTick.test_a_conflicting_pr_is_ejected_and_the_rest_lands | cut: core/merge_train.py:2869 (`return self._eject(remaining, index, red, (state.log if state else \"\")[-4000:], record, report)` -> `return None`)<br>cut: core/merge_train.py:2881 (`record[\"ejects\"].append(entry)` -> `pass`)<br>cut: core/merge_train.py:1989 (`self._land(record, composition, base_sha, batch, head_ref, report)` -> `pass`)<br>Reached by the merge_train.py command through MergeTrain.run. The governor hook test reads the train child’s landed report and the local Git ref. | Ejection: `FAIL: test_third_pr_ejected_with_its_dependent_and_the_rest_land (test_merge_train.EjectTest)` at `self.assertEqual(len(self.composed_calls()), 5, runner.calls)`<br>Victim in the batch record: `AssertionError: Lists differ: [4] != [3, 4]`<br>Landing: `FAIL: test_a_conflicting_pr_is_ejected_and_the_rest_lands (test_wire_d.LandThroughTheTick)` at `self.assertIn([1], report.get(\"landed\") or [], report)`<br>Landing: `AssertionError: False is not true` | PROVEN |",
-      "base": "33669eb32635ebc1953ba04cf2185769ccc33657",
+      "words": "| part MRG-3#5 | \"the failing PR ejected and the rest merged\" | packages/arguspilot/tests/test_wire_d.py::LandThroughTheTick.test_a_conflicting_pr_is_ejected_and_the_rest_lands<br>core/tests/test_merge_train.py::EjectTest.test_third_pr_ejected_with_its_dependent_and_the_rest_land | cut: core/merge_train.py:2889 (`items[index - 1]` -> `items[0]`)<br>cut: core/merge_train.py:2894 (`record[\"ejects\"].append(entry)` -> `pass`)<br>cut: core/merge_train.py:2002 (`self._land(record, composition, base_sha, batch, head_ref, report)` -> `pass`)<br>The bar hook launches the train command, which runs MergeTrain.run. | `FAIL: test_third_pr_ejected_with_its_dependent_and_the_rest_land (test_merge_train.EjectTest)`<br>`self.assertEqual(len(self.composed_calls()), 5, runner.calls)`<br>`AssertionError: Lists differ: [4] != [3, 4]`<br>`FAIL: test_a_conflicting_pr_is_ejected_and_the_rest_lands (test_wire_d.LandThroughTheTick)`<br>`self.assertIn([1], report.get(\"landed\") or [], report)` | PROVEN |",
+      "base": "3bfaab3941d801f996d316d19f29e4b981aa64fb",
       "after": "enter",
       "test": [
         "packages/arguspilot/tests/test_wire_d.py::LandThroughTheTick.test_a_conflicting_pr_is_ejected_and_the_rest_lands",
@@ -1913,11 +1963,11 @@
       ]
     },
     "MRG-3#6": {
-      "row": "recut-re-1.md:10",
-      "review": "recut-re-1.md",
+      "row": "recut-rg-4.md:5",
+      "review": "recut-rg-4.md",
       "verdict": "PROVEN",
-      "words": "| part MRG-3#6 | \"it is missing from the batch record and paged\" | packages/arguspilot/tests/test_wire_d.py::MergedSide.test_a_landed_merge_is_never_paged_outside_across_batches_and_restarts<br>packages/arguspilot/tests/test_wire_d.py::MergedSide.test_a_batch_that_landed_nothing_does_not_claim_its_candidates<br>packages/arguspilot/tests/test_wire_d.py::MergedSide.test_a_merge_while_the_train_runs_waits_for_its_record | cut: packages/arguspilot/bar/train.py:139 (`if number in landed:` -> `if number not in landed:`)<br>cut: packages/arguspilot/bar/train.py:144 (`if page is not None:` -> `if False:`)<br>The governor bar hook compares the merged feed with its landed record and supplies the page callback. | Batch membership: `AssertionError: Lists differ: ['1'] != []`<br>Batch membership: `AssertionError: Lists differ: [] != ['1']`<br>Batch membership: `AssertionError: Lists differ: ['1'] != ['2']`<br>Page: `AssertionError: 0 != 1 : []` | PROVEN |",
-      "base": "33669eb32635ebc1953ba04cf2185769ccc33657",
+      "words": "| part MRG-3#6 | \"it is missing from the batch record and paged\" | packages/arguspilot/tests/test_wire_d.py::MergedSide.test_a_landed_merge_is_never_paged_outside_across_batches_and_restarts<br>packages/arguspilot/tests/test_wire_d.py::MergedSide.test_a_batch_that_landed_nothing_does_not_claim_its_candidates<br>packages/arguspilot/tests/test_wire_d.py::MergedSide.test_a_merge_while_the_train_runs_waits_for_its_record | cut: packages/arguspilot/bar/train.py:143 (`if number in landed:` -> `if number not in landed:`)<br>cut: packages/arguspilot/bar/train.py:148 (`if page is not None:` -> `if False:`)<br>The governor bar hook compares the merged feed with landed batch members and passes its page callback to outside_train. | Membership: `AssertionError: Lists differ: ['1'] != []`<br>`AssertionError: Lists differ: [] != ['1']`<br>`AssertionError: Lists differ: ['1'] != ['2']`<br>Paging: `AssertionError: 0 != 1 : []` | PROVEN |",
+      "base": "3bfaab3941d801f996d316d19f29e4b981aa64fb",
       "after": "enter",
       "test": [
         "packages/arguspilot/tests/test_wire_d.py::MergedSide.test_a_landed_merge_is_never_paged_outside_across_batches_and_restarts",
@@ -2084,12 +2134,12 @@
       "why_from": "recut-re-1.md"
     },
     "PLN-3#1": {
-      "row": "recut-rd-2.md:7",
-      "review": "recut-rd-2.md",
+      "row": "recut-rg-5.md:5",
+      "review": "recut-rg-5.md",
       "verdict": "PROVEN",
+      "words": "| part PLN-3#1 | \"covered boundaries: governor kill during a write, hang, kills at fixed fixture states (R16\" | packages/arguspilot/tests/test_gov_smoke_legs.py::Legs.test_the_remote_kill_leaves_one_comment_and_the_lookup_settles_it<br>packages/arguspilot/tests/test_gov_smoke_legs.py::Legs.test_the_hang_holds_its_lease_and_a_second_governor_refuses<br>packages/arguspilot/tests/test_tick_kill.py::KillAfterTheWrite.test_a_kill_inside_the_page_write_leaves_one_comment_one_row<br>core/tests/test_lease_store.py::Reclaim.test_a_living_or_unreadable_child_holds<br>packages/arguspilot/tests/test_proof2_fixed_kills.py::BeforeTheWriteLands.test_a_kill_after_the_intent_and_before_the_object_is_never_confirmed | cut: core/remote_writes.py:1428 (`return self._land(stored, reading.found, current,\\n                          None if reading.compared else NOT_COMPARED)` -> `return self._doubt(stored, \"unsettled\", current)`)<br>cut: core/remote_writes.py:1421 (`return self._not_found(adapter, stored, lease, current, uses_listing)` -> `return self._land(stored, None, current, reading.why)`)<br>cut: core/state_service.py:738 (`if ctypes.get_last_error() == ERROR_ALREADY_EXISTS:` -> `if False:`)<br>cut: core/lease_store.py:2060 (`self._refuse_living(recorded, supplied, \"reclaim\")` -> `pass`)<br>Governor dispatch settles writes by lookup. Governor start checks the mutex. Launcher reclaim checks the recorded child. All five methods passed separately before the cuts and after restoration. | Remote write: `FAIL: test_the_remote_kill_leaves_one_comment_and_the_lookup_settles_it (test_gov_smoke_legs.Legs)` at `self.assertEqual(measured.get(\"open_intents\"), 0, measured)` (one open intent).<br>After landing: `AssertionError: Items in the first set but not the second:`<br>Before landing: `AssertionError: 'LANDED' == 'LANDED' : a write that never landed was claimed`<br>Hung governor: `AssertionError: Lists differ: [('the second governor started', {'rc': 0,[73 chars], 1)] != []`<br>Child lease: `AssertionError: InterfaceRefused not raised` | PROVEN |",
+      "base": "e70d86c5ad18a3155914f10b178bc5d7c77e3a62",
       "after": "enter",
-      "base": "c0ca8ae86884be1be2cf6b2a1a9d58af6a3dd704",
-      "words": "| part PLN-3#1 | \"covered boundaries: governor kill during a write, hang, kills at fixed fixture states (R16\" | packages/arguspilot/tests/test_gov_smoke_legs.py::Legs.test_the_remote_kill_leaves_one_comment_and_the_lookup_settles_it; packages/arguspilot/tests/test_gov_smoke_legs.py::Legs.test_the_hang_holds_its_lease_and_a_second_governor_refuses; packages/arguspilot/tests/test_tick_kill.py::KillAfterTheWrite.test_a_kill_inside_the_page_write_leaves_one_comment_one_row; core/tests/test_lease_store.py::Reclaim.test_a_living_or_unreadable_child_holds; packages/arguspilot/tests/test_proof2_fixed_kills.py::BeforeTheWriteLands.test_a_kill_after_the_intent_and_before_the_object_is_never_confirmed | cut: core/remote_writes.py:1421 (`return self._not_found(adapter, stored, lease, current, uses_listing)` -> `return self._land(stored, None, current, reading.why)`) | `AssertionError: 'LANDED' == 'LANDED' : a write that never landed was claimed` RC-2 already saw the post-landing kill, hung governor and lease refusal go red. The new tick is killed with the write lock held, after its intent and before its page exists. | PROVEN |",
       "test": [
         "packages/arguspilot/tests/test_gov_smoke_legs.py::Legs.test_the_remote_kill_leaves_one_comment_and_the_lookup_settles_it",
         "packages/arguspilot/tests/test_gov_smoke_legs.py::Legs.test_the_hang_holds_its_lease_and_a_second_governor_refuses",
@@ -2125,12 +2175,12 @@
       "why_from": "recut-re-4.md"
     },
     "PLN-3#5": {
-      "row": "recut-rd-2.md:8",
-      "review": "recut-rd-2.md",
+      "row": "recut-rg-4.md:12",
+      "review": "recut-rg-4.md",
       "verdict": "PROVEN",
+      "words": "| part PLN-3#5 | \"kills at fixed fixture states\" | packages/arguspilot/tests/test_tick_kill.py::KillAfterTheWrite.test_a_kill_inside_the_page_write_leaves_one_comment_one_row<br>packages/arguspilot/tests/test_proof2_fixed_kills.py::BeforeTheWriteLands.test_a_kill_after_the_intent_and_before_the_object_is_never_confirmed | cut: core/remote_writes.py:1428 (`return self._land(stored, reading.found, current,\\n                          None if reading.compared else NOT_COMPARED)` -> `if \":release_changed:\" in stored.key:\\n            return self._doubt(stored, \"unsettled\", current)\\n        return self._land(stored, reading.found, current,\\n                          None if reading.compared else NOT_COMPARED)`)<br>cut: core/remote_writes.py:1421 (`return self._not_found(adapter, stored, lease, current, uses_listing)` -> `return self._land(stored, None, current, reading.why)`)<br>Both fixtures kill a real governor. One waits for a landed page before killing the process. The other holds the tracker write lock and waits for the durable intent before killing it. Restart settles each through the shipped lookup. | After landing: `self.assertEqual({one[\"state\"] for one in intents}, {\"CONFIRMED\"},` and `AssertionError: Items in the first set but not the second:`<br>Before landing: `AssertionError: 'LANDED' == 'LANDED' : a write that never landed was claimed` | PROVEN |",
+      "base": "3bfaab3941d801f996d316d19f29e4b981aa64fb",
       "after": "enter",
-      "base": "c0ca8ae86884be1be2cf6b2a1a9d58af6a3dd704",
-      "words": "| part PLN-3#5 | \"kills at fixed fixture states\" | packages/arguspilot/tests/test_tick_kill.py::KillAfterTheWrite.test_a_kill_inside_the_page_write_leaves_one_comment_one_row; packages/arguspilot/tests/test_proof2_fixed_kills.py::BeforeTheWriteLands.test_a_kill_after_the_intent_and_before_the_object_is_never_confirmed | cut: core/remote_writes.py:1421 (`return self._not_found(adapter, stored, lease, current, uses_listing)` -> `return self._land(stored, None, current, reading.why)`) | `AssertionError: 'LANDED' == 'LANDED' : a write that never landed was claimed` RC-2 already saw the post-landing page kill go red. The new fixture supplies the distinct pre-landing kill. | PROVEN |",
       "test": [
         "packages/arguspilot/tests/test_tick_kill.py::KillAfterTheWrite.test_a_kill_inside_the_page_write_leaves_one_comment_one_row",
         "packages/arguspilot/tests/test_proof2_fixed_kills.py::BeforeTheWriteLands.test_a_kill_after_the_intent_and_before_the_object_is_never_confirmed"
@@ -2540,12 +2590,14 @@
       ]
     },
     "STO-2#3": {
-      "row": "recut-rd-3.md:4",
-      "review": "recut-rd-3.md",
+      "row": "recut-rg-4.md:13",
+      "review": "recut-rg-4.md",
       "verdict": "PARTLY",
+      "words": "| part STO-2#3 | \"S10: the same through the shipped launcher, and a delegate's targeted run is refused while a full run holds the lease\" | packages/arguspilot/tests/test_run_lease.py::Launcher.test_two_runs_at_once_through_the_launcher<br>packages/arguspilot/tests/test_run_lease.py::Launcher.test_a_targeted_run_is_refused_while_a_full_run_holds_the_tree<br>packages/arguspilot/tests/test_survivors_lease_start.py::NextStart.test_a_living_child_holds_the_expired_lease_against_the_next_start<br>packages/arguspilot/tests/test_survivors_lease_start.py::NextStart.test_an_unreadable_child_holds_the_expired_lease_against_the_next_start | cut: core/lease_store.py:2060 (`self._refuse_living(recorded, supplied, \"reclaim\")` -> `pass`)<br>cut: packages/arguspilot/run_lease.py:263 (`store.reclaim(one.lease_id, ())` -> `continue`)<br>cut: packages/arguspilot/run_lease.py:263 (`store.reclaim(one.lease_id, ())` -> `store.release(one.lease_id, one.owner_id)`)<br>cut: packages/arguspilot/run_lease.py:527 (`scope_key = str(tree_path)` -> `scope_key = str(tree_path) if not target else str(tree_path.parent / Path(target).name)`)<br>cut: packages/arguspilot/run_lease.py:546 (`lease = _acquire(held, kind, scope_key, owner, ttl_seconds)` -> `lease = _acquire(held, kind, str(tree_path.with_name(tree_path.name + \"-targeted\")) if target else scope_key, owner, ttl_seconds)`)<br>Shipped start calls _acquire and reclaim. The last cut separated targeted and untargeted leases at acquisition while preserving the reported tree. Both named contention tests stayed green with that cut. | Living and unreadable child: `FAIL: test_a_living_child_holds_the_expired_lease_against_the_next_start (test_survivors_lease_start.NextStart)` and `FAIL: test_an_unreadable_child_holds_the_expired_lease_against_the_next_start (test_survivors_lease_start.NextStart)` at `self.assertNotEqual(code, 0, answer)`<br>After child exit: `self.assertEqual(code, 0, answer)` failed in both methods.<br>Concurrent starts and target-specific scope, independently: `AssertionError: 0 != 4 : {`<br>Separate scopes for targeted and untargeted runs: `Ran 2 tests in 36.388s` / `OK` | PARTLY |",
+      "base": "3bfaab3941d801f996d316d19f29e4b981aa64fb",
       "after": "open",
-      "why": "The next start reclaims a dead holder, but no named start case keeps an expired lease with a living or unreadable child. Both can be released on the start path while the tests pass.",
-      "why_from": "recut-rd-3.md"
+      "why": "Expired-lease refusal and reclaim were demonstrated through the launcher. The contention test starts two untargeted runs. The delegate test supplies --target for both the suite holder and the delegate. Giving targeted runs a separate lease scope left both tests green, so they do not demonstrate refusal of a targeted delegate while an untargeted full run holds the tree.",
+      "why_from": "recut-rg-4.md"
     },
     "STO-2#4": {
       "row": "recut-rd-3.md:5",
@@ -2650,24 +2702,24 @@
       "why_from": "recut-rd-4.md"
     },
     "STO-4#2": {
-      "row": "recut-rc-4.md:30",
-      "review": "recut-rc-4.md",
+      "row": "recut-rg-4.md:9",
+      "review": "recut-rg-4.md",
       "verdict": "PROVEN",
+      "words": "| part STO-4#2 | \"synthetic key in host transcript -> incident, custody blocked\" | packages/arguspilot/tests/test_gov_incident_scan.py::Scan.test_a_synthetic_key_opens_one_incident_and_blocks_the_lane<br>packages/arguspilot/tests/test_gov_incident_scan.py::Clean.test_a_clean_transcript_is_reported_clean_and_blocks_no_lane | cut: core/incidents.py:810 (`if not result.findings:` -> `if True:`)<br>cut: core/owner_count.py:1554 (`return _withheld(` -> `_place(staging, _destination(_prepare_folder(_session_folder(custody_dir, session)), source, digest))\\n            return _withheld(`)<br>cut: core/owner_count.py:1553 (`if not isinstance(outcome, dict) or outcome.get(\"state\") != \"clean\":` -> `if False:`)<br>Governor session close screens the staged host transcript and withholds it on a finding. Bypassing the scan-state guard alone produced an error. Placing the file before the withheld return tested custody by assertion. | Incident: `AssertionError: 'clean' != 'incident'`<br>Physical custody: `+ [] : custody is not empty after a hit` | PROVEN |",
+      "base": "3bfaab3941d801f996d316d19f29e4b981aa64fb",
       "after": "enter",
-      "base": "3c3dff9b1b3cec356395696b999066a952712b7d",
-      "words": "| part STO-4#2 | \"synthetic key in host transcript -> incident, custody blocked\" | packages/arguspilot/tests/test_gov_incident_scan.py::Scan.test_a_synthetic_key_opens_one_incident_and_blocks_the_lane | cut: core/incidents.py:810 (`if not result.findings:` -> `if True:`); cut: core/owner_count.py:1553 (`if not isinstance(outcome, dict) or outcome.get(\"state\") != \"clean\":` -> `if False:`); cut: core/owner_count.py:1554 (`return _withheld(` -> `_place(staging, _destination(_prepare_folder(_session_folder(custody_dir, session)), source, digest))\\n            return _withheld(`). The governor screens the host transcript at close. Placing the file before returning withheld left a custody file after the hit. | `FAIL: test_a_synthetic_key_opens_one_incident_and_blocks_the_lane (test_gov_incident_scan.Scan)`; `AssertionError: 'clean' != 'incident'` `+ [] : custody is not empty after a hit` Restored: Ran 2 tests / OK. | PROVEN |",
       "test": [
         "packages/arguspilot/tests/test_gov_incident_scan.py::Scan.test_a_synthetic_key_opens_one_incident_and_blocks_the_lane",
         "packages/arguspilot/tests/test_gov_incident_scan.py::Clean.test_a_clean_transcript_is_reported_clean_and_blocks_no_lane"
       ]
     },
     "STO-4#3": {
-      "row": "recut-rd-4.md:15",
-      "review": "recut-rd-4.md",
+      "row": "recut-rg-4.md:10",
+      "review": "recut-rg-4.md",
       "verdict": "PROVEN",
+      "words": "| part STO-4#3 | \"R11: incident and lane block stay until you close the incident with a record\" | core/tests/test_incidents.py::IncidentLifecycleTest.test_still_blocked_until_the_owner_record<br>packages/arguspilot/tests/test_proof4_incident_close.py::OwnerRecord.test_the_owner_s_answer_closes_it_with_the_record_kept<br>packages/arguspilot/tests/test_ops_b_incidents.py::OwnerAnswer.test_1_an_open_incident_blocks_the_lane<br>packages/arguspilot/tests/test_ops_b_incidents.py::OwnerAnswer.test_3_a_strangers_answer_does_not_close_it<br>packages/arguspilot/tests/test_ops_b_incidents.py::OwnerAnswer.test_4_an_agents_answer_does_not_close_it<br>packages/arguspilot/tests/test_ops_b_incidents.py::OwnerAnswer.test_2_the_owners_answer_closes_it_and_the_lane_starts<br>packages/arguspilot/tests/test_ops_b_incidents.py::OwnerAnswer.test_5_an_answer_to_another_incident_closes_nothing<br>packages/arguspilot/tests/test_ops_b_incidents.py::OwnerAnswer.test_6_one_answer_is_used_once<br>packages/arguspilot/tests/test_ops_b_incidents.py::OwnerAnswer.test_7_a_comment_that_is_not_only_the_act_is_no_answer | cut: core/outbound_gate.py:192 (`if not mine:` -> `if True:`)<br>cut: packages/arguspilot/owner_lines.py:165 (`if author_id is not None:` -> `if False:`)<br>cut: packages/arguspilot/gov/incident_close.py:109 (`row = incidents_store.close_incident(conn, incident_id, body,` -> `row = incidents_store.close_incident(conn, incident_id, \"\",`)<br>cut: core/incidents_store.py:943 (`\"UPDATE incidents SET status='closed', closed_at=?, close_record=?, \"` -> `\"UPDATE incidents SET status='open', closed_at=?, close_record=?, \"`)<br>cut: core/incidents_store.py:657 (`found = [row for row in held if row.get(\"status\") == \"open\"]` -> `found = []`)<br>Governor dispatch checks the open incident. Its owner channel parses the comment author and calls close_one, which persists the answer and closes the row in one transaction. | Open lane: `FAIL: test_1_an_open_incident_blocks_the_lane (test_ops_b_incidents.OwnerAnswer)` at `self.assertTrue(refused, report.dispatch)`<br>Stranger and agent: `AssertionError: 0 != 1`<br>Record: `FAIL: test_the_owner_s_answer_closes_it_with_the_record_kept (test_proof4_incident_close.OwnerRecord)` at `self.assertEqual(row[\"close_record\"], RECORD,`<br>Close and release: `AssertionError: 1 != 0`<br>After attempted closes without an owner record: `AssertionError: False is not true` | PROVEN |",
+      "base": "3bfaab3941d801f996d316d19f29e4b981aa64fb",
       "after": "enter",
-      "base": "942eb194ddc390e0c369b5a91981ce28fb4c66b7",
-      "words": "| part STO-4#3 | \"R11: incident and lane block stay until you close the incident with a record\" | packages/arguspilot/tests/test_proof4_incident_close.py::OwnerRecord.test_the_owner_s_answer_closes_it_with_the_record_kept; core/tests/test_incidents.py::IncidentLifecycleTest.test_still_blocked_until_the_owner_record; packages/arguspilot/tests/test_ops_b_incidents.py::OwnerAnswer.test_1_an_open_incident_blocks_the_lane; packages/arguspilot/tests/test_ops_b_incidents.py::OwnerAnswer.test_3_a_strangers_answer_does_not_close_it; packages/arguspilot/tests/test_ops_b_incidents.py::OwnerAnswer.test_4_an_agents_answer_does_not_close_it; packages/arguspilot/tests/test_ops_b_incidents.py::OwnerAnswer.test_2_the_owners_answer_closes_it_and_the_lane_starts | cut: packages/arguspilot/gov/incident_close.py:109 (`incident_id, body,` -> `incident_id, \"\",`) | FAIL: test_the_owner_s_answer_closes_it_with_the_record_kept (test_proof4_incident_close.OwnerRecord) · Prior red covered the lane block, unauthorized answers and owner close. The tick now has an assertion for the stored answer text. Restored green (1, 9). | PROVEN |",
       "test": [
         "core/tests/test_incidents.py::IncidentLifecycleTest.test_still_blocked_until_the_owner_record",
         "packages/arguspilot/tests/test_ops_b_incidents.py::OwnerAnswer",
@@ -2675,16 +2727,19 @@
         "packages/arguspilot/tests/test_ops_b_incidents.py::OwnerAnswer.test_1_an_open_incident_blocks_the_lane",
         "packages/arguspilot/tests/test_ops_b_incidents.py::OwnerAnswer.test_3_a_strangers_answer_does_not_close_it",
         "packages/arguspilot/tests/test_ops_b_incidents.py::OwnerAnswer.test_4_an_agents_answer_does_not_close_it",
-        "packages/arguspilot/tests/test_ops_b_incidents.py::OwnerAnswer.test_2_the_owners_answer_closes_it_and_the_lane_starts"
+        "packages/arguspilot/tests/test_ops_b_incidents.py::OwnerAnswer.test_2_the_owners_answer_closes_it_and_the_lane_starts",
+        "packages/arguspilot/tests/test_ops_b_incidents.py::OwnerAnswer.test_5_an_answer_to_another_incident_closes_nothing",
+        "packages/arguspilot/tests/test_ops_b_incidents.py::OwnerAnswer.test_6_one_answer_is_used_once",
+        "packages/arguspilot/tests/test_ops_b_incidents.py::OwnerAnswer.test_7_a_comment_that_is_not_only_the_act_is_no_answer"
       ]
     },
     "STO-4#4": {
-      "row": "recut-rc-4.md:32",
-      "review": "recut-rc-4.md",
+      "row": "recut-rg-4.md:11",
+      "review": "recut-rg-4.md",
       "verdict": "PROVEN",
+      "words": "| part STO-4#4 | \"a ticket key in a log opens no incident, a seeded key blocks its lane and no other\" | core/tests/test_incidents.py::FalsePatternTest.test_a_ticket_key_opens_no_incident<br>core/tests/test_incidents.py::IncidentLifecycleTest.test_a_sibling_lane_is_not_blocked<br>core/tests/test_incidents.py::IncidentLifecycleTest.test_the_lane_holding_it_is_blocked<br>core/tests/test_incidents.py::FalsePatternTest.test_the_cited_sample_matches_no_rule_even_with_the_allow_rules_off<br>core/tests/test_incidents.py::FalsePatternTest.test_a_ticket_key_inside_a_secret_shaped_value_is_an_incident_unless_the_allow_covers_it | cut: core/incidents.py:810 (`if not result.findings:` -> `if False:`)<br>cut: core/incidents.py:810 (`if not result.findings:` -> `if True:`)<br>cut: core/incidents_store.py:659 (`if lane is not None:` -> `if False:`)<br>cut: core/scan_engine.py:190 (`r\"(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{20,}(?![A-Za-z0-9])\"),` -> `r\"(?<![A-Za-z0-9])[A-Z]+-[0-9]+(?![A-Za-z0-9])\"),`)<br>Session close calls scan_transcript. The state command that checks custody calls require_custody, which reads open incidents for the requested lane. The plain ticket also failed the scanner assertion with reviewed allows disabled. | Plain ticket: `FAIL: test_a_ticket_key_opens_no_incident (test_incidents.FalsePatternTest)`<br>Scanner match on the plain sample: `FAIL: test_the_cited_sample_matches_no_rule_even_with_the_allow_rules_off (test_incidents.FalsePatternTest)` at `self.assertEqual(engine.scan_file(path).findings, [],`<br>Seeded value: `AssertionError: unexpectedly None : the secret-shaped value opened no incident`<br>Affected lane: `AssertionError: False is not true`<br>Sibling lane: `AssertionError: True is not false` | PROVEN |",
+      "base": "3bfaab3941d801f996d316d19f29e4b981aa64fb",
       "after": "enter",
-      "base": "3c3dff9b1b3cec356395696b999066a952712b7d",
-      "words": "| part STO-4#4 | \"a ticket key in a log opens no incident, a seeded key blocks its lane and no other\" | core/tests/test_incidents.py::FalsePatternTest.test_a_ticket_key_opens_no_incident; core/tests/test_incidents.py::IncidentLifecycleTest.test_the_lane_holding_it_is_blocked; core/tests/test_incidents.py::IncidentLifecycleTest.test_a_sibling_lane_is_not_blocked | cut: core/incidents.py:810 (`if not result.findings:` -> `if False:`); cut: core/incidents.py:810 (`if not result.findings:` -> `if True:`); cut: core/incidents_store.py:659 (`if lane is not None:` -> `if False:`). The tick scans transcripts through incidents.scan_transcript. The outbound gate uses the store's lane filter. | `FAIL: test_a_ticket_key_opens_no_incident (test_incidents.FalsePatternTest)`; `FAIL: test_the_lane_holding_it_is_blocked (test_incidents.IncidentLifecycleTest)`; `AssertionError: False is not true`; `FAIL: test_a_sibling_lane_is_not_blocked (test_incidents.IncidentLifecycleTest)`; `AssertionError: True is not false` Restored: Ran 5 tests / OK. | PROVEN |",
       "test": [
         "core/tests/test_incidents.py::FalsePatternTest.test_a_ticket_key_opens_no_incident",
         "core/tests/test_incidents.py::IncidentLifecycleTest.test_a_sibling_lane_is_not_blocked",
@@ -2694,24 +2749,24 @@
       ]
     },
     "STO-6#1": {
-      "row": "recut-rc-1.md:30",
-      "review": "recut-rc-1.md",
+      "row": "recut-rg-4.md:7",
+      "review": "recut-rg-4.md",
       "verdict": "PROVEN",
+      "words": "| part STO-6#1 | \"outbound write blocked where the project's `data_policy` says so\" | core/tests/test_data_policy.py::PolicyPairTest.test_fail_closed_policy_blocks<br>core/tests/test_outbound_gate.py::Policy.test_a_fail_closed_policy_blocks_and_a_permitting_one_passes | cut: core/scan_engine.py:1056 (`if active[\"fail_closed\"]:` -> `if False:`)<br>The governor builds its tracker gate with the project policy. The gate scans the comment before calling the tracker. | `AssertionError: True is not False`<br>`AssertionError: OutboundGateRefused not raised` | PROVEN |",
+      "base": "3bfaab3941d801f996d316d19f29e4b981aa64fb",
       "after": "enter",
-      "base": "3c3dff9b1b3cec356395696b999066a952712b7d",
-      "words": "| part STO-6#1 | \"outbound write blocked where the project's `data_policy` says so\" | core/tests/test_data_policy.py::PolicyPairTest.test_fail_closed_policy_blocks; core/tests/test_outbound_gate.py::Policy.test_a_fail_closed_policy_blocks_and_a_permitting_one_passes | cut: core/scan_engine.py:1056 (`if active[\"fail_closed\"]:` -> `if False:`) — outbound gate → require_allowed → Engine.scan | AssertionError: True is not False; AssertionError: OutboundGateRefused not raised | PROVEN |",
       "test": [
         "core/tests/test_data_policy.py::PolicyPairTest.test_fail_closed_policy_blocks",
         "core/tests/test_outbound_gate.py::Policy.test_a_fail_closed_policy_blocks_and_a_permitting_one_passes"
       ]
     },
     "STO-6#2": {
-      "row": "recut-rc-1.md:31",
-      "review": "recut-rc-1.md",
+      "row": "recut-rg-4.md:8",
+      "review": "recut-rg-4.md",
       "verdict": "PROVEN",
+      "words": "| part STO-6#2 | \"the same write passes under a fixture policy that permits it (clean twin)\" | core/tests/test_data_policy.py::PolicyPairTest.test_permitting_policy_passes_the_clean_twin<br>core/tests/test_outbound_gate.py::Policy.test_a_fail_closed_policy_blocks_and_a_permitting_one_passes | cut: core/scan_engine.py:1056 (`if active[\"fail_closed\"]:` -> `if True:`)<br>cut: core/outbound_gate.py:772 (`return self._inner.comment(\\n            *self._gate.check_write(\"TrackerAdapter\", \"comment\",\\n                                    (key, body, intent_key)))` -> `self._gate.check_write(\"TrackerAdapter\", \"comment\", (key, body, intent_key))\\n        return ifc.Delivery(\"withheld\")`)<br>The governor’s gated tracker calls the policy scanner, then forwards the same comment. The paired fixture reuses the body for both policies. | Permitting policy: `AssertionError: False is not True`<br>Delivery of the permitted twin: `AssertionError: 'withheld' != 'written'` | PROVEN |",
+      "base": "3bfaab3941d801f996d316d19f29e4b981aa64fb",
       "after": "enter",
-      "base": "3c3dff9b1b3cec356395696b999066a952712b7d",
-      "words": "| part STO-6#2 | \"the same write passes under a fixture policy that permits it (clean twin)\" | core/tests/test_data_policy.py::PolicyPairTest.test_permitting_policy_passes_the_clean_twin; core/tests/test_outbound_gate.py::Policy.test_a_fail_closed_policy_blocks_and_a_permitting_one_passes | cut: core/scan_engine.py:1056 (`if active[\"fail_closed\"]:` -> `if True:`) — outbound gate → require_allowed → Engine.scan | AssertionError: False is not True | PROVEN |",
       "test": [
         "core/tests/test_data_policy.py::PolicyPairTest.test_permitting_policy_passes_the_clean_twin",
         "core/tests/test_outbound_gate.py::Policy.test_a_fail_closed_policy_blocks_and_a_permitting_one_passes"
