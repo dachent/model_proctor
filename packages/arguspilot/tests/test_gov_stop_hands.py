@@ -378,5 +378,165 @@ class Drop(Base):
                              self.prompts(governor, child, arrived)],))
 
 
+#: One member of a real three-process family: it starts the next one, names
+#: itself, and leaves when its own file says so. Its argv: a folder, its number.
+FAMILY = '''
+import os
+import subprocess
+import sys
+import time
+
+folder, number = sys.argv[1], int(sys.argv[2])
+if number < 2:
+    subprocess.Popen([sys.executable, __file__, folder, str(number + 1)])
+with open(os.path.join(folder, "new%d" % number), "w") as out:
+    out.write(str(os.getpid()))
+os.replace(os.path.join(folder, "new%d" % number),
+           os.path.join(folder, "pid%d" % number))
+word = os.path.join(folder, "done" if number == 2 else "parents_go")
+deadline = time.monotonic() + 120.0
+while time.monotonic() < deadline and not os.path.exists(word):
+    time.sleep(0.05)
+'''
+
+
+class Family(Base):
+    """A helper's child outlives its parents: no later pass forgets it."""
+
+    def until(self, check, what):
+        import time
+        deadline = time.monotonic() + 20.0
+        while not check() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(check(), what)
+
+    def test_a_child_whose_parents_left_between_the_passes_is_named(self):
+        import subprocess
+        from unittest import mock
+        import stop
+        governor = self.governor()
+        sid = self.lane_with_a_queue(governor, queued=False)
+        folder = self.roots.tmp / "family"
+        folder.mkdir()
+        script = folder / "member.py"
+        script.write_text(FAMILY, encoding="utf-8")
+        root = subprocess.Popen([sys.executable, str(script), str(folder), "0"])
+        self.addCleanup(root.wait, 20)
+        self.addCleanup((folder / "done").touch)
+        self.addCleanup((folder / "parents_go").touch)
+        names = [folder / ("pid%d" % one) for one in range(3)]
+        self.until(lambda: all(one.exists() for one in names), "no family")
+        family = []
+        for one in names:
+            pid = int(one.read_text())
+            family.append(ifc.ProcessIdentity(pid,
+                                              ifc.process_creation_time(pid)))
+        lease = self.conn.execute("SELECT lease_id FROM sessions WHERE sid=?",
+                                  (sid,)).fetchone()[0]
+        self.conn.execute(
+            "INSERT INTO lease_processes(lease_id, pid, created_at, role) "
+            "VALUES (?, ?, ?, 'helper')",
+            (lease, family[0].pid, family[0].created_at))
+        self.conn.commit()
+        found = stop.follow_roots
+
+        def found_then_left(*args):
+            watched = found(*args)
+            (folder / "parents_go").touch()    # both leave on their own
+            self.until(lambda: not stop.alive(family[0])
+                       and not stop.alive(family[1]), "the parents stayed")
+            return watched
+        self.cancel(governor)
+        with mock.patch.object(stop, "follow_roots", found_then_left), \
+                mock.patch.object(stop, "end", lambda *_a, **_k: True):
+            self.tick(governor)                # the kill came too late for them
+        row = self.episode("cancel:stop-1")
+        self.assertEqual(row.get("state"), "open", row)
+        self.assertTrue(stop.alive(family[2]), "the fixture's child is gone")
+        for _one in range(2):
+            self.pass_wait()
+            self.tick(governor)
+        row = self.episode("cancel:stop-1")
+        self.assertEqual(row.get("state"), "given_up",
+                         "the stop ended quiet beside a living child: %s"
+                         % (row,))
+        self.assertIn(family[2].pid,
+                      [one.get("pid") for one in row.get("survivors") or ()])
+        self.assertTrue(stop.alive(family[2]),
+                        "a process no launcher recorded was ended")
+
+
+class Unstarted(Base):
+    """A cancel of a lane without a session ends the order that waited."""
+
+    def test_the_cancelled_order_is_not_sent_by_a_start(self):
+        governor = self.governor()
+        self.owner_line(governor)
+        self.cancel(governor)
+        for _one in range(3):
+            report = self.tick(governor)
+            self.pass_wait()
+        self.assertEqual(governor.host.fake.sessions, {},
+                         "the cancelled order was sent by a start")
+        named = [one for one in ((report.dispatch or {}).get("no_start") or ())
+                 if one.get("state") == "held" and one.get("lane") == LANE]
+        self.assertEqual(len(named), 1, report.dispatch)
+        # the owner's newer word starts it
+        self.owner_line(governor, ruling="r-2", directive="d-2")
+        self.tick(governor)
+        self.tick(governor)
+        self.assertEqual(len(governor.host.fake.sessions), 1, report.dispatch)
+
+
+class LateHold(Base):
+    """The hold is read at the start, not from the tick's first snapshot."""
+
+    def test_a_hold_placed_while_the_board_is_read_withholds_the_start(self):
+        from unittest import mock
+        import dispatch
+        governor = self.governor()
+        board = dispatch._board
+        placed = []
+
+        def read(*args):
+            answer = board(*args)
+            if not placed:
+                placed.append(self.hold_on_stop(governor))
+            return answer
+        with mock.patch.object(dispatch, "_board", read):
+            self.tick(governor)
+        self.assertEqual(len(placed), 1)
+        self.assertEqual(governor.host.fake.sessions, {},
+                         "a session was started under the standing hold")
+
+
+class UnreadSweep(Base):
+    """A cancel does not end beside a turn the sweep could not read."""
+
+    def test_an_unread_turn_keeps_the_cancel_open(self):
+        from unittest import mock
+        import turns
+        governor = self.governor()
+        sid, _order = self.started_lane(governor)
+        turn = self.turn_id(governor, sid)
+        self.cancel(governor)
+
+        def unread(*_args, **_kwargs):
+            raise TimeoutError("the sweep's own read")
+        with mock.patch.object(turns, "_one_turn", unread):
+            self.tick(governor)
+            self.pass_wait()
+            self.tick(governor)
+        self.assertEqual(self.episode("cancel:stop-1").get("state"), "open")
+        arrived = len(governor.host.fake.requests)
+        for _one in range(3):
+            self.pass_wait()
+            self.tick(governor)
+        self.assertEqual(self.episode("cancel:stop-1").get("state"), "closed")
+        self.assertEqual(self.reason_state("turn:%s:%s" % (sid, turn))
+                         .get("state"), reasons.DROPPED)
+        self.assertEqual(self.prompts(governor, sid, arrived), [])
+
+
 if __name__ == "__main__":
     unittest.main()
