@@ -323,6 +323,50 @@ def _began(conn, scope, episode):
     return int((row["seq"] if row is not None else 0) or 0)
 
 
+def _named_rows(conn, scope, episode):
+    """Every session any row of this episode named, in the order they came."""
+    import json
+    out, seen = [], set()
+    for row in conn.execute(
+            "SELECT payload FROM events WHERE entity_type=? AND entity_id=? "
+            "AND COALESCE(json_extract(payload, '$.episode'), '')=?",
+            (STOP_ENTITY, str(scope), str(episode))).fetchall():
+        try:
+            body = json.loads(row["payload"] or "{}")
+        except ValueError:
+            continue
+        for sid in (body.get("sessions_named") or ()) \
+                if isinstance(body, dict) else ():
+            if sid and str(sid) not in seen:
+                seen.add(str(sid))
+                out.append(str(sid))
+    return out
+
+
+def _watched(conn, sessions, named):
+    """The tree found now, together with every session the episode ever named.
+
+    GOV-4 (#2): nothing once named leaves the read-back because its parent ended
+    — the walk by `parent_sid` starts at the live roots, so a child whose parent
+    is over is not found from it any more, and the episode's own rows are what
+    keep it watched. A session the table no longer holds is carried as a row of
+    its own: the host still answers for it, or says it is gone, which is quiet.
+    """
+    have = {one["sid"] for one in sessions}
+    extra = [sid for sid in named if sid not in have]
+    if not extra:
+        return sessions
+    marks = ", ".join("?" for _one in extra)
+    rows = [dict(one) for one in conn.execute(
+        "SELECT sid, parent_sid, name, lane, sprint, lease_id, state "
+        "FROM sessions WHERE sid IN (%s)" % marks, tuple(extra)).fetchall()]
+    found = {one["sid"] for one in rows}
+    rows += [{"sid": sid, "parent_sid": None, "name": None, "lane": None,
+              "sprint": None, "lease_id": None, "state": "gone"}
+             for sid in extra if sid not in found]
+    return list(sessions) + rows
+
+
 def _ended(report, scope, body):
     """This tick's own note that an episode ended now (the sweep's window, B)."""
     ends = getattr(report, "stop_ends", None)
@@ -369,6 +413,11 @@ def stop_lane(governor, scope, at=None, why="", report=None, episode=None,
             pass
     passes_done = int((previous or {}).get("passes") or 0) if same else 0
     sessions = tree(conn, scope)
+    if same:
+        # GOV-4 (#2): a later pass watches what any earlier row named, with what
+        # it finds now: an episode closes only when every session it ever named
+        # is quiet, never because its parent ended
+        sessions = _watched(conn, sessions, _named_rows(conn, scope, episode))
     host = getattr(governor, "host", None)
     if not sessions:
         body = {"state": "closed", "scope": scope, "why": why,

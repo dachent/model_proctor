@@ -104,5 +104,65 @@ class Episode(Base):
         self.assert_never_sent_while_open(seen)
 
 
+class Named(Base):
+    """Defect 2: nothing once named leaves the read-back."""
+
+    def test_a_parent_that_ends_between_passes_does_not_hide_its_child(self):
+        """The tree a later pass finds is not the tree the episode named.
+
+        The first pass named the parent and its child; the parent ends on its
+        own between the passes, so the tree found now is empty and the child is
+        not reached by `parent_sid` any more. A read-back over the tree found
+        now proves the stop quiet while the child's turn still runs.
+        """
+        governor = self.governor(targets=[])
+        sid = self.lane_with_a_queue(governor)         # the parent, a turn
+        child = self.child_session(governor, parent=sid)   # its own turn
+        self.cancel(governor)
+        self.tick(governor)                            # pass 1: the abort only
+        row = self.episode("cancel:stop-1")
+        self.assertEqual(row.get("state"), "open", row)
+        self.assertEqual(sorted(row.get("sessions_named") or ()),
+                         sorted([sid, child]), row)
+        # the parent ends on its own between the passes: its turn ends and the
+        # row is the mirror `end_session` writes (what the lane view reads as
+        # ENDED), so the walk by `parent_sid` no longer finds the child
+        governor.host.fake.finish(sid, "interrupted")
+        self.conn.execute("UPDATE sessions SET state='closed' WHERE sid=?",
+                          (sid,))
+        self.conn.commit()
+        governor.host.fake.ignore_cancel = True        # the child keeps running
+        try:
+            self.pass_wait()
+            self.tick(governor)                        # pass 2: the child again
+        finally:
+            governor.host.fake.ignore_cancel = False
+        row = self.episode("cancel:stop-1")
+        self.assertEqual(row.get("state"), "open",
+                         "the pass proved the stop quiet while the child ran: %s"
+                         % (row,))
+        self.assertIn(child, row.get("sessions_named") or (),
+                      "the session the episode named left the read-back: %s"
+                      % (row,))
+        self.assertIn(child, [one.get("sid") for one in row.get("survivors")],
+                      "the row does not name the child it found running: %s"
+                      % (row,))
+        asked = [one for one in governor.host.fake.requests
+                 if one.get("route") == "cancel"
+                 and child in str(one.get("path"))]
+        self.assertTrue(asked,
+                        "the pass never looked at the child it had named: %s"
+                        % (row,))
+        governor.host.fake.finish(child, "interrupted")
+        self.pass_wait()
+        self.tick(governor)                            # pass 3: every one quiet
+        row = self.episode("cancel:stop-1")
+        self.assertEqual(row.get("state"), "closed", row)
+        self.assertEqual(sorted(row.get("sessions_named") or ()),
+                         sorted([sid, child]),
+                         "the row that closed the episode forgot what it "
+                         "named: %s" % (row,))
+
+
 if __name__ == "__main__":
     unittest.main()
