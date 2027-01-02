@@ -450,10 +450,12 @@ def _odd_case(text):
 
     `decisions.in_scope` reads a glob with `re.IGNORECASE` and what lies beneath
     a bare folder with `str.lower`; they differ on a few letters (the Turkish i,
-    the Greek final sigma, ligatures). The ordinary letter of such a pair is read
+    the Greek sigma, ligatures). The ordinary letter of such a pair is read
     as itself: a twin file spelled with the other one is the bar's to refuse.
     """
     for char in text:
+        if char in "\u03a3\u03c3\u03c2":      # lower() reads a word's last one apart
+            return True
         low = char.lower()
         if not (char.isascii() or char in "\u00df\u1e9e") and (
                 len(low) != 1 or char not in (low, low.upper())

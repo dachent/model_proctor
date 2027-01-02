@@ -512,6 +512,8 @@ class Containment(unittest.TestCase):
                 ("docs/\u0130*.md", "docs/i\u0307*.md", False),
                 ("docs/i\u0307*.md", "docs/\u0130*.md", False),
                 ("\u212a*", "k*", False),
+                ("docs/\u039f\u03a3/*.md", "docs/\u03bf\u03c3", False),
+                ("docs/\u039f\u03a3/*.md", "docs/\u039f\u03a3", True),
                 ("k*", "\u212a*", False),
                 (folder + "/*.md", "docs/*/**", False),
                 (folder + "/*.md", "**", True),
