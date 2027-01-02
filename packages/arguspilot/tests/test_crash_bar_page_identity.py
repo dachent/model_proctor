@@ -218,7 +218,7 @@ class SameRun(unittest.TestCase):
         marker_path = Path(world.roots.state) / "train-run.json"
         marker_path.parent.mkdir(parents=True, exist_ok=True)
         state_root = str(world.roots.state)
-        report_path = str(Path(state_root) / train_module.report_name(1.0))
+        report_path = str(Path(state_root) / "train-report-timeout.json")
         Path(report_path).write_bytes(b"")
         marker_path.write_text(json.dumps({
             "pid": int(sleeper.pid),
