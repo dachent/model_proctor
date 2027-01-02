@@ -325,6 +325,17 @@ class MergedSide(gov_kit.GovCase):
                 "work": os.path.join(str(state_root), "train-work"),
                 "run_cmd": "python -c pass", "land": False}
 
+    def scope_of(self, saved, base, state_root):
+        """The bar's own facts for this repository and base, as the file keeps them.
+
+        `landed`, `merged_from` and `merged_through` live under the digest of the
+        repository and base they belong to (`bar/train.records_home`), so a node
+        that reads the saved file asks the product for that digest.
+        """
+        import train as train_module
+        digest = train_module.records_home(self.train_block(base, state_root))
+        return (saved.get("scopes") or {}).get(digest) or {}
+
     def hook(self, host, base, state_root, sink):
         config = {"bar": {"account": "acct-gov", "bases": [], "refs": [],
                           "train": self.train_block(base, state_root)}}
@@ -581,7 +592,9 @@ class MergedSide(gov_kit.GovCase):
                          "the batch's record named a merge and it was not kept")
         saved = json.loads(Path(state_root, "bar-drift.json").read_text(
             encoding="utf-8"))["bar"]
-        self.assertIn(five, [int(one) for one in saved.get("landed") or ()],
+        self.assertIn(five, [int(one) for one in
+                             (self.scope_of(saved, base, state_root)
+                              .get("landed") or ())],
                       "the attribution was not written for the next process")
         after = self.hook(host, base, state_root, sink)
         after.tick(now=self.moment("2026-12-03T01:00:00Z"))
@@ -629,7 +642,8 @@ class MergedSide(gov_kit.GovCase):
         state_file = Path(state_root, "bar-drift.json")
         saved = (json.loads(state_file.read_text(encoding="utf-8"))["bar"]
                  if state_file.exists() else {})
-        self.assertEqual(saved.get("merged_through", {}), {},
+        self.assertEqual((self.scope_of(saved, base, state_root)
+                          .get("merged_through", {})), {},
                          "the watermark moved before the state was saved")
         again = self.hook(host, base, state_root, sink)
         out = again.tick(now=self.moment("2026-12-27T01:00:00Z"))

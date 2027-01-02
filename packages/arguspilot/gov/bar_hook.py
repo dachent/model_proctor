@@ -163,6 +163,10 @@ class Hook:
         #: True while this base's records cannot be read: nothing is known about
         #: what the train merged, so no merge is paged as an outside one.
         self._own_unread = False
+        #: The train's own conditions as the last run's end stated them: a
+        #: started or still-running run is no evidence that the lease is free,
+        #: so they are carried until a run gets past them (decision A #5).
+        self._train_conditions = []
         #: r1: the pages this tick could not deliver, named in the tick's report
         #: with the code the page path refused (a page is not silence).
         self.pages_refused = []
@@ -251,15 +255,39 @@ class Hook:
             return {}
         return body if isinstance(body, dict) else {}
 
+    def _scope_key(self):
+        """The digest this hook's own facts belong to.
+
+        The one the train's records folder is filed under for the same body
+        (`bar/train.records_home`): a repository and a base, read in one
+        spelling. What the governor remembers about landed merges -- `landed`,
+        `merged_from`, `merged_through` -- is kept under it, so another
+        repository or another base starts empty and a spelling is not a
+        repository (the outside reader's defects 2 and 3).
+        """
+        import train as train_module
+        train = self.train if isinstance(self.train, dict) else {}
+        return train_module.records_home(train)
+
     def _save(self, reader=None):
         """Both bodies in one file, written aside and replaced: no half state."""
         if not self.state_path:
             return
+        previous = self._read_state().get("bar")
+        previous = previous if isinstance(previous, dict) else {}
+        # the scopes of every repository this file has seen, and this one's own
+        # answer inside it: one repository's facts are not another's to read
+        scopes = previous.get("scopes")
+        scopes = dict(scopes) if isinstance(scopes, dict) else {}
+        scopes[self._scope_key()] = {
+            "landed": sorted(int(one) for one in self._landed),
+            "merged_from": dict(self._merged_from),
+            "merged_through": dict(self._merged_through)}
         body = {"bar": {"pending_revokes": [list(one) for one in
                                             self.pending_revokes],
-                        "merged_from": dict(self._merged_from),
-                        "merged_through": dict(self._merged_through),
-                        "landed": sorted(int(one) for one in self._landed),
+                        "scopes": scopes,
+                        "train_conditions": [list(one) for one in
+                                             self._train_conditions],
                         "seen": [list(one) for one in
                                  getattr(self, "_seen", []) or []],
                         "evaluated": [[int(number), str(head)] for number, head
@@ -291,6 +319,8 @@ class Hook:
             self.pending_revokes = [tuple(one) for one in
                                     bar.get("pending_revokes") or ()]
             self._seen = [tuple(one) for one in bar.get("seen") or []]
+            self._train_conditions = [tuple(one) for one in
+                                      bar.get("train_conditions") or ()]
             loaded = {}
             for one in bar.get("evaluated") or ():
                 try:
@@ -298,17 +328,21 @@ class Hook:
                 except (TypeError, ValueError, IndexError):
                     continue
             self.evaluated = loaded
-            through = bar.get("merged_through")
+            scopes = bar.get("scopes")
+            mine = (scopes or {}).get(self._scope_key()) if isinstance(
+                scopes, dict) else None
+            mine = mine if isinstance(mine, dict) else {}
+            through = mine.get("merged_through")
             if isinstance(through, dict):
                 self._merged_through = {str(key): str(value)
                                         for key, value in through.items()
                                         if isinstance(value, str)}
-            from_at = bar.get("merged_from")
+            from_at = mine.get("merged_from")
             if isinstance(from_at, dict):
                 self._merged_from = {str(key): str(value)
                                      for key, value in from_at.items()
                                      if isinstance(value, str)}
-            for one in bar.get("landed") or ():
+            for one in mine.get("landed") or ():
                 try:
                     self._landed.add(int(one))
                 except (TypeError, ValueError):

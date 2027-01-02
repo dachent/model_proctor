@@ -497,16 +497,35 @@ def forget(state_root):
 RECORDS_NAME = "records"
 
 
+def remote_identity(remote):
+    """The one spelling a repository is named by in a digest.
+
+    Surrounding space, a trailing slash, one `.git` ending and letter case are
+    not the repository. A real train landed a batch, and git read the identical
+    base head through each of those spellings while three of the four selected
+    another record folder and a restarted tick attributed nothing (the outside
+    reader's defect 3).
+    """
+    text = str(remote or "").strip()
+    while text.endswith("/"):
+        text = text[:-1]
+    if text.lower().endswith(".git"):
+        text = text[:-4]
+    return text.strip().lower()
+
+
 def records_home(body):
     """The digest a train's records are filed under: its repository and its base.
 
     `core/merge_train.main` keeps its records in a folder, and one work folder
     held every run's: a record of another repository that happens to use the same
     branch name, or of another base, was read as this bar's landing -- and a
-    record of another base that a kill left half-written held this one.
+    record of another base that a kill left half-written held this one. The
+    remote is read in its one spelling (`remote_identity`): a repository named
+    four ways is one folder, one digest, and one set of remembered facts.
     """
     digest = hashlib.sha256(("%s|%s" % (
-        str((body or {}).get("remote") or "").strip(),
+        remote_identity((body or {}).get("remote")),
         str((body or {}).get("branch") or "").strip())).encode("utf-8"))
     return digest.hexdigest()[:12]
 

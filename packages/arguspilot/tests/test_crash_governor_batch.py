@@ -186,7 +186,13 @@ class BatchWorld(kit.World):
             return None
 
     def landed(self):
-        """The hook's own row for the batch: the numbers it recorded as landed."""
+        """The hook's own row for the batch: the numbers it recorded as landed.
+
+        They live under the digest of the repository and base that landed them
+        (`bar.scopes[<digest>].landed`), which is `bar/train.records_home`'s
+        answer for this train block -- the product's own, not a guess here.
+        """
+        import train as train_module
         path = Path(self.roots.state) / "bar-drift.json"
         if not path.is_file():
             return None
@@ -194,7 +200,10 @@ class BatchWorld(kit.World):
             body = json.loads(path.read_text(encoding="utf-8-sig"))
         except ValueError:
             return None
-        return sorted((body.get("bar") or {}).get("landed") or [])
+        bar = body.get("bar") or {}
+        scope = train_module.records_home(self.body["bar"]["train"])
+        mine = (bar.get("scopes") or {}).get(scope) or {}
+        return sorted(mine.get("landed") or [])
 
     def train_pages(self):
         """The pages the tick's train made: their own keys, from the ledger."""

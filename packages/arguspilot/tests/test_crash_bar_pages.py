@@ -84,7 +84,22 @@ class PagesWorld(kit.World):
 
     # -- the bar's own state file: what an earlier tick wrote ---------------
     def seed(self, **bar):
-        """The hook's state file, seeded with the facts an earlier tick saved."""
+        """The hook's state file, seeded with the facts an earlier tick saved.
+
+        The facts about merges (`merged_from`, `merged_through`, `landed`) are
+        kept under the digest of the repository and base they belong to
+        (`bar/train.records_home`), so a fixture seeds them there -- the product's
+        own answer for this train block, never a hand-spelled scope.
+        """
+        import train as train_module
+        scopes = {}
+        mine = {}
+        for key in ("merged_from", "merged_through", "landed"):
+            if key in bar:
+                mine[key] = bar.pop(key)
+        if mine:
+            scopes[train_module.records_home(self.body["bar"]["train"])] = mine
+            bar["scopes"] = scopes
         path = Path(self.roots.state) / "bar-drift.json"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({"bar": bar, "drift": {}}, sort_keys=True),
