@@ -446,7 +446,13 @@ def stop_lane(governor, scope, at=None, why="", report=None, episode=None,
                 "sessions_named": [],
                 "proven": {"quiet": True, "sessions": 0}, "failures": []}
         body["event"] = _stop_event(governor, scope, at, body, "closed")
-        _ended(report, scope, body)
+        if episode.startswith("cancel:"):
+            # nothing of this episode's tree is left to wait for, so its end is
+            # this pass's; what stood before it in the scope's own lane is still
+            # the stop's to settle (GOV-4, B)
+            body["dropped"] = drop_settled(governor, [str(scope)], [{
+                "event": body["event"],
+                "opened": _began(conn, scope, episode)}], at=at)
         return body
     if host is None:
         failures = ["the governor has no session host to stop through"]
