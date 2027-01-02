@@ -67,6 +67,9 @@ class JsonTracker(adapter_doubles.StrictTracker):
     def __init__(self, path, seed_tickets=None):
         super().__init__()
         self.path = Path(os.path.abspath(str(path)))
+        #: every plan allocation this far side made, in its own order (the count
+        #: a node needs when the home keeps only the plan standing now)
+        self.plan_log = []
         for key, state in (seed_tickets or {}).items():
             body = state if isinstance(state, dict) else {"state": state}
             self.tickets[key] = ifc.TicketView(
@@ -122,6 +125,7 @@ class JsonTracker(adapter_doubles.StrictTracker):
             "fields_by_key": {key: list(value)
                               for key, value in self.fields_by_key.items()},
             "plans": {key: asdict(one) for key, one in self.plans.items()},
+            "plan_log": [dict(one) for one in getattr(self, "plan_log", [])],
             "comment_seq": self._comment,
         }
 
@@ -169,6 +173,7 @@ class JsonTracker(adapter_doubles.StrictTracker):
                               in (body.get("fields_by_key") or {}).items()}
         self.plans = {key: ifc.PlanView(**one)
                       for key, one in (body.get("plans") or {}).items()}
+        self.plan_log = [dict(one) for one in (body.get("plan_log") or [])]
         self._comment = int(body.get("comment_seq") or 0)
 
     def reload(self):
@@ -268,8 +273,33 @@ class JsonTracker(adapter_doubles.StrictTracker):
                               expected_version, intent_key)
 
     def publish_plan(self, key, plan, expected_version, intent_key):
-        return self._mutating(super().publish_plan, key, plan,
-                              expected_version, intent_key)
+        """One publication, and the allocation it made, kept on the far side.
+
+        A plan home holds one plan: a second publication under one intent
+        overwrites the locator and the version that were there, so the count a
+        node has to make ("every copy this far side made for this intent, not the
+        one standing now") is only readable from a log of the allocations. This is
+        the far side's own memory of what it created, never the governor's claim.
+        """
+        with self._locked():
+            self.reload()
+            answer = super().publish_plan(key, plan, expected_version,
+                                          intent_key)
+            stored = self.plans.get(key)
+            if stored is not None:
+                self.plan_log.append({
+                    "ticket": key, "intent_key": str(intent_key),
+                    "locator": str(stored.locator or ""),
+                    "version": str(stored.version or ""),
+                    "digest": str(stored.digest or "")})
+            self._save()
+        return answer
+
+    def plan_copies(self, intent_key):
+        """Every plan this far side allocated under one intent, oldest first."""
+        self.reload()
+        return [dict(one) for one in self.plan_log
+                if str(one.get("intent_key")) == str(intent_key)]
 
     # -- the smoke's own acts (the platform's, not the governor's) --------
     def finish(self, key, state="DONE"):

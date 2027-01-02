@@ -19,9 +19,9 @@ proved on a fake, on any machine, by `core/tests/test_s4_preflight_binary.py`.
 | harnesses/kimi-code/replay/tests | 145 | 1 | 0 |
 | harnesses/kimi-code/runner/tests | 173 | 0 | 0 |
 | harnesses/kimi-code/wirewatch/tests | 15 | 0 | 0 |
-| packages/arguspilot/tests | 3354 | 0 | 0 |
+| packages/arguspilot/tests | 3395 | 0 | 0 |
 | scripts/tests | 256 | 2 | 0 |
-| **Total** | 8686 | **4** | **0** |
+| **Total** | 8727 | **4** | **0** |
 
 (The previous table printed a total of 770 with no `packages/arguspilot` row: the
 row was added by S-IMP and the total was not, which is corrected here.)

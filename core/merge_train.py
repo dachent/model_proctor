@@ -1735,12 +1735,17 @@ class Composition:
 class MergeTrain:
     def __init__(self, host, runner, repo, base_ref, *, land=False, lease=None,
                  clock=time.time, derived_path=DERIVED_RULE_PATH, max_batches=8,
-                 records_dir=None, timeout_s=DEFAULT_TIMEOUT_S):
+                 records_dir=None, timeout_s=DEFAULT_TIMEOUT_S,
+                 reconcile_only=False):
         self.host = host
         self.runner = runner
         self.repo = repo
         self.base_ref = base_ref
         self.land = bool(land)
+        #: The form that only settles: the records that are not final are read
+        #: back against the base and nothing is composed or merged. A batch that
+        #: is not settled gets settled, also when the queue is empty.
+        self.reconcile_only = bool(reconcile_only)
         self.gate = LandingGate(self.land, lease)
         self.lease = lease
         self.clock = clock
@@ -1768,11 +1773,15 @@ class MergeTrain:
                   "landed": [], "ejected": [], "pages": [], "refused": None,
                   "runs": 0, "pushes": [], "idle": [], "recovered": [],
                   "records": []}
+        if self.reconcile_only:
+            report["reconcile_only"] = True
         try:
             if self.land:
                 self.gate.acquire()
                 self._reconcile(report)
             for batch in range(1, self.max_batches + 1):
+                if self.reconcile_only:
+                    break
                 record = self._batch(batch, queue, report)
                 if record is None:
                     break
@@ -1861,7 +1870,11 @@ class MergeTrain:
                                             "composed_sha": composed})
                 continue
             tree = _call(self.host, "tree_of", composed)
-            record["readback"] = {"head": head, "tree": tree, "recovered": True}
+            # a settle names the read-back `_land` names: the tested commit is an
+            # ancestor of this base, so it is on the base -- without that fact a
+            # recovered landing is invisible to the bar's own reader (decision C)
+            record["readback"] = {"head": head, "tree": tree, "recovered": True,
+                                  "on_base": True}
             state = ("landed" if tree == record.get("composed_tree")
                      else "readback_mismatch")
             if state != "landed":
@@ -3035,7 +3048,7 @@ class MergeTrain:
 # run that prints what it would land.
 # ---------------------------------------------------------------------------
 
-def _load_queue(path):
+def _load_queue(path, allow_empty=False):
     try:
         raw = Path(path).read_text(encoding="utf-8-sig")
     except OSError as exc:
@@ -3047,7 +3060,7 @@ def _load_queue(path):
     except ValueError as exc:
         raise TrainRefused(f"{path}: the queue is not JSON: {exc}")
     entries = doc.get("prs") if isinstance(doc, dict) else None
-    if not isinstance(entries, list) or not entries:
+    if not isinstance(entries, list) or (not entries and not allow_empty):
         raise TrainRefused(f"{path}: no 'prs' list")
     out = []
     for entry in entries:
@@ -3105,8 +3118,16 @@ def main(argv=None):
                         help="the remote-write lease file; required with --land")
     parser.add_argument("--land", action="store_true",
                         help="push, open the batch PR and merge; without it, dry run")
+    parser.add_argument("--reconcile-only", action="store_true",
+                        help="settle the records that are not final against the "
+                             "base and end: nothing is composed and nothing is "
+                             "merged, and an empty queue is allowed")
     args = parser.parse_args(argv)
 
+    if args.reconcile_only and not args.land:
+        print("refused: --reconcile-only needs --land: the settle runs under the "
+              "remote-write lease", flush=True)
+        return 2
     runs_dir = Path(args.runs or (Path(args.work) / "runs"))
     records_dir = Path(args.records or (Path(args.work) / "records"))
     repo = ScratchRepo(args.remote, Path(args.work) / "scratch")
@@ -3121,9 +3142,11 @@ def main(argv=None):
             return 2
         lease = FileLease(args.lease)
     train = MergeTrain(host, runner, repo, args.base_ref, land=args.land,
-                       lease=lease, records_dir=records_dir)
+                       lease=lease, records_dir=records_dir,
+                       reconcile_only=bool(args.reconcile_only))
     try:
-        entries = _load_queue(args.queue)
+        entries = _load_queue(args.queue,
+                              allow_empty=bool(args.reconcile_only))
     except TrainRefused as exc:
         print(f"refused: {exc}", flush=True)
         return 2

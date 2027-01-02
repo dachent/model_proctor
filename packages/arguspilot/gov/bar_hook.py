@@ -65,12 +65,18 @@ _SCOPE_CODES = {
 }
 
 
-def _page_key(reason):
-    """The page's key is a `bvh:` intent id, as `pages.page` requires."""
+def _page_key(code, thing):
+    """A page's key: the condition, the thing it is about, and nothing else.
+
+    `pages.page` hands this to `RemoteWriter.begin`, which refuses anything that
+    is not a `bvh:` intent id (INTENT_KEY_REQUIRED). The diagnostic text is not
+    part of it: the same failure described by an exit code read from a handle and
+    by the report's own inferred verdict is one condition about one thing, and it
+    must be one page (decision D).
+    """
     import hashlib
-    digest = hashlib.sha256(("%s|%s|%s" % (reason.code, reason.subject,
-                                           reason.detail)).encode("utf-8"))
-    return "bvh:page:bar:%s:%s" % (reason.code, digest.hexdigest()[:16])
+    digest = hashlib.sha256(("%s|%s" % (code, thing)).encode("utf-8"))
+    return "bvh:page:bar:%s:%s" % (code, digest.hexdigest()[:16])
 
 
 class HookRefused(RuntimeError):
@@ -151,6 +157,23 @@ class Hook:
         self._merged_from = {}
         self._merged_through = {}
         self._landed = set()
+        #: MRG-3 (decision C): the members of a record the train has not settled
+        #: (a merge without its read-back): the train's own, named as waiting.
+        self._waiting = set()
+        #: True while this base's records cannot be read: nothing is known about
+        #: what the train merged, so no merge is paged as an outside one.
+        self._own_unread = False
+        #: The train's own conditions as the last run's end stated them: a
+        #: started or still-running run is no evidence that the lease is free,
+        #: so they are carried until a run gets past them (decision A #5).
+        self._train_conditions = []
+        #: Decision A #4: the pages the writer refused, by key -- condition,
+        #: subject, text, thing and episode -- kept in one save and tried again
+        #: on every later tick until they stand, then removed.
+        self._owed = {}
+        #: r1: the pages this tick could not deliver, named in the tick's report
+        #: with the code the page path refused (a page is not silence).
+        self.pages_refused = []
         self.last = {}
 
     # -- the one state file, both bodies ----------------------------------
@@ -168,24 +191,37 @@ class Hook:
         return reader
 
     # -- K1: the episode a bar page belongs to -----------------------------
-    def _episode(self, code):
-        """1 + the times this code's condition was cured (from the ledger)."""
-        return 1 + self._clears(code)
+    def _episode(self, code, thing=None):
+        """1 + the times this condition was cured (from the ledger).
 
-    def _clears(self, code):
+        Decision D: a page the bar builds counts its episode per condition **and**
+        thing, so one thing's cure is not every page of that code. The drift's
+        own reader asks by code alone (its keys carry their own occurrence), and
+        keeps the code's count.
+        """
+        return 1 + self._clears(code, thing)
+
+    def _clears(self, code, thing=None):
         if self.conn is None:
             return 0
         try:
+            if thing is None:
+                return int(self.conn.execute(
+                    "SELECT COUNT(*) FROM events WHERE entity_type='bar_drift' "
+                    "AND json_extract(payload, '$.code')=? AND "
+                    "json_extract(payload, '$.state')='cleared'",
+                    (str(code),)).fetchone()[0])
             return int(self.conn.execute(
                 "SELECT COUNT(*) FROM events WHERE entity_type='bar_drift' "
                 "AND json_extract(payload, '$.code')=? AND "
+                "json_extract(payload, '$.subject')=? AND "
                 "json_extract(payload, '$.state')='cleared'",
-                (str(code),)).fetchone()[0])
+                (str(code), str(thing))).fetchone()[0])
         except Exception:                          # noqa: BLE001 - no count, one episode
             return 0
 
     def _clear(self, code, subject):
-        """One record: this condition was cured (the episode is over)."""
+        """One record: this condition about this thing was cured."""
         if self.conn is None or self.ledger is None:
             return None
         entity = "%s|%s" % (code, subject)
@@ -194,7 +230,8 @@ class Hook:
             revision = self.ledger.current_revision(self.conn, "bar_drift",
                                                     entity)
             body = {"code": str(code), "subject": str(subject),
-                    "state": "cleared", "episode": self._episode(code)}
+                    "state": "cleared", "episode": self._episode(code,
+                                                                 subject)}
             self.ledger.append(self.conn, ifc.Event(
                 event_id="bar_drift:%s:cleared:%d" % (entity, revision + 1),
                 kind="state", entity_type="bar_drift", entity_id=entity,
@@ -222,15 +259,41 @@ class Hook:
             return {}
         return body if isinstance(body, dict) else {}
 
+    def _scope_key(self):
+        """The digest this hook's own facts belong to.
+
+        The one the train's records folder is filed under for the same body
+        (`bar/train.records_home`): a repository and a base, read in one
+        spelling. What the governor remembers about landed merges -- `landed`,
+        `merged_from`, `merged_through` -- is kept under it, so another
+        repository or another base starts empty and a spelling is not a
+        repository (the outside reader's defects 2 and 3).
+        """
+        import train as train_module
+        train = self.train if isinstance(self.train, dict) else {}
+        return train_module.records_home(train)
+
     def _save(self, reader=None):
         """Both bodies in one file, written aside and replaced: no half state."""
         if not self.state_path:
             return
+        previous = self._read_state().get("bar")
+        previous = previous if isinstance(previous, dict) else {}
+        # the scopes of every repository this file has seen, and this one's own
+        # answer inside it: one repository's facts are not another's to read
+        scopes = previous.get("scopes")
+        scopes = dict(scopes) if isinstance(scopes, dict) else {}
+        scopes[self._scope_key()] = {
+            "landed": sorted(int(one) for one in self._landed),
+            "merged_from": dict(self._merged_from),
+            "merged_through": dict(self._merged_through)}
         body = {"bar": {"pending_revokes": [list(one) for one in
                                             self.pending_revokes],
-                        "merged_from": dict(self._merged_from),
-                        "merged_through": dict(self._merged_through),
-                        "landed": sorted(int(one) for one in self._landed),
+                        "scopes": scopes,
+                        "owed": [dict(row, key=key) for key, row
+                                 in sorted(self._owed.items())],
+                        "train_conditions": [list(one) for one in
+                                             self._train_conditions],
                         "seen": [list(one) for one in
                                  getattr(self, "_seen", []) or []],
                         "evaluated": [[int(number), str(head)] for number, head
@@ -262,6 +325,19 @@ class Hook:
             self.pending_revokes = [tuple(one) for one in
                                     bar.get("pending_revokes") or ()]
             self._seen = [tuple(one) for one in bar.get("seen") or []]
+            self._train_conditions = [tuple(one) for one in
+                                      bar.get("train_conditions") or ()]
+            owed = {}
+            for one in bar.get("owed") or ():
+                if not isinstance(one, dict) or not one.get("key"):
+                    continue
+                owed[str(one["key"])] = {
+                    "code": str(one.get("code") or ""),
+                    "subject": str(one.get("subject") or ""),
+                    "detail": str(one.get("detail") or ""),
+                    "thing": str(one.get("thing") or ""),
+                    "episode": int(one.get("episode") or 1)}
+            self._owed = owed
             loaded = {}
             for one in bar.get("evaluated") or ():
                 try:
@@ -269,17 +345,21 @@ class Hook:
                 except (TypeError, ValueError, IndexError):
                     continue
             self.evaluated = loaded
-            through = bar.get("merged_through")
+            scopes = bar.get("scopes")
+            mine = (scopes or {}).get(self._scope_key()) if isinstance(
+                scopes, dict) else None
+            mine = mine if isinstance(mine, dict) else {}
+            through = mine.get("merged_through")
             if isinstance(through, dict):
                 self._merged_through = {str(key): str(value)
                                         for key, value in through.items()
                                         if isinstance(value, str)}
-            from_at = bar.get("merged_from")
+            from_at = mine.get("merged_from")
             if isinstance(from_at, dict):
                 self._merged_from = {str(key): str(value)
                                      for key, value in from_at.items()
                                      if isinstance(value, str)}
-            for one in bar.get("landed") or ():
+            for one in mine.get("landed") or ():
                 try:
                     self._landed.add(int(one))
                 except (TypeError, ValueError):
@@ -314,6 +394,7 @@ class Hook:
                "refused": None, "prs_unread": None, "train": None,
                "merged": [], "merged_outside": [], "expiry": None,
                "reliance_revoked": []}
+        self._paged = []                           # one tick sees its own pages
         try:
             reader = self.reader()
             # MRG-4: the register ends every grant past its expiry, once a tick,
@@ -367,12 +448,25 @@ class Hook:
             train_reasons = ()
             if self.train is not None:
                 out["train"], train_reasons = self._train()
+                if getattr(self, "_train_evidence", False):
+                    # decision A #5: the end of a run states what the train met;
+                    # those are its conditions until another end replaces them
+                    self._train_conditions = [
+                        (str(one.code), str(one.subject))
+                        for one in tuple(train_reasons)]
+                waiting = sorted(int(one) for one in
+                                 getattr(self, "_waiting", ()) or ())
+                if waiting and isinstance(out["train"], dict):
+                    # decision C: named in the tick's report as waiting for the
+                    # train's read-back, whatever the run's own state is
+                    out["train"] = dict(out["train"], waiting=waiting)
             # MRG-3: the merged side is read on every tick no train is running
             # in — one listing per base, bounded by the two stored facts
             # while a train runs its landed merge is in no record yet: the read
             # waits for the record, and the bound stays where it is
             running = (out.get("train") or {}).get("state") == "running"
-            outside = self._outside(now=now, hold=running)
+            outside = self._outside(
+                now=now, hold=running or bool(getattr(self, "_own_unread", False)))
             if outside:
                 out["merged_outside"] = [one.as_dict() for one in outside]
                 if isinstance(out.get("train"), dict):
@@ -387,6 +481,17 @@ class Hook:
                 seen_now.add((str(reason.code), str(reason.subject)))
             for number, head, code in self.pending_revokes:
                 seen_now.add((str(code), str(number)))
+            # decision D: every path that pages reports itself as seen, with the
+            # thing its page named -- a path that only paged was never cured, so
+            # a returned condition stayed silent
+            for code, subject in getattr(self, "_paged", ()) or ():
+                seen_now.add((str(code), str(subject)))
+            # decision A #5: a started or still-running run is no evidence that
+            # the lease is free, and neither is a tick that started nothing. The
+            # train's conditions stand until a run's end states what it met.
+            if not getattr(self, "_train_evidence", False):
+                for code, subject in self._train_conditions:
+                    seen_now.add((str(code), str(subject)))
             for code, subject in getattr(self, "_seen", []) or []:
                 if (code, subject) not in seen_now:
                     self._clear(code, subject)
@@ -399,6 +504,10 @@ class Hook:
                                                     str(exc)[:800])}
         finally:
             self.at = None
+        # decision A #4: the pages owed from earlier ticks are asked for again,
+        # before this tick's own refusals are named
+        self._retry_owed()
+        self._flush_pages(out, report)
         if self.state_path:
             self._save(getattr(self, "_reader", None))
         self.last = out
@@ -428,12 +537,14 @@ class Hook:
         """The shipped train script, started on one tick and read on a later one.
 
         Nothing is composed here: the script's own CLI does the composition, the
-        eject and the recompose, and its JSON report is what the hook reads. A
-        missing App identity, a `main` branch, an unwired block, a run past its
-        limit and a report that cannot be read are **this part's named states** —
-        each pages once and leaves the rest of the tick alone. A PR merged and
-        missing from the batch record is paged once, through the same episode
-        rule.
+        eject and the recompose. Which members landed is read from the **batch
+        records the train writes** (`bar/train.landed`), after every end of a run
+        and whatever the printed report says; the report says done, failed and
+        the pages. A missing App identity, a `main` branch, an unwired block, a
+        run past its limit and a report that cannot be read are **this part's
+        named states** — each pages once and leaves the rest of the tick alone. A
+        PR merged and missing from the batch record is paged once, through the
+        same episode rule.
         """
         import refusal
         import stop as stop_module
@@ -441,11 +552,13 @@ class Hook:
         body = self.train if isinstance(self.train, dict) else {}
         branch = str(body.get("branch") or "")
         folder = os.path.dirname(self.state_path) if self.state_path else None
+        # decision A #5: only a run that ended is evidence of what the train met
+        self._train_evidence = False
         if not folder or not os.path.isdir(folder):
             reason = refusal.make("train_unwired", "state",
                                   "the train needs the hook's state root for its "
                                   "queue and its report")
-            self._page(reason, "train:no_state")
+            self._page(reason)
             return {"refused": reason.as_dict(), "batches": [], "landed": [],
                     "pages": [reason.as_dict()]}, (reason,)
         state, report, why, code = train_module.read_script(
@@ -454,36 +567,83 @@ class Hook:
         if state == "running":
             return {"state": "running", "branch": branch, "batches": [],
                     "landed": []}, ()
+        if state == "marker_unreadable":
+            # decision B: a marker this governor cannot read is kept -- a second
+            # train must not start beside the run it names -- and it is paged.
+            reason = refusal.make("adapter_unknown", branch, why)
+            self._page(reason)
+            return {"state": "held", "refused": reason.as_dict(), "batches": [],
+                    "landed": [], "pages": [reason.as_dict()]}, (reason,)
+        # MRG-3 (decision C): what a record of this base says about the train's
+        # own merges is read on **every** tick, not only when a run ends: a
+        # record the train left at `merged` names the members whose merge stands
+        # without its read-back, and those are never an outside merge.
+        numbers, waiting, unread = train_module.own(body, branch)
+        self._waiting = set(waiting or ())
+        self._own_unread = bool(unread)
+        if unread:
+            reason = refusal.make("adapter_unknown", branch, unread)
+            self._page(reason)
+            if state in ("done", "failed", "unreadable") or (
+                    state == "timeout" and train_module.over(folder)):
+                return {"state": "held", "refused": reason.as_dict(),
+                        "batches": [], "landed": [],
+                        "pages": [reason.as_dict()]}, (reason,)
+        else:
+            self._landed |= set(numbers or ())
+        if state in ("done", "failed", "unreadable") or (
+                state == "timeout" and train_module.over(folder)):
+            # LED-4: a member is landed when the train's own durable record of
+            # its batch says so -- never when the printed report names it. The
+            # records are read after every end of a run, clean or not, and what
+            # they say is kept once (a set) and saved before the run's marker
+            # goes: a second kill in between used to take the batch back.
+            # decision A #5: this end is the evidence -- what it states replaces
+            # the conditions the last one stated, and an end that got past them
+            # states none, which is what cures them.
+            self._train_evidence = True
+            failure = None
+            if state in ("timeout", "unreadable", "failed"):
+                name = {"timeout": "train_timeout", "failed": "train_failed"}.get(
+                    state, "adapter_unknown")
+                failure = refusal.make(name, branch, why)
+                self._page(failure, thing=train_module.failure_thing(
+                    branch, report, folder))
+            # decision A #4: the page stands or is owed, and the save comes after
+            # it -- the owed page travels with the landed numbers into one save,
+            # and only then does the marker go. A kill before that save repeats
+            # this step with the same page's key; a kill after it repeats nothing.
+            self._save()
+            train_module.forget(folder)
+            if failure is not None:
+                answer = {"refused": failure.as_dict(), "batches": [],
+                          "landed": [], "pages": [failure.as_dict()],
+                          "exit": code}
+                if isinstance(report, dict):
+                    answer["report"] = report
+                return answer, (failure,)
         if state in ("timeout", "unreadable", "failed"):
             name = {"timeout": "train_timeout", "failed": "train_failed"}.get(
                 state, "adapter_unknown")
             reason = refusal.make(name, branch, why)
-            self._page(reason, "train:%s" % name)
+            self._page(reason, thing=train_module.failure_thing(
+                branch, report, folder))
             answer = {"refused": reason.as_dict(), "batches": [], "landed": [],
                       "pages": [reason.as_dict()], "exit": code}
             if isinstance(report, dict):
                 answer["report"] = report
             return answer, (reason,)
         if state == "done" and isinstance(report, dict):
-            # MRG-3: every number this record says landed is kept, so a merge
-            # that landed in an earlier batch — or in an earlier process — is
-            # never read as one outside the train
-            for batch in report.get("batches") or ():
-                for number in train_module._batch_numbers(batch):
-                    try:
-                        self._landed.add(int(number))
-                    except (TypeError, ValueError):
-                        continue
             return report, ()
         stop = train_module.guard_regeneration(
             None, bool(body.get("derived")))
         if stop is not None:
-            self._page(stop, "train:regenerated_in_governor")
+            self._page(stop)
             return {"refused": stop.as_dict(), "batches": [], "landed": [],
                     "pages": [stop.as_dict()]}, (stop,)
         problem = train_module.config_problem(body)
         if problem is not None:
-            self._page(problem, "train:%s" % problem.code)
+            self._page(problem)
             return {"refused": problem.as_dict(), "batches": [], "landed": [],
                     "pages": [problem.as_dict()]}, (problem,)
         listed, listing_why = self._listed(branch)
@@ -491,7 +651,7 @@ class Hook:
             reason = refusal.make("adapter_unknown", branch,
                                   "the PRs of the train branch were not read (%s)"
                                   % listing_why)
-            self._page(reason, "train:prs_unread")
+            self._page(reason)
             return {"refused": reason.as_dict(), "batches": [], "landed": [],
                     "pages": [reason.as_dict()]}, (reason,)
         entries = []
@@ -514,18 +674,33 @@ class Hook:
             entries.append(entry)
         queue = train_module.queue_of(entries)
         document = train_module.queue_document(queue)
-        if not document.get("prs"):
-            return {"state": "idle", "branch": branch, "batches": [],
-                    "landed": []}, ()
+        empty = not document.get("prs")
+        if empty and not (self._waiting and body.get("land")):
+            # decision A #1: a batch that is not settled gets settled. With an
+            # empty queue and a record not settled, the tick starts the shipped
+            # command's reconcile-only form below, under the same lease and with
+            # nothing composed; a dry train cannot read a base back, so there the
+            # record is named as what is missing instead.
+            answer = {"state": "idle", "branch": branch, "batches": [],
+                      "landed": []}
+            if self._waiting:
+                answer["not_started"] = (
+                    "the train block is a dry run (land is false): it reads no "
+                    "base back, so the record waits for the next run that has "
+                    "work")
+            return answer, ()
         queue_path = os.path.join(folder, "train-queue.json")
         _write_json(queue_path, document)
         started = train_module.start_script(
             body, queue_path, folder,
             timeout_s=float(body.get("timeout_s") or 300),
-            starter=stop_module.start)
+            starter=stop_module.start, reconcile_only=empty)
         self._train_proc = started
-        return {"state": "started", "branch": branch, "pid": started.pid,
-                "batches": [], "landed": []}, ()
+        answer = {"state": "started", "branch": branch, "pid": started.pid,
+                  "batches": [], "landed": []}
+        if empty:
+            answer["reconcile_only"] = True
+        return answer, ()
 
     def _entry_run(self, view):
         """The run that was green on this PR's own head (MRG-3 rule 1), or ""."""
@@ -576,8 +751,9 @@ class Hook:
         `list_prs` answers the open side, so a merge is never in that feed: the
         merged side is `host.merged_into(base, since=bound)`, read **once per
         tick per base**, except while a train runs (its own merge is in no record
-        yet) — a merge made between trains is the case the rule is for. Two facts keep the read bounded, both
-        in the state file:
+        yet) and while this base's records cannot be read (nothing is known about
+        what the train did) — a merge made between trains is the case the rule
+        is for. Two facts keep the read bounded, both in the state file:
 
         * `merged_from` — the instant this hook began watching the base, written
           on the first read and never re-taken. The first read therefore pages
@@ -590,7 +766,9 @@ class Hook:
 
         Cost per tick: one listing per base, and one `pr_state` per row merged
         since the bound. A landed merge is compared with everything the train's
-        own record ever said it landed (`_landed`), not with this report alone.
+        own record ever said it landed, and a record left at `merged` names its
+        members as waiting (`bar/train.own`) — decision C: they are the train's
+        own, never an outside merge.
         """
         import hosts as hosts_module
         import train as train_module
@@ -599,7 +777,8 @@ class Hook:
         if isinstance(self.train, dict) and branch:
             bases.append(branch)
         reasons = []
-        landed = {"landed": [sorted(self._landed)] if self._landed else []}
+        ours = set(self._landed) | set(getattr(self, "_waiting", ()) or ())
+        landed = {"landed": [sorted(ours)] if ours else []}
         for base in bases:
             start = self._merged_from.get(base)
             if not start:
@@ -623,16 +802,25 @@ class Hook:
                 self._note_read_refused(base, exc)
                 continue
             reasons.extend(train_module.outside_train(
-                landed, rows,
-                page=lambda reason: self._page(
-                    reason, "outside_train:%s" % reason.subject)))
+                landed, rows, page=self._page))
             # every row compared and its pages queued: only now does the
-            # watermark move, and it is compared as a time, not as text
-            stamps = [hosts_module.stamp(getattr(one, "merged_at", ""))
-                      for one in rows]
-            stamps = [one for one in stamps if one is not None]
-            if stamps:
-                newest = max(stamps)
+            # watermark move, and it is compared as a time, not as text.
+            # Decision A #1: it never passes a row withheld as waiting -- a row
+            # held back for the train's own unsettled record is read again until
+            # that record says it did not land, and then it is told to the owner
+            withheld = set(int(one) for one in
+                           getattr(self, "_waiting", ()) or ())
+            free, held = [], []
+            for one in rows:
+                when = hosts_module.stamp(getattr(one, "merged_at", ""))
+                if when is None:
+                    continue
+                number = int(getattr(one, "number", 0) or 0)
+                (held if number in withheld else free).append(when)
+            if held:
+                free = [one for one in free if one < min(held)]
+            if free:
+                newest = max(free)
                 self._merged_through[base] = newest.isoformat()
         return tuple(reasons)
 
@@ -642,8 +830,7 @@ class Hook:
         self._page(refusal.make(
             "adapter_unknown", base,
             "the merged side of %r was not read (%s)" % (base,
-                                                        type(exc).__name__)),
-            "outside_train:unreadable:%s" % (base,))
+                                                        type(exc).__name__)))
 
     def _open(self, base):
         listed, why = self._listed(base)
@@ -924,8 +1111,9 @@ class Hook:
                     "merged_head_differs", str(number),
                     "merged at %s; the evaluated head was %s"
                     % (merged_head[:12], head[:12]))
-                self._page(reason, "merged_head_differs:%s:%s"
-                           % (number, merged_head))
+                # decision D: the thing is the pull request and the head it was
+                # merged at -- never the sentence that describes the difference
+                self._page(reason, thing="%s@%s" % (number, merged_head[:12]))
                 out.append({"number": int(number), "state": state,
                             "code": reason.code, "head": merged_head})
                 continue
@@ -1279,9 +1467,10 @@ class Hook:
         entry.setdefault("stale_revoked", []).append(answer.as_dict())
         if answer.state == "revoke_failed":
             self._queue_revoke(number, head, code)
+            # decision D: the withdrawal is one condition of the pull request, so
+            # two heads of it are one identity and a refusal names it once
             self._page(refusal.make("revoke_failed", str(number),
-                                    "the host did not show it gone: retried"),
-                       "revoke_failed:%s:%s" % (number, head))
+                                    "the host did not show it gone: retried"))
         else:
             # it landed (or was moot: a later approval of ours stands): the
             # queue holds no copy of this withdrawal any more
@@ -1317,18 +1506,98 @@ class Hook:
             if not (int(one[0]) == int(number)
                     and str(one[1] or "") == str(head or ""))]
 
-    def _page(self, reason, key):
+    def _page(self, reason, key=None, thing=None):
+        """One page for one condition about one thing; its episode makes it new.
+
+        Decision D: a page's identity is the condition, the thing it is about (a
+        PR number with its head, a base, or a run) and the episode it stands at --
+        never the diagnostic text. Every path that pages reports itself as seen,
+        so a cure is noticed and a return is a new page.
+        """
         if self.page is None:
             return None
+        thing = str(thing if thing is not None else getattr(reason, "subject", ""))
+        code = getattr(reason, "code", "") or ""
         # K1: the key carries the episode, so a failure that was cured and comes
         # back is another page (the first episode keeps the old key)
-        episode = self._episode(getattr(reason, "code", "") or "")
+        key = key or _page_key(code, thing)
+        episode = self._episode(code, thing)
         if episode not in (None, 1, "1"):
             key = "%s:%d" % (key, episode)
+        self._paged_seen(code, thing)
         try:
-            return self.page(reason, key)
-        except Exception:                          # noqa: BLE001 - the page's own
+            answer = self.page(reason, key)
+        except Exception as exc:                   # noqa: BLE001 - named, not lost
+            # r1: a page that could not be delivered is not silence. The tick's
+            # own report names it, with the code the page path refused, so the
+            # condition that asked for it is never hidden behind a swallow.
+            # Decision A #4: it is owed too -- written into the state file by the
+            # caller's save and tried again on every later tick until it stands.
+            self._owed[key] = {"code": code, "subject": str(reason.subject),
+                               "detail": str(reason.detail),
+                               "thing": thing, "episode": int(episode or 1)}
+            self.pages_refused = list(getattr(self, "pages_refused", [])) + [{
+                "call": "page",
+                "code": getattr(exc, "code", None) or type(exc).__name__,
+                "detail": str(exc)[:300],
+                "key": key}]
             return None
+        self._owed.pop(key, None)
+        return answer
+
+    def _paged_seen(self, code, thing):
+        """This tick saw the condition: a cure is what a later return is measured by."""
+        rows = getattr(self, "_paged", None)
+        if not isinstance(rows, list):
+            rows = []
+        if (code, thing) not in rows:
+            rows.append((code, thing))
+        self._paged = rows
+
+    def _retry_owed(self):
+        """Try every page the writer refused, once, with the identity it had.
+
+        Decision A #4: a page is owed until it stands. It is kept in the state
+        file in the same save as the end of the run it is about -- the run's
+        marker may go -- and every later tick asks the writer again with the same
+        key and the same words, so one condition is one page however many ticks
+        it takes. The condition itself is not marked as seen here: this is a
+        delivery, not a reading.
+        """
+        import refusal
+        for key in sorted(self._owed):
+            row = self._owed.get(key) or {}
+            if self.page is None:
+                return
+            try:
+                self.page(refusal.make(str(row.get("code") or "adapter_unknown"),
+                                       str(row.get("subject") or ""),
+                                       str(row.get("detail") or "")), key)
+            except Exception as exc:               # noqa: BLE001 - still owed
+                self.pages_refused = list(getattr(self, "pages_refused", [])) + [{
+                    "call": "page",
+                    "code": getattr(exc, "code", None) or type(exc).__name__,
+                    "detail": str(exc)[:300],
+                    "key": key}]
+                continue
+            self._owed.pop(key, None)
+
+    def _flush_pages(self, out, report):
+        """Carry the pages this tick could not deliver into its own report."""
+        if not getattr(self, "pages_refused", None):
+            return
+        # decision D: one refused page is named once per tick -- two pending
+        # heads of one PR reached one identity and were named twice
+        named, seen = [], set()
+        for one in self.pages_refused:
+            if str(one.get("key") or "") in seen:
+                continue
+            seen.add(str(one.get("key") or ""))
+            named.append(dict(one))
+        out["pages_refused"] = named
+        if report is not None:
+            report.named.extend(dict(one) for one in named)
+        self.pages_refused = []                    # one tick names its own only
 
     def _outcome_path(self):
         if not self.state_path:
