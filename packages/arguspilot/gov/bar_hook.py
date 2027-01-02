@@ -167,6 +167,7 @@ class Hook:
         #: started or still-running run is no evidence that the lease is free,
         #: so they are carried until a run gets past them (decision A #5).
         self._train_conditions = []
+        self._train_verdict = False
         #: Decision A #4: the pages the writer refused, by key -- condition,
         #: subject, text, thing and episode -- kept in one save and tried again
         #: on every later tick until they stand, then removed.
@@ -336,6 +337,7 @@ class Hook:
                     "subject": str(one.get("subject") or ""),
                     "detail": str(one.get("detail") or ""),
                     "thing": str(one.get("thing") or ""),
+                    "scope": str(one.get("scope") or ""),
                     "episode": int(one.get("episode") or 1)}
             self._owed = owed
             loaded = {}
@@ -451,9 +453,13 @@ class Hook:
                 if getattr(self, "_train_evidence", False):
                     # decision A #5: the end of a run states what the train met;
                     # those are its conditions until another end replaces them
-                    self._train_conditions = [
-                        (str(one.code), str(one.subject))
-                        for one in tuple(train_reasons)]
+                    met = [(str(one.code), str(one.subject))
+                           for one in tuple(train_reasons)]
+                    if not self._train_verdict:
+                        # a run that died without a verdict cured nothing
+                        met += [tuple(one) for one in self._train_conditions
+                                if tuple(one) not in met]
+                    self._train_conditions = met
                 waiting = sorted(int(one) for one in
                                  getattr(self, "_waiting", ()) or ())
                 if waiting and isinstance(out["train"], dict):
@@ -489,9 +495,8 @@ class Hook:
             # decision A #5: a started or still-running run is no evidence that
             # the lease is free, and neither is a tick that started nothing. The
             # train's conditions stand until a run's end states what it met.
-            if not getattr(self, "_train_evidence", False):
-                for code, subject in self._train_conditions:
-                    seen_now.add((str(code), str(subject)))
+            for code, subject in self._train_conditions:
+                seen_now.add((str(code), str(subject)))
             for code, subject in getattr(self, "_seen", []) or []:
                 if (code, subject) not in seen_now:
                     self._clear(code, subject)
@@ -602,6 +607,7 @@ class Hook:
             # the conditions the last one stated, and an end that got past them
             # states none, which is what cures them.
             self._train_evidence = True
+            self._train_verdict = state in ("done", "failed")
             failure = None
             if state in ("timeout", "unreadable", "failed"):
                 name = {"timeout": "train_timeout", "failed": "train_failed"}.get(
@@ -1520,7 +1526,9 @@ class Hook:
         code = getattr(reason, "code", "") or ""
         # K1: the key carries the episode, so a failure that was cured and comes
         # back is another page (the first episode keeps the old key)
-        key = key or _page_key(code, thing)
+        # one repository's PR 1 is not another's: the key says whose it is
+        key = key or _page_key(code, "%s|%s" % (self._scope_key(), thing)
+                               if self.train else thing)
         episode = self._episode(code, thing)
         if episode not in (None, 1, "1"):
             key = "%s:%d" % (key, episode)
@@ -1535,7 +1543,8 @@ class Hook:
             # caller's save and tried again on every later tick until it stands.
             self._owed[key] = {"code": code, "subject": str(reason.subject),
                                "detail": str(reason.detail),
-                               "thing": thing, "episode": int(episode or 1)}
+                               "thing": thing, "episode": int(episode or 1),
+                               "scope": self._scope_key()}
             self.pages_refused = list(getattr(self, "pages_refused", [])) + [{
                 "call": "page",
                 "code": getattr(exc, "code", None) or type(exc).__name__,
@@ -1567,6 +1576,8 @@ class Hook:
         import refusal
         for key in sorted(self._owed):
             row = self._owed.get(key) or {}
+            if row.get("scope") and row["scope"] != self._scope_key():
+                continue     # another repository's page: its own owner gets it
             if self.page is None:
                 return
             try:

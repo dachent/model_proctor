@@ -20,6 +20,7 @@ import glob
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -310,8 +311,10 @@ def report_name(moment, suffix=REPORT_TAIL):
                            uuid.uuid4().hex, suffix)
 
 
-#: What a run's own files are called, for the sweep a new start makes.
-CONSUMED_NAME = REPORT_NAME + "-*"
+#: What a run's own files are called (`report_name`), for the sweep a new start
+#: makes: the whole shape, so no other file of this folder is ever taken for one.
+CONSUMED_NAME = re.compile(r"%s-\d+-[0-9a-f]{32}(%s|%s)" % (
+    re.escape(REPORT_NAME), re.escape(REPORT_TAIL), re.escape(STDERR_TAIL)))
 
 
 def prune_runs(state_root):
@@ -323,8 +326,9 @@ def prune_runs(state_root):
     standing belongs to a run already read, and it goes (the reader's defect 11:
     three ordinary starts made six files and all six stayed).
     """
-    for path in glob.glob(os.path.join(str(state_root), CONSUMED_NAME)):
-        _drop(path)
+    for path in glob.glob(os.path.join(str(state_root), REPORT_NAME + "-*")):
+        if CONSUMED_NAME.fullmatch(os.path.basename(path)):
+            _drop(path)
 
 
 def start_script(body, queue_path, state_root, *, now=None, timeout_s=300,
