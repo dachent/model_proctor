@@ -167,6 +167,10 @@ class Hook:
         #: started or still-running run is no evidence that the lease is free,
         #: so they are carried until a run gets past them (decision A #5).
         self._train_conditions = []
+        #: Decision A #4: the pages the writer refused, by key -- condition,
+        #: subject, text, thing and episode -- kept in one save and tried again
+        #: on every later tick until they stand, then removed.
+        self._owed = {}
         #: r1: the pages this tick could not deliver, named in the tick's report
         #: with the code the page path refused (a page is not silence).
         self.pages_refused = []
@@ -286,6 +290,8 @@ class Hook:
         body = {"bar": {"pending_revokes": [list(one) for one in
                                             self.pending_revokes],
                         "scopes": scopes,
+                        "owed": [dict(row, key=key) for key, row
+                                 in sorted(self._owed.items())],
                         "train_conditions": [list(one) for one in
                                              self._train_conditions],
                         "seen": [list(one) for one in
@@ -321,6 +327,17 @@ class Hook:
             self._seen = [tuple(one) for one in bar.get("seen") or []]
             self._train_conditions = [tuple(one) for one in
                                       bar.get("train_conditions") or ()]
+            owed = {}
+            for one in bar.get("owed") or ():
+                if not isinstance(one, dict) or not one.get("key"):
+                    continue
+                owed[str(one["key"])] = {
+                    "code": str(one.get("code") or ""),
+                    "subject": str(one.get("subject") or ""),
+                    "detail": str(one.get("detail") or ""),
+                    "thing": str(one.get("thing") or ""),
+                    "episode": int(one.get("episode") or 1)}
+            self._owed = owed
             loaded = {}
             for one in bar.get("evaluated") or ():
                 try:
@@ -475,6 +492,9 @@ class Hook:
                                                     str(exc)[:800])}
         finally:
             self.at = None
+        # decision A #4: the pages owed from earlier ticks are asked for again,
+        # before this tick's own refusals are named
+        self._retry_owed()
         self._flush_pages(out, report)
         if self.state_path:
             self._save(getattr(self, "_reader", None))
@@ -564,7 +584,6 @@ class Hook:
             # records are read after every end of a run, clean or not, and what
             # they say is kept once (a set) and saved before the run's marker
             # goes: a second kill in between used to take the batch back.
-            self._save()
             failure = None
             if state in ("timeout", "unreadable", "failed"):
                 name = {"timeout": "train_timeout", "failed": "train_failed"}.get(
@@ -572,10 +591,11 @@ class Hook:
                 failure = refusal.make(name, branch, why)
                 self._page(failure, thing=train_module.failure_thing(
                     branch, report, folder))
-            # decision B: what landed is saved and its page stands (or was
-            # refused and named in the tick's report) -- only then the marker
-            # goes, and a kill before this line repeats the step with the same
-            # page's key.
+            # decision A #4: the page stands or is owed, and the save comes after
+            # it -- the owed page travels with the landed numbers into one save,
+            # and only then does the marker go. A kill before that save repeats
+            # this step with the same page's key; a kill after it repeats nothing.
+            self._save()
             train_module.forget(folder)
             if failure is not None:
                 answer = {"refused": failure.as_dict(), "batches": [],
@@ -1488,17 +1508,24 @@ class Hook:
             key = "%s:%d" % (key, episode)
         self._paged_seen(code, thing)
         try:
-            return self.page(reason, key)
+            answer = self.page(reason, key)
         except Exception as exc:                   # noqa: BLE001 - named, not lost
             # r1: a page that could not be delivered is not silence. The tick's
             # own report names it, with the code the page path refused, so the
             # condition that asked for it is never hidden behind a swallow.
+            # Decision A #4: it is owed too -- written into the state file by the
+            # caller's save and tried again on every later tick until it stands.
+            self._owed[key] = {"code": code, "subject": str(reason.subject),
+                               "detail": str(reason.detail),
+                               "thing": thing, "episode": int(episode or 1)}
             self.pages_refused = list(getattr(self, "pages_refused", [])) + [{
                 "call": "page",
                 "code": getattr(exc, "code", None) or type(exc).__name__,
                 "detail": str(exc)[:300],
                 "key": key}]
             return None
+        self._owed.pop(key, None)
+        return answer
 
     def _paged_seen(self, code, thing):
         """This tick saw the condition: a cure is what a later return is measured by."""
@@ -1508,6 +1535,34 @@ class Hook:
         if (code, thing) not in rows:
             rows.append((code, thing))
         self._paged = rows
+
+    def _retry_owed(self):
+        """Try every page the writer refused, once, with the identity it had.
+
+        Decision A #4: a page is owed until it stands. It is kept in the state
+        file in the same save as the end of the run it is about -- the run's
+        marker may go -- and every later tick asks the writer again with the same
+        key and the same words, so one condition is one page however many ticks
+        it takes. The condition itself is not marked as seen here: this is a
+        delivery, not a reading.
+        """
+        import refusal
+        for key in sorted(self._owed):
+            row = self._owed.get(key) or {}
+            if self.page is None:
+                return
+            try:
+                self.page(refusal.make(str(row.get("code") or "adapter_unknown"),
+                                       str(row.get("subject") or ""),
+                                       str(row.get("detail") or "")), key)
+            except Exception as exc:               # noqa: BLE001 - still owed
+                self.pages_refused = list(getattr(self, "pages_refused", [])) + [{
+                    "call": "page",
+                    "code": getattr(exc, "code", None) or type(exc).__name__,
+                    "detail": str(exc)[:300],
+                    "key": key}]
+                continue
+            self._owed.pop(key, None)
 
     def _flush_pages(self, out, report):
         """Carry the pages this tick could not deliver into its own report."""
