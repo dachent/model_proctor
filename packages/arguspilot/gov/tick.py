@@ -35,6 +35,7 @@ import ctypes
 import json
 import os
 import shutil
+import subprocess
 import sys
 import time
 from dataclasses import dataclass, field
@@ -303,6 +304,7 @@ class Governor:
         #: start takes a lock of its own (`lock_root`) while the installer keeps
         #: the root's, so no second run can land in the window (Y-4).
         self.lock_root = config.get("lock_root") or self.state
+        self._train_proc = None
         self.lock = lock or GovernorLock(self.lock_root, kernel=kernel)
         if not self.lock.acquire():
             raise GovRefused(
@@ -485,6 +487,21 @@ class Governor:
         return (first or {}).get("data_policy") if isinstance(first, dict) \
             else None
 
+    def wait_train(self):
+        """A single tick stays until the train it started ends, or its limit.
+
+        The train dies with this process (the kill-on-close job), so an exit
+        right after the start would end every run a scheduled tick begins.
+        """
+        if self._train_proc is None:
+            return
+        train = (self.config.get("bar") or {}).get("train") or {}
+        try:
+            self._train_proc.wait(timeout=float(train.get("timeout_s") or 300))
+        except subprocess.TimeoutExpired:
+            import train as train_module
+            train_module.note_timeout(self.state)      # and the exit ends it
+
     def close(self):
         try:
             import wiring as wiring_module
@@ -590,6 +607,9 @@ class Governor:
         # what the lane is told once, and a turn the scan has not seen gets no
         # wake this tick (one answer per ended turn, decided in one place)
         report.turns = self._turns(report)
+        # GOV-4 (#3): the end of a cancel is written only after the turns of its
+        # sessions were swept and settled — the sweep reads it as still open
+        report.stops["settled"] = self._stop_ends(report)
         # AUT-3#1: the owner's directive is recorded before the start decision,
         # so this tick's dispatch names it unwritten; the next tick writes it
         # back, marks it, and starts the ticket
@@ -761,6 +781,16 @@ class Governor:
         import dispatch
         return dispatch.holds(self, report, at=report.at)
 
+    def _stop_ends(self, report):
+        """GOV-4: a cancel's end, after its turns were swept and settled."""
+        import upkeep
+        try:
+            return upkeep.settle_ends(self, report, at=report.at)
+        except Exception as exc:               # noqa: BLE001 - one named fault
+            return {"state": "refused", "code": getattr(exc, "code", None)
+                    or ifc.ADAPTER_UNKNOWN,
+                    "detail": "%s: %s" % (type(exc).__name__, str(exc)[:300])}
+
     def _figures(self, report):
         """OPS-1's five figures and GOV-5's usage, written from what the tick saw."""
         import upkeep
@@ -921,9 +951,15 @@ class Governor:
             if hook is not None:
                 gov.register("bar", hook.tick)
                 call = hook.tick
+                # the hook is built anew each tick; the train it started is not
+                hook._train_proc = self._train_proc
         if call is None:
             return {"state": "absent"}
-        out = call(self, report, now=report.at)
+        try:
+            out = call(self, report, now=report.at)
+        finally:
+            if self.config.get("bar") and hook is not None:
+                self._train_proc = hook._train_proc
         out = out if isinstance(out, dict) else {"state": "called"}
         # READ7-B: the drift's own answer says whether every reading it made was
         # answered. A settings/restriction read that failed is not a cure: the
@@ -2045,6 +2081,7 @@ def main(argv=None):                       # pragma: no cover - the shipped CLI
                 return EXIT_REFUSED
             print(json.dumps(report.as_dict(), sort_keys=True))
             if args.once:
+                governor.wait_train()
                 return EXIT_OK
             time.sleep(args.interval)
     finally:

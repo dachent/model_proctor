@@ -40,6 +40,10 @@ MAX_PAGE = 1000
 CONFLICT = 40927          # ErrorPromptIdConflict
 NO_PROMPT = 40402         # an unknown prompt id
 SORTS = ("created", "updated", "title", "recent")
+#: The host's own default agent inside a session: the id the adapter reads a
+#: session's turns by when nothing else is named (`session_host.DEFAULT_AGENT`),
+#: and the one a session's own prompts are queued for.
+DEFAULT_AGENT = "main"
 
 
 def _pattern(path):
@@ -166,13 +170,40 @@ class FakeHost:
 
     # -- test knobs -------------------------------------------------------
     def add(self, session_id, title, metadata=None, activity="idle",
-            archived=False):
+            archived=False, background=False):
+        """One session; `background` marks work that outlives the cancel.
+
+        A session's background work is the host's own (`activity: background`,
+        SES-1's third word): it ends with a cancel that includes it and goes on
+        without one, so a fixture can tell the two requests apart by the host's
+        answer rather than by the request's text.
+        """
         self.sessions[session_id] = {
             "id": session_id, "title": title, "activity": activity,
             "metadata": dict(metadata or {}), "turns": [], "queued": [],
             "active": None, "turn": None, "archived": bool(archived),
+            "background": bool(background), "others": {},
             "updated_at": self._now_ms()}
         return session_id
+
+    def add_agent(self, session_id, agent_id, prompt_id=None, text="prompt"):
+        """One more agent inside this session, with a turn of its own (SES-1).
+
+        A session's own subagents are addressed as agents inside it, not as
+        sessions, so a fixture that needs two agents' work in one session puts
+        the second one here: `turns` answers for it by its id, and a cancel that
+        names another agent leaves it running.
+        """
+        one = self.sessions[session_id]
+        state = self._agent_state(one, agent_id)
+        if prompt_id is not None and state.get("turn") is None:
+            self._seq += 1
+            state["turn"] = self._turn(state, prompt_id, text)
+            state["active"] = {"prompt_id": prompt_id, "content": None,
+                               "status": "running"}
+        one["activity"] = self._activity_now(one)
+        one["updated_at"] = self._now_ms()
+        return state
 
     def delete(self, session_id):
         self.sessions.pop(session_id, None)
@@ -192,18 +223,48 @@ class FakeHost:
         one = self.sessions.get(session_id)
         if not one or not one.get("turn"):
             return None
-        turn = one.pop("turn")
-        turn["status"] = "ended"
-        turn["outcome"] = outcome
+        turn = self._end(one, one, outcome)
         if end_reason or error:
             turn["end_reason"] = end_reason or "error"
         if error:
             turn["error"] = dict(error)
-        one["updated_at"] = self._now_ms()
-        one["turns"].append(turn)
-        one["active"] = None
         one["activity"] = "idle"
         self._advance(one)
+        return turn
+
+    @staticmethod
+    def _others(one):
+        """The session's agents other than the default one: id -> its own work."""
+        return one.setdefault("others", {})
+
+    def _agent_state(self, one, agent):
+        """One agent's work inside this session: the default agent's, or its own."""
+        if agent in (None, DEFAULT_AGENT):
+            return one
+        return self._others(one).setdefault(
+            agent, {"turns": [], "queued": [], "active": None, "turn": None})
+
+    def _states(self, one):
+        """Every agent's work of this session: the default agent's first."""
+        return [one] + list(self._others(one).values())
+
+    def _activity_now(self, one):
+        """The session's own word for what it is doing, from every agent's turn."""
+        if any(state.get("turn") is not None for state in self._states(one)):
+            return "turn"
+        return "background" if one.get("background") else "idle"
+
+    def _end(self, one, state, outcome="interrupted"):
+        """One agent's running turn ends; the session's change time moves."""
+        turn = state.get("turn")
+        if turn is None:
+            return None
+        state["turn"] = None
+        turn["status"] = "ended"
+        turn["outcome"] = outcome
+        state["turns"].append(turn)
+        state["active"] = None
+        one["updated_at"] = self._now_ms()
         return turn
 
     def land_prompt(self, session_id, prompt_id, text="prompt", delivery=None):
@@ -236,21 +297,25 @@ class FakeHost:
 
     @staticmethod
     def _prompt_id_taken(one, prompt_id):
-        """Is this id one this session already has?"""
-        if one["active"] and one["active"]["prompt_id"] == prompt_id:
-            return True
-        if any(item["prompt_id"] == prompt_id for item in one["queued"]):
-            return True
-        for turn in one["turns"] + ([one["turn"]] if one.get("turn") else []):
-            for item in turn.get("items") or ():
-                if prompt_id in (item.get("prompt_ids") or ()):
-                    return True
+        """Is this id one this session already has, under any of its agents?"""
+        for state in [one] + list((one.get("others") or {}).values()):
+            if state.get("active") and state["active"]["prompt_id"] == prompt_id:
+                return True
+            if any(item["prompt_id"] == prompt_id
+                   for item in state["queued"]):
+                return True
+            for turn in state["turns"] + ([state["turn"]]
+                                          if state.get("turn") else []):
+                for item in turn.get("items") or ():
+                    if prompt_id in (item.get("prompt_ids") or ()):
+                        return True
         return False
 
     def turns_for(self, prompt_id):
         return [turn for one in self.sessions.values()
-                for turn in one["turns"] + ([one["turn"]] if one.get("turn")
-                                            else [])
+                for state in [one] + list((one.get("others") or {}).values())
+                for turn in state["turns"] + ([state["turn"]]
+                                              if state.get("turn") else [])
                 if any(prompt_id in (item.get("prompt_ids") or ())
                        for item in turn.get("items") or ())]
 
@@ -281,6 +346,10 @@ class FakeHost:
                                   "route": name, "query": sorted(query),
                                   "keys": sorted(body) if isinstance(body, dict)
                                   else [],
+                                  # the body as it came: a fixture that asks what
+                                  # a call named (a cancel's agent) reads it here
+                                  "body": dict(body) if isinstance(body, dict)
+                                  else body,
                                   "bearer": _sha(bearer)})
         try:
             self._dispatch(handler, name, match, row, body, query, bearer)
@@ -514,7 +583,7 @@ class FakeHost:
                    "activity": "idle",
                    "metadata": dict(body.get("metadata") or {}),
                    "turns": [], "queued": [], "active": None, "turn": None,
-                   "archived": False,
+                   "archived": False, "others": {},
                    "workspace_id": named,
                    "cwd": root or named}
             if self.delay_listings:
@@ -541,7 +610,8 @@ class FakeHost:
                 else None,
                 "queued": [self._prompt_view(p) for p in one["queued"]]}
         if name == "turns":
-            return 200, OK, "success", {"turns": list(one["turns"]),
+            state = self._agent_state(one, path.get("agent_id"))
+            return 200, OK, "success", {"turns": list(state["turns"]),
                                         "has_more": False}
         if name == "prompt":
             prompt_id = path["prompt_id"]
@@ -583,13 +653,23 @@ class FakeHost:
         if name == "cancel":
             if self.ignore_cancel:
                 return 200, OK, "success", {"cancelled": False}
-            had = one.get("turn") is not None
-            if had:
-                self.finish(sid, "interrupted")
+            # SES-1: the cancel names an agent when the caller means one agent's
+            # work; a cancel that names none ends the whole session's work, every
+            # agent's. `include_background` is the session's own work either way.
+            agent = body.get("agent_id")
+            states = [self._agent_state(one, agent)] if agent else self._states(one)
+            if one.get("background") and body.get("include_background") is True:
+                one["background"] = False
+            had = any(state.get("turn") is not None for state in states)
+            for state in states:
+                self._end(one, state, "interrupted")
             if self.drop_queue_on_cancel:
-                one["queued"] = []
+                for state in states:
+                    state["queued"] = []
             else:
-                self._advance(one)
+                for state in states:
+                    self._advance(one, state)
+            one["activity"] = self._activity_now(one)
             return 200, OK, "success", {"cancelled": had}
         return 200, 40001, "unsupported action", None
 
@@ -668,10 +748,10 @@ class FakeHost:
             answer["accepted_as"] = accepted
         return answer
 
-    def _turn(self, one, prompt_id, text, running=True):
+    def _turn(self, state, prompt_id, text, running=True):
         """One turn as the description holds it (ordinal, kind, steps, items)."""
         return {"turn_id": "turn_%03d" % self._seq,
-                "ordinal": len(one["turns"]) + 1, "kind": "agent",
+                "ordinal": len(state["turns"]) + 1, "kind": "agent",
                 "status": "running" if running else "ended",
                 "started_at": self.started_at,
                 "steps": [{"index": 1, "outcome": "completed",
@@ -684,18 +764,19 @@ class FakeHost:
                            "item_id": "item-%03d" % self._seq,
                            "created_at": self.started_at}]}
 
-    def _advance(self, one):
-        if one.get("turn") is not None or not one["queued"]:
+    def _advance(self, one, state=None):
+        state = one if state is None else state
+        if state.get("turn") is not None or not state["queued"]:
             return
-        item = one["queued"].pop(0)
+        item = state["queued"].pop(0)
         self._seq += 1
         item["status"] = "running"
-        one["active"] = item
+        state["active"] = item
         # WIRE-A: the turn carries the prompt's own text, as the real host's
         # turn carries the message it was given (it was the literal "prompt")
         text = " ".join(part.get("text") or "" for part in
                         (item.get("content") or () ) if isinstance(part, dict)).strip()
-        one["turn"] = self._turn(one, item["prompt_id"], text or "prompt")
+        state["turn"] = self._turn(state, item["prompt_id"], text or "prompt")
         one["activity"] = "turn"
         one["updated_at"] = self._now_ms()
 

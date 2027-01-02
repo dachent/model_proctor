@@ -88,7 +88,7 @@ class FakeCodeHost:
             "run-1": ifc.RunView("run-1", BASE_SHA, "success",
                                  jobs=("suites", "registry"),
                                  started_at="2026-12-24T10:00:00Z"),
-            "run-2": ifc.RunView("run-2", BASE_SHA, "failure",
+            "run-2": ifc.RunView("run-2", BASE_SHA, "success",
                                  jobs=("suites",),
                                  started_at="2026-12-24T11:00:00Z"),
         }

@@ -1,16 +1,22 @@
 #!/usr/bin/env python3
 """scope_gate — the owner's ruling, its directives, its Go and its scope text, at a start.
 
-AUT-3 and AUT-4 name four refusals at dispatch. This module is the one caller
+AUT-3 and AUT-4 name five refusals at dispatch. This module is the one caller
 `closure_scope`'s dispatch rules have in the governor, and
-`gov/dispatch._one_target` calls it once, after the readiness verdict and before
-anything is leased:
+`gov/dispatch._one_target` calls it twice — `check` once, after the readiness
+verdict and before anything is leased, and `check_declared` after the plan gate
+(on its read of the plan home):
 
   * **an unwritten directive** — an owner directive of the ticket with no
     write-back row: `directive_unwritten` (AUT-3, 5.1 #33);
   * **an untracked "Go"** — the ticket's own text carries a GO the register does
     not back: `go_untracked` (AUT-3, 5.1 #53);
   * **the owner's hold** — a "do not start <key>" line on the ticket: `go_held`;
+  * **a declared path outside the ruled scope** — the item's accepted plan
+    declares the paths it will change (its `SCOPE:` lines) and one of them is
+    not inside the owner's newest scope ruling: `scope_outside` (AUT-4 R11, 5.1
+    #24), and `scope_ruling_missing` for a declared item the owner ruled no
+    scope about — `check_declared`, after the plan gate;
   * **a scope text changed after its approval** — `docs/g0/scopes/<id>.md` at the
     target's own base ref no longer hashes to the G0 pin's digest:
     `scope_changed` (AUT-2's "a scope changed after the G0 manifest is not
@@ -31,16 +37,37 @@ repository is not judged by this pin: its documents are not there, and a pin
 states nothing about them. The twelve reads happen once per base per tick (the
 tick's own `cache`), not once per target.
 
-**What this gate cannot read it does not judge.** The item's change set has no
-reader before a start — the ticket, the plan body, the target and the governor's
-configuration carry no paths, and the frozen `CodeHost` states no diff (its
-`compare` gives ahead/behind only) — so the outside-the-scope direction is not
-answered here. It belongs to the merge bar, which holds the PR's `changed_paths`
-and calls `closure_scope.dispatch_verdict` with them.
+**What this gate cannot read it does not judge, and one thing it can.** The item's
+**change set** has no reader before a start — no diff and no branch content exists
+yet, and the frozen `CodeHost` states no diff (its `compare` gives ahead/behind
+only) — so what the item will *actually* change stays the merge bar's question,
+which holds the PR's `changed_paths` and calls `closure_scope.dispatch_verdict`
+with them. What an item **declares** is a fact of the start: its accepted plan's
+text carries the paths it says it will change (`SCOPE:` lines, the owner's own
+label), and those are compared with the owner's ruled paths by that same
+`dispatch_verdict` (plain names) and by coverage of the ruled patterns (declared
+patterns). `check_declared` asks it, **after** the plan gate and after the cheap
+local gates (`dispatch._one_target`), on the plan gate's own read of the plan
+home, so an item that cannot start costs no read and a plan home is read once per
+item per tick. An item that declares nothing is not compared — there is nothing
+outside to find — it starts as it did before this rule, and the tick's report
+names it (`scope_undeclared`). The comparison is over paths only: the owner's Go
+and hold words are the ticket's text (`check` asks them there), so a plan that
+quotes them is prose, never an instruction. A declaration in syntax the matcher
+does not read (brackets, braces) is named in the report too
+(`scope_unreadable_pattern`) and is not compared: only what can be shown outside
+refuses. A declared pattern is answered by an exact containment walk over the
+matcher's own language (`_glob_machine`, `_outside_example`): every path it can
+name is inside the union of the ruled patterns, or the page names a path that is
+outside. J-4 follows containment as a rule of its own: a declaration whose every
+path a wildcard may not reach is refused unless the ruling names it, and one that
+merely reaches such a path is named (`scope_protected_contained`) and starts.
 
 Stdlib only, Python 3.10.
 """
 import os
+import posixpath
+import re
 import sys
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -63,6 +90,22 @@ SCOPE_CHANGED = "scope_changed"
 #: ruling's own code (a scope approval that is missing), never a new one.
 SCOPE_UNPINNED = "scope_ruling_missing"
 SCOPE_UNREAD = "scope_unread"
+#: An item that declares no path: not a refusal (nothing was found outside) but
+#: the fact that the ruled scope was not compared with anything (AUT-4#2).
+SCOPE_UNDECLARED = "scope_undeclared"
+#: A declaration in glob syntax the tree's matcher does not read (brackets,
+#: braces): named in the tick's report and not compared, so it never refuses.
+SCOPE_UNREADABLE_PATTERN = "scope_unreadable_pattern"
+#: A declared pattern whose reach holds a path J-4 protects while it also names
+#: paths outside those: nothing is shown outside, so it starts and the report
+#: states it.
+SCOPE_PROTECTED_CONTAINED = "scope_protected_contained"
+#: The place `closure_scope._protected_path` protects by prefix. A ruling that
+#: names it, or names the declaration itself, is the owner's own word for it.
+WORKFLOWS = ".github/workflows"
+#: The most points the containment walk may visit before it gives up: a
+#: declaration that needs more does not start: the owner is asked for a plainer one.
+_WALK_BOUND = 20000
 
 
 class GateRefused(RuntimeError):
@@ -322,6 +365,545 @@ def _refused(target, code, detail, subject):
     return {"target": target.key, "state": "refused", "lane": target.lane,
             "code": code, "subject": subject,
             "detail": "the scope gate refused it: %s" % (detail,)}
+
+
+# -- what the item declares (AUT-4 R11) -----------------------------------
+
+def _declared_paths(text, ticket):
+    """The paths a plan declares: every `SCOPE:` line, both label spellings.
+
+    The parse is `owner_lines`'s and `closure_scope`'s — the two the owner's
+    ruling is read with (`closure_scope.ruled_scope`) — so a plan and a ruling
+    cannot disagree about what a `SCOPE:` line says. A line that names another
+    ticket is not this item's declaration, and the two readers are **unioned**:
+    the plain form is `owner_lines`'s, and the label reader's answer is taken
+    from emphasised labels only (`_emphasised_paths`), so a plan carrying one of
+    each declares both.
+    """
+    import owner_lines
+    values = [act.value for act in owner_lines.acts_in_text(text, whole=False)
+              if act.kind == "SCOPE"
+              and (act.ticket is None or str(act.ticket) == str(ticket))]
+    for value in _emphasised_paths(text):
+        if value not in values:
+            values.append(value)
+    out = []
+    for value in values:
+        out.extend(_kept_paths(value))
+    return out
+
+
+#: A `SCOPE:` label wrapped in emphasis (`**SCOPE:**`, `**SCOPE: **`): the one
+#: spelling `owner_lines` does not read, and the only line `_emphasised_paths`
+#: takes its answer from.
+_EMPHASISED = re.compile(
+    r"^[ \t>#*-]*(?:\*\*|__)[ \t*_]*scope[ \t*_]*[*:]*[ \t*_]*:",
+    re.IGNORECASE)
+
+
+def _emphasised_paths(text):
+    """The paths an emphasised label names, and no line's other answer.
+
+    `closure_scope.scope_from_text` reads both spellings, and on a plain label it
+    takes a value's own leading `**` for emphasis: `SCOPE: **/*.yml` came back as
+    `/*.yml`, an absolute path that refused the item. Its answer is therefore
+    taken over the emphasised-label lines alone; the plain form is
+    `owner_lines`'s, which keeps the value whole.
+    """
+    import closure_scope
+    lines = [one for one in (text or "").splitlines() if _EMPHASISED.match(one)]
+    return closure_scope.scope_from_text("\n".join(lines)) if lines else []
+
+
+def _masked(value):
+    """The value with every comma inside `{}` or `[]` replaced by `_MASK`.
+
+    A brace or bracket expression holds commas that belong to one name, not
+    separators between names: `docs/{a,b,c}.md` is one declaration.
+    """
+    out = []
+    depth = 0
+    for char in str(value or ""):
+        if char in "{[":
+            depth += 1
+        elif char in "}]" and depth:
+            depth -= 1
+        elif char == "," and depth:
+            char = _MASK
+        out.append(char)
+    return "".join(out)
+
+
+def _kept_paths(value):
+    """The paths one `SCOPE:` value names, a brace expression kept in one piece.
+
+    The splitter is the owner's (`owner_lines.scope_paths`: its commas, each
+    trimmed); only the commas inside `{}`/`[]` are masked before it and put back
+    after, so the middle member of `docs/{a,b,c}.md` is never a path of its own.
+    """
+    import owner_lines
+    return [one.replace(_MASK, ",") for one in
+            owner_lines.scope_paths(_masked(value))]
+
+
+def _odd_case(text):
+    """Does a name hold a letter the tree's matcher has two case rules for?
+
+    `decisions.in_scope` reads a glob with `re.IGNORECASE` and what lies beneath
+    a bare folder with `str.lower`; they differ on a few letters (the Turkish i,
+    the Greek sigma, ligatures). The ordinary letter of such a pair is read
+    as itself: a twin file spelled with the other one is the bar's to refuse.
+    """
+    for char in text:
+        if char in "\u03a3\u03c3\u03c2":      # lower() reads a word's last one apart
+            return True
+        low = char.lower()
+        if not (char.isascii() or char in "\u00df\u1e9e") and (
+                len(low) != 1 or char not in (low, low.upper())
+                or not low == char.casefold() == char.upper().lower()):
+            return True
+    return False
+
+
+def _spelling(name):
+    """One spelling of a path or a pattern: `closure_scope`'s own normaliser.
+
+    W-2/AK-4's rule ("a path has one spelling") is `closure_scope._normal_path`'s:
+    case, `./`, `\\` and a doubled separator are not a different path, and a
+    Windows filesystem keeps no trailing dot or space. Calling it is the reuse;
+    a copy here would be the second rule. What it does not keep is meaning the
+    matcher reads: a trailing `/` is everything below the folder
+    (`decisions.in_scope` appends `**`), so it is taken off for the normaliser
+    and put back; and a leading `*` is left exactly where it is.
+    """
+    import closure_scope
+    text = str(name if name is not None else "").replace("\\", "/")
+    if text.endswith("/") and text.rstrip("/"):
+        return closure_scope._normal_path(text.rstrip("/")) + "/"
+    return closure_scope._normal_path(text)
+
+
+def _written(name):
+    """`_spelling` for one file with a two-case letter: every letter stays."""
+    text = str(name).replace("\\", "/").strip()
+    return posixpath.normpath(text) + ("/" if text.endswith("/") else "")
+
+
+def _absolute(name):
+    """A name that starts at a root: outside, and never compared."""
+    text = str(name or "")
+    return (text.startswith(("/", "\\"))
+            or re.match(r"^[A-Za-z]:[\\/]", text) is not None)
+
+
+def _climbs(name):
+    """A name with a `..` segment: outside, and never compared."""
+    return ".." in _spelling(name).split("/")
+
+
+def _is_pattern(name):
+    """A declared name that claims a set of paths rather than one file."""
+    return any(char in str(name) for char in "*?")
+
+
+#: Glob syntax the tree's one matcher does not know (`decisions.glob_to_regex`
+#: reads `*`, `**` and `?` only). A declaration carrying one of these is not
+#: compared and is not guessed at: it is named in the tick's report.
+_UNREADABLE = "[]{}"
+#: The placeholder a comma inside a brace expression travels the owner's splitter
+#: under: no path holds it, and it is put back at once (`_kept_paths`).
+_MASK = "\x01"
+
+
+def _unreadable(name):
+    """A declared name whose syntax this tree's matcher cannot read."""
+    return any(char in str(name) for char in _UNREADABLE)
+
+
+_ANY = object()
+_NOT_SLASH = object()
+_EPS = None
+
+
+def _glob_machine(patterns, *, beneath=True):
+    """The paths a glob names — or several globs: the union of their languages.
+
+    `core/decisions.py`'s reading, exactly: `glob_to_regex` (`*` no slash, `?` one
+    non-slash, `**` anything, `**/` nothing or anything ending in a slash, a
+    trailing `/` everything below, case-insensitive) and `in_scope`'s bare name,
+    which `beneath` turns off for a declaration: it names paths, not a place.
+    """
+    steps, accept = [[]], set()
+    for pattern in ([patterns] if isinstance(patterns, str) else patterns):
+        text = pattern.replace("\\", "/").strip()
+        bare = beneath and not any(char in text for char in "*?")
+        if text.endswith("/"):
+            text += "**"
+        steps[0].append((_EPS, len(steps)))
+        steps.append([])
+        here, index = len(steps) - 1, 0
+        while index < len(text):
+            if text.startswith("**/", index):
+                after, loop = len(steps), len(steps) + 1
+                steps.extend([[], []])
+                steps[here].extend([(_EPS, after), (_EPS, loop)])
+                steps[loop].extend([(_ANY, loop), ("/", after)])
+                here, index = after, index + 3
+                continue
+            char = text[index]
+            if char == "*" and text.startswith("**", index):
+                steps[here].append((_ANY, here))       # anything at all
+                index += 2
+            elif char == "*":
+                steps[here].append((_NOT_SLASH, here))  # loops where it stands
+                index += 1
+            else:
+                after = len(steps)
+                steps.append([])
+                steps[here].append((_NOT_SLASH if char == "?" else char, after))
+                here, index = after, index + 1
+        accept.add(here)
+        if bare:                        # a bare name covers what lies beneath
+            below = len(steps)
+            steps.append([(_ANY, below)])
+            steps[here].append(("/", below))
+            accept.add(below)
+    return steps, 0, accept
+
+
+def _moves(machine, letters):
+    """(the start, {char: where each state goes}) as bit masks, closures taken."""
+    steps = machine[0]
+    closed = []
+    for state in range(len(steps)):
+        mask, todo = 1 << state, [state]
+        while todo:
+            for test, target in steps[todo.pop()]:
+                if test is _EPS and not mask >> target & 1:
+                    mask |= 1 << target
+                    todo.append(target)
+        closed.append(mask)
+    table = {}
+    for char in letters:
+        row = table[char] = []
+        for step in steps:
+            mask = 0
+            for test, target in step:
+                if test is _ANY or (test is _NOT_SLASH and char != "/") \
+                        or test == char:
+                    mask |= closed[target]
+            row.append(mask)
+    return closed[machine[1]], table
+
+
+def _bits(mask):
+    """The states in a set."""
+    while mask:
+        low = mask & -mask
+        yield low.bit_length() - 1
+        mask ^= low
+
+
+def _segment(char):
+    """How the path's last segment stands after this character.
+
+    "" is an empty segment and "." one that ends in a dot or a space: a file's
+    name is neither (Windows drops both), and `.` and `..` are no names at all.
+    """
+    return "" if char == "/" else "." if char in ". " else "x"
+
+
+def _outside_example(declared, ruled, *, reach=True):
+    """(a path outside the others, a path inside them, decided).
+
+    The declaration's machine is walked beside the other's, over the characters
+    both hold, `/`, and one letter for every other character (a machine reads a
+    character class at a time, so one unnamed letter stands for all of them). A
+    reachable point where the declaration accepts and the other does not is a
+    path outside; one where both accept is a path it reaches into (looked for
+    only with `reach`). Only names a file can have are walked (`_segment`), so an
+    example is never a path that cannot exist. The declaration goes one state at
+    a time and only the other side as a set, which is all containment needs and
+    keeps `*_????????.csv` small. (None, None, False) is "it ran
+    past `_WALK_BOUND` points".
+    """
+    letters = sorted({"/"} | {test for step in declared[0] + ruled[0]
+                              for test, _target in step if isinstance(test, str)})
+    letters.append(next(char for char in "bcdfghjklmnpqrstvwxz0123456789"
+                        if char not in letters))
+    (first, mine_by), (second, theirs_by) = (_moves(declared, letters),
+                                             _moves(ruled, letters))
+    accepts, covers = (sum(1 << one for one in side[2])
+                       for side in (declared, ruled))
+    # a state the ruling can never leave again: everything from there is inside
+    whole = sum(1 << one for one in ruled[2] if (_ANY, one) in ruled[0][one])
+    seen = {(one, second, ""): None for one in _bits(first)}
+    outside, met = None, None
+    todo = list(seen)
+    while todo:
+        point = todo.pop()
+        mine, theirs, segment = point
+        if segment == "x" and accepts >> mine & 1:
+            if theirs & covers:
+                met = met or _walked(seen, point)
+            else:
+                outside = outside or _walked(seen, point)
+            if outside and (met or not reach):
+                return outside, met, True
+        if (outside or theirs & whole) and (met or not reach or not theirs):
+            continue                      # nothing still asked for lies ahead
+        for char in letters:
+            if char == "/" and segment != "x":
+                continue
+            after = 0
+            for one in _bits(theirs):
+                after |= theirs_by[char][one]
+            for one in _bits(mine_by[char][mine]):
+                ahead = (one, after, _segment(char))
+                if ahead not in seen:
+                    if len(seen) >= _WALK_BOUND:
+                        return None, None, False
+                    seen[ahead] = (point, char)
+                    todo.append(ahead)
+    return outside, met, True
+
+
+def _walked(seen, pair):
+    """The path that reaches one pair: the characters back to the start."""
+    out = []
+    while seen[pair] is not None:
+        pair, char = seen[pair]
+        out.append(char)
+    return "".join(reversed(out))
+
+
+def _uncovered(declared, ruled):
+    """(a path of the declaration no ruled pattern covers or None, decided).
+
+    Grown from nothing: a path outside the rulings taken so far is shown to all
+    of them, the one that covers it is taken too, and the walk runs again. So
+    only the few that matter are ever joined; thirty overlapping globs at once
+    are a walk nobody waits for.
+    """
+    import decisions
+    taken = []
+    while True:
+        example, _met, decided = _outside_example(
+            declared, _glob_machine(taken), reach=False)
+        if example is None:
+            return None, decided
+        more = next((one for one in ruled if one not in taken
+                     and decisions.in_scope(example, [one])), None)
+        if more is None:
+            # an example the matcher itself admits proves nothing either way
+            if decisions.in_scope(example, taken):
+                return None, False
+            return example, True
+        taken.append(more)
+
+
+def _outside(register, ticket, names):
+    """(refusal, contained) for what the item declares, or (None, []).
+
+    A name that starts at a root or climbs with `..` is outside without being
+    compared to anything. A plain name is compared by the shared engine
+    (`closure_scope.dispatch_verdict`, the call the merge bar makes). A
+    **pattern** is answered exactly: every path it can name is inside the union
+    of the ruled patterns, or the walk names a path that is outside
+    (`_uncovered`) — no guess from the spelling of either side, and a pattern too
+    large to decide does not start: the owner is asked for a plainer one. J-4 is the
+    second rule, asked after containment: a declaration whose every path a
+    wildcard may not reach is refused unless the ruling names it or its place,
+    and one that merely reaches such a path is named and starts.
+
+    Only paths are compared. The owner's Go and hold words are the ticket's
+    (`check` asks them there, on the ticket's own text), so the shared call is
+    handed no text at all.
+    """
+    import closure_scope
+    absolute = [one for one in names if _absolute(one)]
+    if absolute:
+        return ((closure_scope.SCOPE_OUTSIDE,
+                 "%d declared name(s) start at a root, so no ruled scope covers "
+                 "them: %s" % (len(absolute), absolute)), [])
+    climbing = [one for one in names if _climbs(one)]
+    if climbing:
+        return ((closure_scope.SCOPE_OUTSIDE,
+                 "%d declared name(s) climb out of the tree with '..': %s"
+                 % (len(climbing), climbing)), [])
+    plain = [_written(one) if _odd_case(one) else _spelling(one)
+             for one in names if not _is_pattern(one)]
+    patterns = [one for one in names if _is_pattern(one)]
+    if plain:
+        try:
+            closure_scope.dispatch_verdict(register, ticket, scope_ruling=None,
+                                           changed=list(plain))
+        except closure_scope.ScopeRefused as exc:
+            return ((getattr(exc, "code", None) or ifc.SCHEMA_REFUSED,
+                     getattr(exc, "detail", None) or str(exc)), [])
+    if not patterns:
+        return (None, [])
+    ruled, _row = closure_scope.ruled_scope(register, None, ticket=ticket)
+    # the ruling as the bar reads it: `./docs` covers nothing there, nor here
+    written = [str(one).replace("\\", "/").strip() for one in ruled]
+    spelled = [one.lower() for one in written]
+    even = [one for one, raw in zip(spelled, ruled) if not _odd_case(raw)]
+    protected = _glob_machine([WORKFLOWS + "/**"]
+                              + list(closure_scope._frozen_files()),
+                              beneath=False)
+    contained = []
+    for one in patterns:
+        text = _spelling(one)
+        machine = _glob_machine(text, beneath=False)
+        if _odd_case(one):          # decided by its own spelling, or not at all
+            own = str(one).replace("\\", "/").strip()
+            example, decided = None, own in written or "**" in written or any(
+                own.startswith(place.rstrip("*").rstrip("/") + "/")
+                for place in written if not _is_pattern(place)
+                or (place.endswith("/**") and not _is_pattern(place[:-3])))
+        elif text in even:
+            example, decided = None, True
+        else:
+            example, decided = _uncovered(machine, even)
+        beyond, met, walked = _outside_example(machine, protected)
+        if example is None and not (decided and walked):
+            return ((closure_scope.SCOPE_OUTSIDE,
+                     "%s is too involved to compare with the ruled scope of %s, "
+                     "so it does not start: name its files or folders more "
+                     "plainly, or as the ruling spells them" % (one, ticket)), contained)
+        if example is not None:
+            return ((closure_scope.SCOPE_OUTSIDE,
+                     "%s is outside the ruled scope of %s, so %s does not start"
+                     % (example, ticket, one)), contained)
+        if met is None:
+            pass                          # it reaches no protected path
+        elif beyond is None:
+            if not _names_place(one, ruled):
+                return ((closure_scope.SCOPE_OUTSIDE,
+                         "%s stays inside a place a wildcard may not reach (J-4: "
+                         "a workflow or a frozen file) and the ruling does not "
+                         "name it" % (one,)), contained)
+        else:
+            contained.append((one, met))
+    return (None, contained)
+
+
+def _names_place(pattern, ruled):
+    """Does the ruling name this declaration, or the protected place it fills?
+
+    A scope entry equal to the declaration names it; an entry with no glob that
+    is the place itself (`.github/workflows`, with or without its slash) names
+    the place. Anything else is a wildcard reaching, which J-4 does not allow.
+    """
+    text = _spelling(pattern)
+    place = _spelling(WORKFLOWS)
+    for entry in ruled:
+        entry = _spelling(entry)
+        if entry == text:
+            return True
+        if not any(char in entry for char in "*?") and entry.rstrip("/") == place:
+            return True
+    return False
+
+
+def _fact(report, code, target, ticket, detail):
+    """One record in the tick's own report: the copy that survives the tick, and
+    the one a caller reading the dispatch body sees."""
+    fact = {"code": code, "subject": str(ticket), "target": target.key,
+            "detail": detail}
+    named = getattr(report, "named", None)
+    if isinstance(named, list):
+        named.append(dict(fact))
+    facts = getattr(report, "dispatch", None)
+    if not isinstance(facts, dict):
+        facts = {}
+        report.dispatch = facts
+    dispatch_named = facts.setdefault("named", [])
+    if isinstance(dispatch_named, list):
+        dispatch_named.append(dict(fact))
+
+
+def _undeclared(report, target, ticket):
+    """Name an item that declares no path in the tick's own record (AUT-4#2).
+
+    One fact per target per tick, and no page: nothing was found outside, so the
+    owner has nothing to answer — the fact is that the ruled scope was not
+    compared with anything.
+    """
+    _fact(report, SCOPE_UNDECLARED, target, ticket,
+          "the item declares no path, so the ruled scope of %s is not compared "
+          "with it before the start" % (ticket,))
+
+
+
+def _unreadable_declaration(report, target, ticket, names, *, why=None):
+    """Name the declared syntax this gate cannot read, once, and page nobody.
+
+    A bracket or a brace is not in the tree's glob grammar, so nothing can be
+    shown about the paths it names — and nothing is guessed at. The item starts
+    as it did at the base; the report carries the words that were not read.
+    """
+    if not names:
+        return
+    _fact(report, SCOPE_UNREADABLE_PATTERN, target, ticket,
+          why or "%d declared name(s) use glob syntax this tree's matcher does "
+                 "not read (%s), so the ruled scope of %s is not compared with "
+                 "them" % (len(names), names, ticket))
+
+
+def _contained_declaration(report, target, ticket, names):
+    """Name the declared patterns whose reach holds a file J-4 protects (no page).
+
+    Refusing them is not possible: they name paths outside the protected places
+    as well, so nothing is shown outside. The owner is told the reach instead —
+    what the run actually changes stays the merge bar's question.
+    """
+    if not names:
+        return
+    _fact(report, SCOPE_PROTECTED_CONTAINED, target, ticket,
+          "%d declared pattern(s) reach a path a wildcard may not change (J-4: a "
+          "workflow or a frozen file): %s"
+          % (len(names), ["%s -> %s" % (one, path) for one, path in names]))
+
+
+def check_declared(governor, target, plan, *, report=None, at=None):
+    """AUT-4#2: an item whose declared paths fall outside the ruled scope does not start.
+
+    `dispatch._one_target` calls this **after** the plan gate and after the cheap
+    local gates (the lane view, the cap, holds, the seat): an item that cannot
+    start costs no read, and the text judged here is the plan gate's own read
+    (`wiring.plan`'s `body`) — this gate never reads the plan home a second time.
+    `None` when the item may start; the refusal dict (paged once) otherwise. A
+    plan that declares no path is not compared, and the tick's report names it;
+    a declaration in syntax the matcher does not read is named there too and is
+    not compared, so only what can be shown outside refuses.
+    """
+    import closure_scope
+    ticket = target.tracker_ticket
+    body = (plan or {}).get("body") if isinstance(plan, dict) else None
+    text = body if isinstance(body, str) else ""
+    names = _declared_paths(text, ticket) if text.strip() else []
+    unreadable = [one for one in names if _unreadable(one)]
+    if unreadable and report is not None:
+        _unreadable_declaration(report, target, ticket, unreadable)
+    names = [one for one in names if not _unreadable(one)]
+    if not names:
+        if report is not None and not unreadable:
+            _undeclared(report, target, ticket)
+        return None
+    register = governor.register()
+    try:
+        refusal, contained = _outside(register, ticket, names)
+    except closure_scope.ScopeRefused as exc:
+        refusal, contained = (
+            (getattr(exc, "code", None) or ifc.SCHEMA_REFUSED,
+             getattr(exc, "detail", None) or str(exc)), [])
+    if report is not None:
+        _contained_declaration(report, target, ticket, contained)
+    if refusal is None:
+        return None
+    code, detail = refusal
+    return _page(governor, target, code, ticket, detail, report, at)
 
 
 def check(governor, target, *, report=None, at=None, cache=None):

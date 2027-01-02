@@ -71,7 +71,7 @@ class StrictCodeHost:
         self.runs = {
             RUN_ID: ifc.RunView(RUN_ID, BASE_SHA, "success", jobs=("suites",),
                                 started_at="2026-12-24T09:00:00Z"),
-            "run-2": ifc.RunView("run-2", BASE_SHA, "failure", jobs=("suites",),
+            "run-2": ifc.RunView("run-2", BASE_SHA, "success", jobs=("suites",),
                                  started_at="2026-12-24T10:00:00Z"),
         }
         self._number = 0
