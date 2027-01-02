@@ -500,14 +500,22 @@ class MergedSide(gov_kit.GovCase):
         self.assertEqual(reads, [], "a closed row cost a pr_state read")
 
     def report(self, state_root, folder, batches, name="train-report"):
-        """The run's marker and its printed report: what the tick was left with."""
+        """The run's marker and its printed report: what the tick was left with.
+
+        The marker names a run the way `bar/train.start_script` writes one -- a
+        positive pid, the instant it began and the report it prints to -- because
+        a marker without those fields is unreadable and held (`_marker_problem`).
+        The pid is this process's with no creation time, so `gov/stop.alive`
+        reads it as a process that is not this one.
+        """
         path = os.path.join(folder, "%s-%d.json" % (name, len(os.listdir(folder))))
         Path(path).write_text(json.dumps(
             {"state": "done", "batches": batches, "landed": []}),
             encoding="utf-8")
         Path(state_root, "train-run.json").write_text(json.dumps(
-            {"pid": 0, "created_at": None, "started_at": 0, "timeout_s": 0,
-             "exit_code": 0, "report": path, "stderr": ""}), encoding="utf-8")
+            {"pid": os.getpid(), "created_at": None, "started_at": 1.0,
+             "timeout_s": 0, "exit_code": 0, "report": path, "stderr": ""}),
+            encoding="utf-8")
 
     def land(self, state_root, base, numbers, folder):
         """One landed batch, as the train writes it: a record, and the run's marker.

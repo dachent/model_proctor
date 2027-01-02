@@ -348,6 +348,35 @@ def _stderr_peek(path):
         return ""
 
 
+def _marker_problem(body):
+    """Why this marker names no run this governor can read, or "".
+
+    Decision A #3: a marker is a run's own record -- an object with a positive
+    pid, a start and the name of the report that run prints to. Valid JSON
+    without them is not a run this governor can read: whether the run ended is
+    unknown, so the marker is kept and paged like one that cannot be parsed. (An
+    empty object used to be consumed as an ended run; an array used to raise
+    out of here as a bar-level fault.)
+    """
+    if not isinstance(body, dict):
+        return "it is not an object"
+    try:
+        pid = int(body.get("pid") or 0)
+    except (TypeError, ValueError):
+        pid = 0
+    if pid <= 0:
+        return "it names no process"
+    try:
+        started = float(body.get("started_at") or 0)
+    except (TypeError, ValueError):
+        started = 0.0
+    if started <= 0:
+        return "it names no start"
+    if not str(body.get("report") or "").strip():
+        return "it names no report"
+    return ""
+
+
 def read_script(state_root, *, now=None, alive, kill=None, exit_code=None):
     """`(state, report, why, code)`; the marker stays until the caller forgets it.
 
@@ -378,6 +407,13 @@ def read_script(state_root, *, now=None, alive, kill=None, exit_code=None):
         return ("marker_unreadable", None,
                 "the train's marker cannot be read: no second train starts "
                 "beside it", None)
+    problem = _marker_problem(body)
+    if problem:
+        # decision A #3: valid JSON without the fields a run needs is unreadable
+        # too -- kept, and paged, never consumed as an ended run
+        return ("marker_unreadable", None,
+                "the train's marker cannot be read (%s): no second train starts "
+                "beside it" % (problem,), None)
     identity = ifc.ProcessIdentity(int(body.get("pid") or 0),
                                    body.get("created_at"))
     started = float(body.get("started_at") or 0)
@@ -573,6 +609,11 @@ def own(body, branch):
     if not folder or not os.path.isdir(folder):
         return set(), set(), None
     try:
+        # decision A #3: a folder that cannot be listed is not an empty one.
+        # `Path.glob` swallows the refusal and answers nothing, so the listing is
+        # asked for here: an unreadable folder is held and paged like a record
+        # that cannot be read, and nothing is claimed about what the train did
+        os.listdir(folder)
         store = merge_train_module.RecordStore(folder)
         records = store.all_records()
         pending = store.pending()
