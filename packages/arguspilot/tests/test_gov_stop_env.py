@@ -366,6 +366,10 @@ class Edges(Base):
         real = stop._entries
         proc = self.start("import time; time.sleep(60)", sid="session_none")
         kernel32, ntdll = stop._api()
+        deadline = time.monotonic() + 30       # a process just born is not readable
+        while (stop._carries(proc.pid, {mine}, kernel32, ntdll) != "no"
+               and time.monotonic() < deadline):
+            time.sleep(0.05)
         try:
             for value, found in ((SID, True), (other, False),
                                  (SID + "x", False)):
