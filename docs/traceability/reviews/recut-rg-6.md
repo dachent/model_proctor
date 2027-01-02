@@ -1,0 +1,7 @@
+Head 7515168aec2a5e75d71b809acc375465bf0d4b0c
+
+| id | text | node(s) | cut | literal red line | verdict |
+| --- | --- | --- | --- | --- | --- |
+| part CLO-1#2 | "Done without governor record flagged" | packages/arguspilot/tests/test_done_ask.py::Record.test_a_done_without_a_record_is_flagged<br>packages/arguspilot/tests/test_wire_closure.py::OneBoardOneFact.test_the_same_board_is_one_event_and_a_new_flag_pages_once<br>packages/arguspilot/tests/test_wire_closure.py::DoneDrift.test_a_ticket_done_on_the_tracker_and_not_in_the_ledger_is_reported | cut: packages/arguspilot/done_ask.py:1387 (`flagged = "done_without_record"` -> `flagged = None`)<br>cut: packages/arguspilot/closure_drift.py:395 (`if category == "done":` -> `if False:`)<br>The Done observer flags the missing record. The governor tick calls wiring.closure_drift, which calls closure_drift.check on the tracker and ledger. | `FAIL: test_a_done_without_a_record_is_flagged (test_done_ask.Record)`<br>`AssertionError: None != 'done_without_record'`<br>`FAIL: test_the_same_board_is_one_event_and_a_new_flag_pages_once (test_wire_closure.OneBoardOneFact)`<br>`AssertionError: 'done_not_recorded' not found in ['closed_not_on_tracker', 'closed_route']`<br>`FAIL: test_a_ticket_done_on_the_tracker_and_not_in_the_ledger_is_reported (test_wire_closure.DoneDrift)`<br>`    self.assertIn("done_not_recorded", kinds, body["rows"])` | PROVEN |
+
+DONE
