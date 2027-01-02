@@ -252,10 +252,6 @@ class Carried:
         self.read = int(read)
         self.unreadable = int(unreadable)
 
-    def as_dict(self):
-        return {"pids": [one.pid for one in self.found], "read": self.read,
-                "unreadable": self.unreadable}
-
 
 class _Information(ctypes.Structure):
     """`PROCESS_BASIC_INFORMATION`: only the PEB's address is read here."""
