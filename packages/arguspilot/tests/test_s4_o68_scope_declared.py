@@ -509,6 +509,9 @@ class Containment(unittest.TestCase):
         for declared, ruled, starts in (
                 ("docs/\u0130?.md", "docs/???.md", False),
                 ("docs/I\u015eIK/*.md", folder, False),
+                ("docs/\u0130*.md", "docs/i\u0307*.md", False),
+                (folder + "/*.md", "docs/*/**", False),
+                (folder + "/*.md", "**", True),
                 (folder + "/*.md", folder, True),
                 (folder + "/*.md", "docs/**", True),
                 (folder + "*.md", folder + "*.md", True),

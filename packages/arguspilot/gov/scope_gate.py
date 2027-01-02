@@ -450,8 +450,8 @@ def _odd_case(text):
 
     `decisions.in_scope` reads a glob with `re.IGNORECASE` and what lies beneath
     a bare folder with `str.lower`; they differ on a few letters (the Turkish i,
-    the Greek final sigma, ligatures). The plain `i` of every name is read as
-    itself: a dotless twin of an ordinary file is the bar's to refuse.
+    the Greek final sigma, ligatures). The ordinary letter of such a pair is read
+    as itself: a twin file spelled with the other one is the bar's to refuse.
     """
     return any(not char.isascii() and char not in "\u00df\u1e9e"
                and not (len(char.lower()) == 1 and char.lower()
@@ -732,7 +732,8 @@ def _outside(register, ticket, names):
         return (None, [])
     ruled, _row = closure_scope.ruled_scope(register, None, ticket=ticket)
     # the ruling as the bar reads it: `./docs` covers nothing there, nor here
-    spelled = [str(one).replace("\\", "/").strip().lower() for one in ruled]
+    written = [str(one).replace("\\", "/").strip() for one in ruled]
+    spelled = [one.lower() for one in written]
     even = [one for one, raw in zip(spelled, ruled) if not _odd_case(raw)]
     protected = _glob_machine([WORKFLOWS + "/**"]
                               + list(closure_scope._frozen_files()),
@@ -741,13 +742,14 @@ def _outside(register, ticket, names):
     for one in patterns:
         text = _spelling(one)
         machine = _glob_machine(text, beneath=False)
-        if text in spelled:
+        if _odd_case(one):          # decided by its own spelling, or not at all
+            own = str(one).replace("\\", "/").strip()
+            example, decided = None, own in written or "**" in written or any(
+                own.startswith(place.rstrip("*").rstrip("/") + "/")
+                for place in written if not _is_pattern(place)
+                or (place.endswith("/**") and not _is_pattern(place[:-3])))
+        elif text in spelled:
             example, decided = None, True
-        elif _odd_case(one):        # decided by its own spelling, or not at all
-            example, decided = None, any(
-                text.startswith(place.rstrip("*").rstrip("/") + "/")
-                for place in spelled if place.endswith("/**")
-                or not _is_pattern(place))
         else:
             example, decided = _uncovered(machine, even)
         beyond, met, walked = _outside_example(machine, protected)
