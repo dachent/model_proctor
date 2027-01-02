@@ -206,16 +206,45 @@ class FakeHost:
         self._advance(one)
         return turn
 
+    def land_prompt(self, session_id, prompt_id, text="prompt", delivery=None):
+        """One prompt in the host's own state, with no connection to lose.
+
+        A fixture that needs a running turn or a queued prompt puts it here, in
+        the same handler the server runs: the wire is the product's to prove, and
+        a fixture whose own send a starved server drops would otherwise assert on
+        a state it never made. The answer is the route's own; a refusal raises.
+        """
+        body = {"content": [{"type": "text", "text": text}]}
+        if delivery is not None:
+            body["delivery"] = delivery
+        status, code, msg, _data = self._handle(
+            "prompt", {"session_id": session_id, "prompt_id": prompt_id},
+            body, {})
+        if status != 200 or code != OK:
+            raise AssertionError("the prompt %r did not land: %s %s"
+                                 % (prompt_id, code, msg))
+
     def prompts_seen(self, prompt_id):
-        for one in self.sessions.values():
-            if one["active"] and one["active"]["prompt_id"] == prompt_id:
-                return True
-            if any(item["prompt_id"] == prompt_id for item in one["queued"]):
-                return True
-            for turn in one["turns"] + ([one["turn"]] if one.get("turn") else []):
-                for item in turn.get("items") or ():
-                    if prompt_id in (item.get("prompt_ids") or ()):
-                        return True
+        """Has any session taken this prompt id? (a fixture's own question)
+
+        The host's own conflict is **per session** — the id lives in the
+        session's path — so this reads every session only because a fixture
+        that asks it wants "was it sent anywhere".
+        """
+        return any(self._prompt_id_taken(one, prompt_id)
+                   for one in self.sessions.values())
+
+    @staticmethod
+    def _prompt_id_taken(one, prompt_id):
+        """Is this id one this session already has?"""
+        if one["active"] and one["active"]["prompt_id"] == prompt_id:
+            return True
+        if any(item["prompt_id"] == prompt_id for item in one["queued"]):
+            return True
+        for turn in one["turns"] + ([one["turn"]] if one.get("turn") else []):
+            for item in turn.get("items") or ():
+                if prompt_id in (item.get("prompt_ids") or ()):
+                    return True
         return False
 
     def turns_for(self, prompt_id):
@@ -519,7 +548,7 @@ class FakeHost:
             if self.swallow.get(sid, 0) > 0:
                 self.swallow[sid] -= 1
                 raise _Drop()
-            if self.prompts_seen(prompt_id):
+            if self._prompt_id_taken(one, prompt_id):
                 return 200, CONFLICT, "prompt id already in use", None
             if self.prompt_not_landed:
                 self.prompt_not_landed = False
