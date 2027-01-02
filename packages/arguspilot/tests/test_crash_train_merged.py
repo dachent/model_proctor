@@ -31,6 +31,7 @@ for _path in (_HERE, _PKG, _PKG / "gov", _PKG / "bar", _REPO / "core"):
     if str(_path) not in sys.path:
         sys.path.insert(0, str(_path))
 
+import test_crash_governor_batch as batch  # noqa: E402
 import test_crash_governor_kit as kit  # noqa: E402
 import test_crash_governor_train as trained  # noqa: E402
 
@@ -39,7 +40,7 @@ import platform_double  # noqa: E402
 import train as train_module  # noqa: E402
 
 #: The base this bar's train lands into (the batch world's own).
-BASE = trained.batch.BASE_REF
+BASE = batch.BASE_REF
 #: The instant the platform states for the two merges, and the one this hook's
 #: own read starts from: the merges are news, not history.
 WHEN = "2026-12-27T00:00:00Z"
