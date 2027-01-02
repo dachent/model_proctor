@@ -413,6 +413,11 @@ def _finished_at(view):
 
 
 # -- red main (GOV-7, B11) -------------------------------------------------
+#: The lane a red main's ticket is dispatched on: the ticket's name under one
+#: prefix, so a restart finds the same lane and starts nothing twice.
+REPAIR_LANE = "repair/%s"
+
+
 def red_main(store, conn, code_host, *, repo, base_ref, at=None):
     """The newest finished run of every required check on the head (B11).
 
@@ -499,6 +504,123 @@ def red_main(store, conn, code_host, *, repo, base_ref, at=None):
     elif not verdicts:
         body["state"] = "unknown"
     return body
+
+
+def repair_target(governor, red):
+    """The red main's ticket as a target: a lane of its own, the same repo and base.
+
+    GOV-7: a red main becomes a ticketed lane. The ticket is the ledger's
+    (`REDMAIN-<head>`), so the lane is derived from it and from the target that
+    read the head: nothing here is a second configuration, and every gate a
+    configured target meets is met by the document `targets.read` answers.
+    """
+    ticket = str((red or {}).get("ticket") or "")
+    if not ticket:
+        raise DispatchRefused("repair", ifc.ARGUMENT_MISSING,
+                              "the red verdict names no ticket")
+    document = None
+    for one in governor.targets or ():
+        if isinstance(one, dict) and one.get("key") == red.get("target"):
+            document = one
+            break
+    if document is None:
+        raise DispatchRefused("repair", ifc.ARGUMENT_MISSING,
+                              "the red verdict names no target of this governor")
+    lane = REPAIR_LANE % ticket
+    return targets_module.read(dict(document, key=lane, lane=lane,
+                                    tracker_ticket=ticket))
+
+
+def _repair_lanes(governor, body, active_holds, stamp, *, cache=None,
+                  report=None):
+    """GOV-7: the ticket a red main opened is dispatched on its own lane, once.
+
+    The decision is `_one_target`'s — the lane view, the ticket's own state, the
+    incident gate, the settings, an owner's hold, the board, the scope gate, the
+    cap, the seat, the plan and the model roster — so no gate is loosened for a
+    repair lane. A gate that refuses it is paged once, by name, because a repair
+    ticket with no lane is the owner's to know; a ticket the board never offered
+    is recorded and not paged (nothing refused the lane, the board never held the
+    ticket). Once: the lane is derived from the ticket, so a later tick (a
+    restart included) finds it in the store and starts nothing; an idle repair
+    lane is not woken by this stage.
+    """
+    seen = set()
+    for red in list(body.get("red_main") or ()):
+        if not isinstance(red, dict) or red.get("state") != "red":
+            continue
+        ticket = str(red.get("ticket") or "")
+        if not ticket or ticket in seen:
+            continue
+        seen.add(ticket)
+        ok, target = _guarded("repair target %s" % ticket, repair_target,
+                              governor, red)
+        if not ok:
+            body["repair"].append({"ticket": ticket, "state": "refused",
+                                   "code": target.code,
+                                   "detail": target.detail})
+            continue
+        ok, mine = _guarded("repair view %s" % target.lane, lane_view.read,
+                            governor, [target.lane])
+        if not ok:
+            body["repair"].append({"ticket": ticket, "lane": target.lane,
+                                   "state": "unknown", "code": mine.code,
+                                   "detail": mine.detail})
+            continue
+        state = lane_view.of(mine, target.lane).state
+        if state != lane_view.NONE:
+            body["repair"].append({"ticket": ticket, "lane": target.lane,
+                                   "state": "already", "lane_state": state})
+            continue
+        # the ticket the board never offered is not a lane this tick may ask a
+        # gate about: the ledger holds it and `body["repair"]` names why, and no
+        # page is owed because nothing refused the lane (TRK-1: an unknown ticket
+        # is not a ready one)
+        state, why = reasons.quiet_ticket(governor.tracker, ticket)
+        if why is not None or reasons.is_quiet(state, governor.tracker):
+            body["repair"].append({"ticket": ticket, "lane": target.lane,
+                                   "state": "no_ticket",
+                                   "code": why or str(state)})
+            continue
+        verdict = wiring.target_verdict(governor, target,
+                                        (cache or {}).get("readiness"))
+        if verdict is not None:
+            body["repair"].append({"ticket": ticket, "lane": target.lane,
+                                   "state": verdict.get("state"),
+                                   "code": verdict.get("code")})
+            continue
+        one = _decide(governor, target, mine, active_holds, stamp,
+                      models=body.get("models"), cache=cache or {},
+                      report=report)
+        body["repair"].append({"ticket": ticket, "lane": target.lane,
+                               "state": one.get("state"),
+                               "code": one.get("code")})
+        for name in ("started", "woken", "running", "ready"):
+            if one.get("state") == name:
+                body[name].append(one)
+                break
+        else:
+            if one.get("state") == "refused":
+                body["refused"].append(one)
+            else:
+                body["no_start"].append(one)
+        if one.get("state") != "started":
+            _page_repair(governor, report, ticket, target.lane, one, stamp)
+    return body
+
+
+def _page_repair(governor, report, ticket, lane, one, at):
+    """One page for a repair ticket that has no lane, naming the gate (GOV-7)."""
+    state = str(one.get("state") or "no_start")
+    code = str(one.get("code") or "")
+    # a page names a code the interfaces hold, never a gate's free wording
+    said = code if code in ifc.CODES else "unnamed"
+    page_condition(governor, report, "repair_lane_refused", [
+        ("ticket", ticket), ("lane", lane), ("code", said), ("state", state)],
+        "The red main's repair ticket %s has no lane: %s answered %s (%s). "
+        "Nothing is dispatched to it until that gate clears; the ticket stands."
+        % (ticket, said, state, "refused" if one.get("state") == "refused"
+           else "no start"), at)
 
 
 # -- the model roster (n2 b) ----------------------------------------------
@@ -611,7 +733,7 @@ def tick(governor, report, comparison, at=None):
             "started": [], "woken": [], "prompted": [], "running": [],
             "refused": [], "red_main": [], "idle": {}, "asks_withdrawn": [],
             "named": [], "settled": [], "orphans": {}, "no_start": [],
-            "reasons": [], "lanes": {}}
+            "reasons": [], "lanes": {}, "repair": []}
     good = []
     for index, document in enumerate(governor.targets or ()):
         ok, value = _guarded("target[%d]" % index, targets_module.read, document)
@@ -705,7 +827,9 @@ def tick(governor, report, comparison, at=None):
         ok, red = _guarded("red_main %s" % target.key, red_main,
                            governor.store(), conn, governor.code_host,
                            repo=target.repo, base_ref=target.base_ref, at=stamp)
-        body["red_main"].append(red if ok else red.as_dict())
+        # the target that read the head: the repair lane is made from it
+        body["red_main"].append(dict(red if ok else red.as_dict(),
+                                     target=target.key))
     cache = {"children": children}
     board = _board(governor, report, stamp)
     body["readiness"] = board
@@ -738,6 +862,7 @@ def tick(governor, report, comparison, at=None):
                 body["refused"].append(one)
             else:
                 body["no_start"].append(one)
+    _repair_lanes(governor, body, active_now, stamp, cache=cache, report=report)
     if "seat" in cache and isinstance(cache["seat"], dict):
         body["seat_read"] = {"ns": cache["seat"]["ns"],
                              "lock": "read", "observed": "read"}
