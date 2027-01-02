@@ -94,6 +94,32 @@ class Limit(unittest.TestCase):
             shut()
 
 
+    def test_a_single_tick_says_its_train_passed_the_limit(self):
+        world = evidence.LeaseWorld()
+        self.addCleanup(world.close)
+        world.body["bar"]["train"]["timeout_s"] = 1
+        governor, shut = world.tick_in_process()
+        try:
+            proc = stop.start([sys.executable, "-c", "import time; time.sleep(90)"])
+            governor._train_proc = proc
+            marker = Path(world.roots.state) / train_module.RUN_NAME
+            marker.write_text(json.dumps({
+                "pid": proc.pid,
+                "created_at": ifc.process_creation_time(proc.pid),
+                "started_at": time.time(), "timeout_s": 1,
+                "report": str(marker.parent / train_module.report_name(1)),
+                "stderr": ""}), encoding="utf-8")
+            governor.wait_train()
+            proc.kill()                        # what the process's exit does
+            proc.wait(5)
+        finally:
+            shut()
+        note = world.tick_once()
+        self.assertEqual(note["returncode"], 0, note["stderr"][-1500:])
+        self.assertEqual((len(world.pages("train_timeout")),
+                          len(world.pages("adapter_unknown"))), (1, 0))
+
+
 class Whose(unittest.TestCase):
     """Two repositories behind one state file: each owner hears of their own."""
 

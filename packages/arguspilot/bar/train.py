@@ -406,6 +406,14 @@ def _marker_problem(body):
     return ""
 
 
+def note_timeout(state_root):
+    """The run passed its limit: said before it is ended, for the next tick."""
+    marker = os.path.join(str(state_root), RUN_NAME)
+    with open(marker, encoding="utf-8-sig") as handle:
+        body = json.load(handle)
+    _write_json(marker, dict(body, timed_out=True))
+
+
 def read_script(state_root, *, now=None, alive, kill=None, exit_code=None):
     """`(state, report, why, code)`; the marker stays until the caller forgets it.
 

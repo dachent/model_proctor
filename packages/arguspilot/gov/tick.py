@@ -499,7 +499,8 @@ class Governor:
         try:
             self._train_proc.wait(timeout=float(train.get("timeout_s") or 300))
         except subprocess.TimeoutExpired:
-            pass                               # its limit: the exit ends it
+            import train as train_module
+            train_module.note_timeout(self.state)      # and the exit ends it
 
     def close(self):
         try:
