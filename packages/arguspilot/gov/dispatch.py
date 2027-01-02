@@ -625,6 +625,9 @@ def tick(governor, report, comparison, at=None):
         body["lanes"] = _views(governor)
         body["state"] = "no_targets"
         return body
+    # LED-4 before the catalog: a crashed write is settled whatever the catalog
+    # answers, so the two `no_roster` returns below cannot withhold it
+    body["settled_writes"] = _settle_writes(governor, report)
     ok, models = _guarded("roster", lambda: list(governor.config.get("roster")
                                                 or roster()))
     if not ok:
@@ -710,8 +713,6 @@ def tick(governor, report, comparison, at=None):
     settings = _settings(governor, report, stamp)
     body["settings"] = settings
     cache["settings"] = settings
-    settled_writes = _settle_writes(governor, report)
-    body["settled_writes"] = settled_writes
     if board is not None and wiring.no_ready_work(board):
         # TRK-1: no ready work is BLOCKED, named, and paged once for this board;
         # the loop below still answers each target with its own reason, so no
