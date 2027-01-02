@@ -43,6 +43,7 @@ if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
 
 import gov_kit  # noqa: E402
+from gov_kit import GovCase  # noqa: E402,F401 - the counter reads a base by name
 
 import interfaces as ifc  # noqa: E402
 import reasons  # noqa: E402
