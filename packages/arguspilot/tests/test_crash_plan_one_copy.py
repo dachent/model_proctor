@@ -53,6 +53,10 @@ class OneCopy(unittest.TestCase):
         self.assertEqual(note["returncode"], 0,
                          "the restart did not finish: %s"
                          % (note["stderr"][-1500:],))
+        note = world.tick_once()               # and the step repeated
+        self.assertEqual(note["returncode"], 0,
+                         "the second tick did not finish: %s"
+                         % (note["stderr"][-1500:],))
         after = world.tracker.plan_copies(key)
         self.assertEqual(len(after), 1,
                          "the restart allocated %d plan copies for one intent: %r"
