@@ -448,6 +448,12 @@ class Hook:
             train_reasons = ()
             if self.train is not None:
                 out["train"], train_reasons = self._train()
+                if getattr(self, "_train_evidence", False):
+                    # decision A #5: the end of a run states what the train met;
+                    # those are its conditions until another end replaces them
+                    self._train_conditions = [
+                        (str(one.code), str(one.subject))
+                        for one in tuple(train_reasons)]
                 waiting = sorted(int(one) for one in
                                  getattr(self, "_waiting", ()) or ())
                 if waiting and isinstance(out["train"], dict):
@@ -480,6 +486,12 @@ class Hook:
             # a returned condition stayed silent
             for code, subject in getattr(self, "_paged", ()) or ():
                 seen_now.add((str(code), str(subject)))
+            # decision A #5: a started or still-running run is no evidence that
+            # the lease is free, and neither is a tick that started nothing. The
+            # train's conditions stand until a run's end states what it met.
+            if not getattr(self, "_train_evidence", False):
+                for code, subject in self._train_conditions:
+                    seen_now.add((str(code), str(subject)))
             for code, subject in getattr(self, "_seen", []) or []:
                 if (code, subject) not in seen_now:
                     self._clear(code, subject)
@@ -540,6 +552,8 @@ class Hook:
         body = self.train if isinstance(self.train, dict) else {}
         branch = str(body.get("branch") or "")
         folder = os.path.dirname(self.state_path) if self.state_path else None
+        # decision A #5: only a run that ended is evidence of what the train met
+        self._train_evidence = False
         if not folder or not os.path.isdir(folder):
             reason = refusal.make("train_unwired", "state",
                                   "the train needs the hook's state root for its "
@@ -584,6 +598,10 @@ class Hook:
             # records are read after every end of a run, clean or not, and what
             # they say is kept once (a set) and saved before the run's marker
             # goes: a second kill in between used to take the batch back.
+            # decision A #5: this end is the evidence -- what it states replaces
+            # the conditions the last one stated, and an end that got past them
+            # states none, which is what cures them.
+            self._train_evidence = True
             failure = None
             if state in ("timeout", "unreadable", "failed"):
                 name = {"timeout": "train_timeout", "failed": "train_failed"}.get(
