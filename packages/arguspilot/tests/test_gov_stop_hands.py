@@ -308,7 +308,7 @@ class Start(Base):
         report = self.tick(governor)
         self.assertEqual(governor.host.fake.sessions, {},
                          "a session was created under the standing hold: %s"
-                         % ({}, ))
+                         % (sorted(governor.host.fake.sessions),))
         sent = [one for one in governor.host.fake.requests[arrived:]
                 if one.get("route") == "prompt"]
         self.assertEqual(sent, [],
