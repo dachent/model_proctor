@@ -66,6 +66,7 @@ merely reaches such a path is named (`scope_protected_contained`) and starts.
 Stdlib only, Python 3.10.
 """
 import os
+import posixpath
 import re
 import sys
 
@@ -482,6 +483,12 @@ def _spelling(name):
     return closure_scope._normal_path(text)
 
 
+def _written(name):
+    """`_spelling` for one file with a two-case letter: every letter stays."""
+    text = str(name).replace("\\", "/").strip()
+    return posixpath.normpath(text) + ("/" if text.endswith("/") else "")
+
+
 def _absolute(name):
     """A name that starts at a root: outside, and never compared."""
     text = str(name or "")
@@ -724,7 +731,8 @@ def _outside(register, ticket, names):
         return ((closure_scope.SCOPE_OUTSIDE,
                  "%d declared name(s) climb out of the tree with '..': %s"
                  % (len(climbing), climbing)), [])
-    plain = [_spelling(one) for one in names if not _is_pattern(one)]
+    plain = [_written(one) if _odd_case(one) else _spelling(one)
+             for one in names if not _is_pattern(one)]
     patterns = [one for one in names if _is_pattern(one)]
     if plain:
         try:

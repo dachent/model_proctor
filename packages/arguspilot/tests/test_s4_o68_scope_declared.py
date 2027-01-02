@@ -444,6 +444,18 @@ class Exact(Base):
         started, refused = self.answer(self.tick(self.governor))
         self.assertEqual((started, refused), ([TARGET], []))
 
+    def dotted_capital(self, ruled):
+        self.ruled(ruled)
+        self.declared(".\\docs\\\u0130.md")
+        return self.answer(self.tick(self.governor))[0]
+
+    def test_a_single_file_keeps_its_dotted_capital(self):
+        """The bar reads the name on disk, so the start does too."""
+        self.assertEqual(self.dotted_capital("docs/\u0130.md"), [TARGET])
+
+    def test_a_single_file_is_not_its_lowered_twin(self):
+        self.assertEqual(self.dotted_capital("docs/i\u0307*.md"), [])
+
 
 class Containment(unittest.TestCase):
     """The containment answer is exact: one property over small globs and paths."""
