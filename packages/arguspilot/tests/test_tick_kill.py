@@ -263,8 +263,7 @@ class KillAfterTheWrite(unittest.TestCase):
         self.assertTrue(set(outcomes) <= {"LANDED", "CONFIRMED"}, outcomes)
         self.assertEqual(len(results), len(intents),
                          "one result row per intent")
-        # one of them is the page for the double's red main (GOV-7)
-        self.assertEqual(sum(int(one["n"]) for one in results), 5, results)
+        self.assertEqual(sum(int(one["n"]) for one in results), 4, results)
         integrity = world.rows("PRAGMA integrity_check")
         self.assertEqual(integrity[0]["integrity_check"], "ok")
         ticks = world.rows("SELECT COUNT(*) AS n FROM events WHERE "

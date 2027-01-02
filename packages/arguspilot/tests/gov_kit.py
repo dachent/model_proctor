@@ -697,11 +697,6 @@ class GovCase(unittest.TestCase):
             self._prepare_lane_folders(governor)
         self._settings_present(governor._raw_tracker, body.get("project"),
                                governor._raw_code_host)
-        runs = getattr(governor._raw_code_host, "runs", None)
-        if isinstance(runs, dict):
-            # the double's newest run on main failed, and a red main is a page of
-            # its own (GOV-7): a test that needs it red says so itself
-            runs.pop("run-2", None)
         if seed:
             self.seed_plans(governor, body)
         return governor
