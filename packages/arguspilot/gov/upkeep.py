@@ -31,12 +31,16 @@ for _path in (os.path.join(_REPO, "core"), _HERE):
         sys.path.insert(0, _path)
 
 import interfaces as ifc  # noqa: E402
+import child_sessions  # noqa: E402
 import stop as stop_module  # noqa: E402
 
 INTERFACE = "Upkeep"
 #: A session that is over: nothing of it is left to stop (its children are still
-#: followed — the tree is walked by `parent_sid`, not by state).
-ENDED = ("closed", "missing")
+#: followed — the tree is walked by `parent_sid`, not by state). One list with
+#: child_sessions' own list: one list for every "is it still open" question
+#: (S4-O31's liveness node pins it; the lease store's own two-state list stays
+#: its own, core/lease_store.py:984, for the move's question).
+ENDED = child_sessions.END_STATES
 #: The action a hold's scope names when the hold ends a lane (GOV-4 through
 #: AUT-1's register: a hold on an action gates that action for every lane).
 STOP_ACTION = "stop"
@@ -430,10 +434,11 @@ def stop_held(governor, report, active, at=None):
     if hold is None:
         return None
     conn = governor.store().connection()
+    marks = ", ".join("?" for _one in ENDED)
     lanes = sorted({one[0] for one in conn.execute(
         "SELECT DISTINCT lane FROM sessions WHERE lane IS NOT NULL "
         "AND parent_sid IS NULL "
-        "AND state NOT IN ('closed', 'missing')").fetchall() if one[0]})
+        "AND state NOT IN (%s)" % marks, ENDED).fetchall() if one[0]})
     results = [stop_lane(governor, lane, at=at,
                          why="hold %s" % getattr(hold, "hold_id", ""),
                          report=report,
@@ -725,9 +730,10 @@ def usage(governor, report, at=None):
     if host is None or not hasattr(host, "turns"):
         return {"state": "no_host"}
     conn = governor.store().connection()
+    marks = ", ".join("?" for _one in ENDED)
     rows = list(conn.execute("SELECT sid, lane FROM sessions WHERE parent_sid "
                              "IS NULL AND lane IS NOT "
-                             "NULL AND state NOT IN ('closed', 'missing')"))
+                             "NULL AND state NOT IN (%s)" % marks, ENDED))
     if not rows:
         return {"state": "no_sessions"}
     written = []

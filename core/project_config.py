@@ -116,7 +116,7 @@ KEY_PATTERNS = {
 }
 
 NAME_PATTERN = re.compile(r"[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*")
-AUTHOR_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._@-]*")
+AUTHOR_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._@:-]*")
 URL_PATTERN = re.compile(r"https?://[^/@\s:]+(?::[0-9]+)?(?:/[^\s@]*)?")
 REPO_PATTERN = re.compile(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+")
 CONTROL = re.compile(r"[\x00-\x1f\x7f]")

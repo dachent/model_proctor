@@ -162,6 +162,23 @@ class Base(GovCase):
         super().setUp()
         self.ledger = ledger_module.Ledger(conn=self.conn)
         self.start_lane()
+        self.owner_scope()
+
+    def owner_scope(self, ticket=TICKET, paths="**",
+                    source="github:comment:9001"):
+        """S4-O25 (J-4): the owner's ruling the head's ticket now needs.
+
+        The bar refuses a head whose ticket the register holds no owner scope
+        ruling for (J-4, step/S4-O35); this fixture's store predates that rule
+        and its head is judged against the owner's own scope.
+        """
+        import grant_register
+        register = grant_register.AuthorityRegister(self.ledger)
+        register.record_ruling(ifc.Ruling(
+            ruling_id="R-scope-1", kind="scope",
+            text="SCOPE %s: %s" % (ticket, paths), text_hash="",
+            source_id=source, author_kind="owner", verbatim=True,
+            created_at="2026-12-24T10:00:00"))
 
     def start_lane(self, ticket=TICKET, lane=LANE, run=None, session="sid-1"):
         """Create the ticket, open and bind its run, and record its plan."""

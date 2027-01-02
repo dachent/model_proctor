@@ -82,6 +82,7 @@ for _path in (str(_CORE),):
     if _path not in sys.path:
         sys.path.insert(0, _path)
 
+import ab_files  # noqa: E402
 import gate_base  # noqa: E402
 import sprint_ab  # noqa: E402
 from ab_git import AbRefused, facts  # noqa: E402
@@ -115,7 +116,7 @@ CODES = (
 
 POLICY_SCHEMA = "bvh.ab.policy/1"
 DEFAULT_POLICY = Path(__file__).resolve().with_name("ab_policy.json")
-STAGES = ("before_b", "before_compare")
+STAGES = ("before_a", "before_b", "before_compare")
 ARMS = ("reference", "repeat", "candidate")
 RED = ("fail", "error")
 GOOD_ENDING = "complete"
@@ -157,6 +158,7 @@ class Decision(object):
         self.refusals = []
         self.named = []
         self.policy = None
+        self.taken = ""          # what the state act did, when this stage acts
 
     @property
     def ok(self):
@@ -179,6 +181,7 @@ class Decision(object):
                 "codes": self.codes(), "detail": self.detail(),
                 "refusals": [{"code": code, "detail": detail}
                              for code, detail in self.refusals],
+                "state": self.taken,
                 "named": list(self.named)}
 
 
@@ -404,6 +407,53 @@ def last_runs(project, paths, policy):
 # the gate
 
 
+def _state(spec):
+    """(path, snapshot, repo) of the shared state the spec declares (AB-1#9)."""
+    shared = spec.get("shared_state") if isinstance(spec, dict) else None
+    if not isinstance(shared, dict):
+        raise Refused("ab_spec_invalid", "shared_state is not an object")
+    path, snapshot = shared.get("path"), shared.get("snapshot")
+    if not (isinstance(path, str) and path
+            and isinstance(snapshot, str) and snapshot):
+        raise Refused("ab_restore_failed",
+                      "no shared state named (path, snapshot): a claim is no restore")
+    repo = ((spec.get("repo") or {}).get("path")) if isinstance(spec.get("repo"), dict) else None
+    # S4-O15 B-4: what was taken is recorded beside the run record -- the folder
+    # that holds the reference arm's report -- never inside the snapshot alone
+    try:
+        record = ab_files.record_path(shared, spec.get("runs"))
+    except sprint_ab.AbRefused as exc:
+        raise Refused("ab_" + exc.code, exc.detail) from None
+    return path, snapshot, repo, record
+
+
+def _records(spec):
+    """The two acts' own records, checked after B: a take and a restore (AB-1#9)."""
+    path, snapshot, _repo, record = _state(spec)
+    try:
+        return ab_files.restored_record(snapshot, path, record)
+    except sprint_ab.AbRefused as exc:
+        raise Refused("ab_" + exc.code, exc.detail) from None
+
+
+def _act(spec, stage):
+    """The act AB-1#9 asks of this stage: take before A, put back before B."""
+    path, snapshot, repo, record = _state(spec)
+    try:
+        if stage == "before_a":
+            taken = ab_files.take_state(path, snapshot, repo, record)
+            return "%d file(s) taken to %s" % (len(taken["files"]), snapshot)
+        put_back = ab_files.restore_state(path, snapshot, repo, record)
+        kept = put_back.get("kept")
+        return "%d file(s) put back (%s)" % (
+            len(put_back["files"]),
+            "the used folder is kept at %s" % kept if kept
+            else "no used folder was there")
+    except sprint_ab.AbRefused as exc:
+        raise Refused("ab_state_unsafe" if exc.code == "state_unsafe" else
+                      "ab_" + exc.code, exc.detail) from None
+
+
 def check(spec, policy=None, stage="before_compare", history=None,
           project=None):
     """The SOP answer for one spec; refuses, and produces no verdict."""
@@ -427,8 +477,13 @@ def check(spec, policy=None, stage="before_compare", history=None,
                 admission.get("main_ref") or admission.get("main_tree_sha")):
             raise Refused("ab_spec_invalid", "admission names no main")
         shared = spec.get("shared_state")
-        if not isinstance(shared, dict) or "ok" not in shared:
-            raise Refused("ab_spec_invalid", "shared_state.ok is missing")
+        if not isinstance(shared, dict):
+            raise Refused("ab_spec_invalid", "shared_state is not an object")
+        if stage == "before_a":
+            # the state is taken now, before A runs; nothing else is asked of a
+            # spec whose runs have not happened
+            decision.taken = _act(spec, stage)
+            return decision
         runs = spec.get("runs")
         if not isinstance(runs, dict):
             raise Refused("ab_spec_invalid", "the spec's runs are not an object")
@@ -441,10 +496,8 @@ def check(spec, policy=None, stage="before_compare", history=None,
             raise Refused("ab_not_comparable",
                           "the working tree is not the commit either arm ran on: %s"
                           % ", ".join(dirty[:6]))
-        if shared.get("ok") is not True:
-            raise Refused("ab_restore_failed",
-                          "the shared state was not restored before B (%s); B does "
-                          "not start" % (shared.get("detail") or "no check"))
+        if stage == "before_compare":
+            _records(spec)
 
         try:
             git = facts(path, repo.get("base_ref"), repo.get("head_ref"),
@@ -505,6 +558,12 @@ def check(spec, policy=None, stage="before_compare", history=None,
                 decision.named = named
                 raise Refused("ab_last_runs_short" if short else "ab_last_runs_bad",
                               detail)
+        if stage == "before_b":
+            # S4-O15 B-5: the act is the LAST thing this command does. Every
+            # check above has already refused (a refusal writes no record and
+            # touches nothing), and a rename that cannot be made is the
+            # refusal that keeps B from starting.
+            decision.taken = _act(spec, stage)
     except gate_base.InputRefused as exc:
         decision.refusals.append((exc.code, str(exc)))
     except Refused as exc:

@@ -2095,10 +2095,11 @@
       "codes": [
         "argument_missing",
         "lock_held",
-        "request_invalid"
+        "request_invalid",
+        "schema_refused"
       ],
       "acceptance_test": "core/tests/test_state_service.py::EnvelopeTest::test_a_request_without_a_verb_is_refused",
-      "reason": "plan 4.3 S7a: the path that ships this control refuses argument_missing, lock_held, request_invalid through core/state_service.py; the module is a library and its refusal is the code the row names"
+      "reason": "plan 4.3 S7a: the path that ships this control refuses argument_missing, lock_held, request_invalid through core/state_service.py; the module is a library and its refusal is the code the row names; schema_refused is the broken release record (LED-1 R24)"
     },
     {
       "id": "ctl-state-service-request-id-reused",
@@ -3133,6 +3134,50 @@
       "reason": "the seed needs a repository with two commits and an evidence folder; core/seed_runner.py's build_tree cannot make one"
     },
     {
+      "id": "s10-ab-shared-state-unsafe",
+      "requirement": "AB-1",
+      "module": "core/ab_files.py",
+      "owner_step": "S10",
+      "codes": [
+        "state_unsafe"
+      ],
+      "acceptance_test": "core/tests/test_ab_shared_state.py::Guards::test_a_relative_path",
+      "reason": "the seed needs a repository with two commits and an evidence folder; core/seed_runner.py's build_tree cannot make one"
+    },
+    {
+      "id": "s10-ab-restore-unproven",
+      "requirement": "AB-1",
+      "module": "core/ab_files.py",
+      "owner_step": "S10",
+      "codes": [
+        "restore_unproven"
+      ],
+      "acceptance_test": "core/tests/test_ab_shared_state.py::Stage::test_a_before_b_without_a_taken_state_is_refused",
+      "reason": "the seed needs a repository with two commits and an evidence folder; core/seed_runner.py's build_tree cannot make one"
+    },
+    {
+      "id": "s10-ab-snapshot-changed",
+      "requirement": "AB-1",
+      "module": "core/ab_files.py",
+      "owner_step": "S10",
+      "codes": [
+        "snapshot_changed"
+      ],
+      "acceptance_test": "core/tests/test_ab_shared_state.py::Stage::test_a_restore_that_cannot_finish_leaves_the_snapshot_and_refuses_b",
+      "reason": "the seed needs a repository with two commits and an evidence folder; core/seed_runner.py's build_tree cannot make one"
+    },
+    {
+      "id": "s10-ab-restore-failed-state",
+      "requirement": "AB-1",
+      "module": "core/ab_files.py",
+      "owner_step": "S10",
+      "codes": [
+        "restore_failed"
+      ],
+      "acceptance_test": "core/tests/test_ab_shared_state.py::Collected::test_a_state_with_no_restore_record_is_not_restored",
+      "reason": "the seed needs a repository with two commits and an evidence folder; core/seed_runner.py's build_tree cannot make one"
+    },
+    {
       "id": "s10-ab-stale-a",
       "requirement": "AB-1",
       "module": "packages/arguspilot/ab_spec.py",
@@ -3811,6 +3856,50 @@
       ],
       "acceptance_test": "core/tests/test_quarantine_codes.py::SerialRunCodes::test_serial_run_timeout",
       "reason": "audit-jc6: the node below is proven — the code's own literal replaced, the named node alone `FAILED (failures=1)`; the row stays pending until the module ships an entry point"
+    },
+    {
+      "id": "ctl-gate-calibration-corpus-unreadable",
+      "module": "core/gate_calibration.py",
+      "owner_step": "S4",
+      "requirement": "CTL-6",
+      "codes": [
+        "calibration_corpus_unreadable"
+      ],
+      "acceptance_test": "core/tests/test_s4_calibration.py::Measured::test_a_typed_record_is_not_calibrated",
+      "reason": "r49: the record's corpus cannot be read or is not the corpus document; the checker refuses by name"
+    },
+    {
+      "id": "ctl-gate-calibration-gate-unmeasurable",
+      "module": "core/gate_calibration.py",
+      "owner_step": "S4",
+      "requirement": "CTL-6",
+      "codes": [
+        "calibration_gate_unmeasurable"
+      ],
+      "acceptance_test": "core/tests/test_s4_calibration.py::Measured::test_a_typed_record_is_not_calibrated",
+      "reason": "r49: no shipped check is wired for the gate, so its local verdict cannot be measured and it is not calibrated"
+    },
+    {
+      "id": "ctl-seed-runner-measured-unknown",
+      "module": "core/seed_runner.py",
+      "owner_step": "S1b",
+      "requirement": "CTL-1",
+      "codes": [
+        "seed_measured_unknown"
+      ],
+      "acceptance_test": "core/tests/test_s4_measured_lock.py::Planted::test_an_unknown_measured_kind_is_refused",
+      "reason": "r49: the plant step's `measured` names one kind; anything else is refused by name"
+    },
+    {
+      "id": "ctl-seed-runner-measured-unreadable",
+      "module": "core/seed_runner.py",
+      "owner_step": "S1b",
+      "requirement": "CTL-1",
+      "codes": [
+        "seed_measured_unreadable"
+      ],
+      "acceptance_test": "core/tests/test_s4_measured_lock.py::Planted::test_a_component_the_runner_cannot_read_is_held_and_named",
+      "reason": "r49: the machine cannot state a component, so no lock is written and the twin is held and named"
     }
   ]
 }

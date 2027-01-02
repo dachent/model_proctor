@@ -122,8 +122,8 @@ _give_room()
 #: The kit's machine, for a governor started as a *process*: GitHub's runner has
 #: no Kimi app, no Superpowers plugin and no gitleaks under the tools root, so a
 #: seat there would be refused before any lane. These are the values the files
-#: below carry; the scanner's one question (`gitleaks version`) is answered by
-#: `smoke/low_disk`, which reads `BVH_MISSION_GITLEAKS`.
+#: below carry; the scanner's one question (`gitleaks --version`) is answered
+#: by `smoke/low_disk`, which reads `BVH_MISSION_GITLEAKS`.
 MACHINE = {"kimi_code": "2.11.0", "superpowers": "7.0.1",
            "gitleaks": "8.28.0"}
 #: The four observers' files, relative to `<tmp>/machine` (core/preflight.py).

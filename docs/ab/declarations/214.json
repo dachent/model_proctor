@@ -1,0 +1,122 @@
+[
+  {
+    "test": "core/tests/test_shipped_callers.py",
+    "kind": "changed"
+  },
+  {
+    "test": "packages/arguspilot/tests/fixtures/run_lease/child.py",
+    "kind": "changed"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_bitbucket_conformance.py",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_gov_install.py",
+    "kind": "changed"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_jira_http.py",
+    "kind": "changed"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_recovery_scenes.py",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_run5_install.py",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_run_lease.py",
+    "kind": "changed"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_bitbucket_conformance.py::Failures.test_a_refused_method_makes_the_exit_non_zero",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_bitbucket_conformance.py::Green.test_every_read_is_one_line_and_the_token_is_only_a_header",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_bitbucket_conformance.py::NoLive.test_a_missing_name_is_a_refusal_before_any_call",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_bitbucket_conformance.py::NoLive.test_a_pull_request_number_is_required",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_bitbucket_conformance.py::NoLive.test_no_call_without_live",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_bitbucket_conformance.py::ReadOnlySeam.test_a_doubly_encoded_traversal_inside_the_repository_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_bitbucket_conformance.py::ReadOnlySeam.test_a_foreign_repository_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_bitbucket_conformance.py::ReadOnlySeam.test_a_paged_next_inside_the_repository_passes",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_bitbucket_conformance.py::ReadOnlySeam.test_a_write_is_refused_before_the_network",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_bitbucket_conformance.py::ReadOnlySeam.test_an_encoded_backslash_inside_the_repository_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_bitbucket_conformance.py::Redirects.test_a_redirect_from_inside_the_repository_is_not_followed",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_bitbucket_conformance.py::ZeroMethods.test_a_run_that_calls_nothing_is_not_green",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_gov_install.py::RevisionName.test_a_manifest_without_the_field_still_reads",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_gov_install.py::RevisionName.test_a_sha_given_directly_is_its_own_name",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_gov_install.py::RevisionName.test_the_branch_it_was_given_is_recorded_beside_the_sha",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_recovery_scenes.py::AReceiptAtTheHeadThatDidNotPass.test_the_bar_refuses_it_by_the_status_the_row_carries",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_recovery_scenes.py::ARepairedHead.test_a_red_head_is_not_approved_and_its_repair_is",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_recovery_scenes.py::PlanEditedByTwoAtOnce.test_the_owners_publish_between_the_read_and_ours_loses_nothing",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_recovery_scenes.py::TheReceiptOnTheBarsSurface.test_a_failed_receipt_is_not_approved_on_either_host",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_run5_install.py::IntegrationInstall.test_the_record_states_the_name_and_the_sha_it_was_cut_from",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_run_lease.py::Pins.test_the_caller_home_still_reaches_the_child",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_run_lease.py::Pins.test_the_child_sees_only_its_own_seeded_home",
+    "kind": "added"
+  }
+]

@@ -67,6 +67,8 @@ ORDER_NO_FOLDER = "order_no_folder"
 DONE_ASK = "done_ask:%s:%d"
 PASSED = ("success", "passed", "green")
 PENDING = ("queued", "pending", "in_progress", "waiting", "requested")
+#: A prompt's text hash has the form of one: a lowercase SHA-256 hexdigest (R24).
+SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 
 
 class DispatchRefused(RuntimeError):
@@ -691,6 +693,7 @@ def tick(governor, report, comparison, at=None):
         body["state"] = "paused"
         return body
     active_now = hold_eval.active(governor.register())
+    _page_unclaimed_conflicts(governor, report, stamp)
     ok, idle = _guarded("idle slots", _release_idle, governor, good, views)
     body["idle"] = idle if ok else idle.as_dict()
     if not ok:
@@ -750,6 +753,43 @@ def tick(governor, report, comparison, at=None):
         # "ok" beside a leaked lease is the fault the lead's run found once
         body["state"] = "named"
     return body
+
+
+def _page_unclaimed_conflicts(governor, report, at):
+    """AUT-2 R23: a conflict on a ruling no ticket names is paged once.
+
+    The brake reads a ticket's own ruling; a ruling that names no ticket (or is
+    of another kind) is no ticket's brake, so its conflict is named here, once
+    per (ruling, conflict) — never swallowed and never one page per tick.
+    """
+    import owner_lines
+    try:
+        register = governor.register()
+        conflicts = list(register.conflicts(open_only=True) or ())
+        if not conflicts:
+            return
+        rows = register.connection().execute(
+            "SELECT id, text FROM rulings").fetchall()
+    except Exception:                          # noqa: BLE001 - unreadable, named
+        return
+    named = set()
+    for row in rows:
+        acts = [one for one in owner_lines.acts_in_text(str(row["text"] or ""))
+                if one.kind in ("SCOPE", "WITHDRAW") and one.ticket]
+        if acts:
+            named.add(str(row["id"]))
+    for one in conflicts:
+        if not isinstance(one, dict):
+            continue
+        ruling = str(one.get("ruling_claimed") or "")
+        if ruling in named:
+            continue
+        page_condition(
+            governor, report, "relay_conflict_unclaimed",
+            [("ruling", ruling), ("conflict", str(one.get("id") or ""))],
+            "Ruling %r is passed on by two relays that differ, and no ticket "
+            "names it: the conflict is held and named once (AUT-2 R23)."
+            % (ruling,), at)
 
 
 def _said_something(body):
@@ -1132,8 +1172,16 @@ def _one_target(governor, target, views, active_holds, stamp, models=None,
     held = hold_eval.gating(active_holds, lane=target.lane,
                             ticket=target.tracker_ticket, action="dispatch")
     if held is not None:
-        return {"target": target.key, "state": "ready", "lane": target.lane,
-                "gated_by": getattr(held, "hold_id", None)}
+        # the owner's hold wakes nothing either: a due watch is spent and named
+        ok, spent = _guarded("watches %s" % target.lane,
+                             reasons.spend_due_watches, governor, target.lane,
+                             view.session_id, stamp)
+        one = {"target": target.key, "state": "ready", "lane": target.lane,
+               "gated_by": getattr(held, "hold_id", None),
+               "spent_watches": spent if ok else []}
+        if not ok:
+            one["spent_detail"] = getattr(spent, "detail", None)
+        return one
     if view.state == lane_view.RUNNING:
         stalled = _missed_progress(governor, target, view, stamp, report)
         one = {"target": target.key, "state": "running", "lane": target.lane,
@@ -1538,22 +1586,30 @@ def _first_prompt(governor, lane, sid, at=None):
     if target is None:
         return {"state": "refused", "code": "order_no_target",
                 "detail": "no target names the lane %r" % (lane,)}
+    # the ledger as the order is put together (r2): a directive or a plan that
+    # lands after this read is news for the next tick, not part of an order that
+    # did not name it
+    order_seq = reasons._ledger_seq(governor.store().connection())
     try:
         order = lane_order.stored(governor.config, target.tracker_ticket,
                                   sid=sid) \
             or lane_order.text(governor, target, sid=sid)
     except lane_order.LaneOrderRefused as exc:
         return {"state": "refused", "code": exc.code, "detail": exc.detail}
+    # LED-6: the governor's own prompt stands in its record **before** the send,
+    # so a steer that arrives mid-turn finds the prompt it answers and a lost
+    # reply leaves the row the retry will use (the id is the prompt's identity).
+    note = _note_prompt(governor, lane, sid, prompt_id, "start", at,
+                        order_digest=order["digest"],
+                        order_file=order["file"], text=order["text"],
+                        order_seq=order_seq)
     ok, sent = _guarded("prompt %s" % sid, governor.host.prompt, sid,
                         order["text"], prompt_id)
     if not ok:
         return {"state": "refused", "code": sent.code, "detail": sent.detail}
     state = getattr(sent, "state", "unknown")
-    if state in ("done", "unknown"):
-        # an unknown reply is recorded too: the id makes the retry the same
-        # prompt, and "never prompted" must not read true after it went
-        _note_prompt(governor, lane, sid, prompt_id, "start", at,
-                     order_digest=order["digest"], order_file=order["file"])
+    if state == "done":
+        _note_sent(governor, lane, note, at)
     return {"state": state, "prompt_id": prompt_id,
             "order_digest": order["digest"], "order_file": order["file"],
             "detail": getattr(sent, "detail", "")}
@@ -1571,20 +1627,130 @@ def _target_for_lane(governor, lane):
     return None
 
 
+def prompt_events(conn, sid):
+    """LED-6: the prompts the governor recorded for one session, by prompt id.
+
+    `_note_prompt` writes each prompt into `control.db` **before** its send, and
+    that record — never the session's own `trace.db` — is what the count asks.
+    One entry per prompt id, from its **first** event: the attempt is the send,
+    and a later settlement never moves its time, so a message with that id and
+    text after the first attempt is the governor's (R20). A prompt event that
+    names no text hash of the SHA-256 form attributes nothing and is named
+    (R24); the log's reading of a message never stands in for it — the log is
+    the agent's too.
+    """
+    out, unhashed = {}, []
+    for row in conn.execute("SELECT payload FROM events WHERE "
+                            "entity_type='prompt' ORDER BY seq"):
+        try:
+            body = json.loads(row["payload"] or "{}")
+        except ValueError:
+            continue
+        if not isinstance(body, dict) or str(body.get("sid")) != str(sid):
+            continue
+        prompt_id = str(body.get("prompt_id") or "")
+        if not prompt_id:
+            continue
+        digest = body.get("text_sha256")
+        if not isinstance(digest, str) or not SHA256.match(digest):
+            if prompt_id not in unhashed:
+                unhashed.append(prompt_id)
+            continue
+        if prompt_id in out:
+            continue                       # the first attempt's time stands
+        out[prompt_id] = {"prompt_id": prompt_id, "text_sha256": str(digest),
+                          "at": body.get("at"), "kind": body.get("kind")}
+    return out, sorted(one for one in unhashed if one not in out)
+
+
+def note_prompts_into(trace, conn, sid):
+    """LED-6: the governor's own prompts, copied into the session's trace store.
+
+    `trace.db` is the agent's; it can never be the source for what the governor
+    sent. The source is `control.db`: `_note_prompt` writes each prompt there
+    **before** its send, and the trace store's rows are made its output at the
+    close, before `owner_input.capture` counts. A row the record does not name is
+    foreign and removed, and a row that contradicts it is overwritten — both are
+    named in the answer, and neither refuses the close (R20/R24). A prompt event
+    that names no text hash is not copied: it attributes nothing, and it is
+    named. A prompt whose recorded time cannot be read is named too, never
+    written with a time of its own.
+    Returns the names, and the record's own rows for the count to ask.
+    """
+    import host_log
+    import owner_input
+    found, unhashed = prompt_events(conn, sid)
+    rows, skipped = [], []
+    for prompt_id, one in sorted(found.items()):
+        if host_log.parse_time(one.get("at")) is None:
+            skipped.append(prompt_id)
+            continue
+        rows.append({"prompt_id": prompt_id,
+                     "text_hash": one["text_sha256"], "at": one.get("at"),
+                     "kind": "steer" if str(one.get("kind")) == "steer"
+                             else "prompt"})
+    copied = owner_input.sync_prompts(trace, sid, rows)
+    copied["skipped"] = skipped
+    copied["unhashed"] = unhashed
+    copied["prompts"] = {one["prompt_id"]: {"text_sha256": one["text_hash"],
+                                            "at": one["at"]}
+                         for one in rows}
+    return copied
+
+
+def lane_of(governor, sid):
+    """The lane a session's own row names — a child's key, a parent's lane.
+
+    A prompt's record names the lane it was sent to; a session's row is where that
+    lane stands (`child_sessions` gives every child its own key).
+    """
+    row = governor.store().connection().execute(
+        "SELECT lane FROM sessions WHERE sid=?", (str(sid),)).fetchone()
+    lane = row["lane"] if row is not None else None
+    return lane if isinstance(lane, str) else ""
+
+
+def touched(governor, sid, prompt_id, kind, text, send, at=None):
+    """One prompt to a session: recorded before the send, marked sent after it.
+
+    `send` is the host call (`host.prompt`); the record is `_note_prompt`'s and
+    `_note_sent`'s, the same functions a lane's start and wake use (G-6). The
+    time is the governor's own clock — the tick's — never the wall clock behind
+    its back, and a caller that holds the tick's stamp passes it.
+    """
+    lane = lane_of(governor, sid)
+    note = _note_prompt(governor, lane, sid, prompt_id, kind,
+                        at if at is not None else governor.now(), text=text)
+    ok, sent = _guarded("prompt %s" % sid, send, sid, text, prompt_id)
+    if not ok:
+        return False, sent
+    if getattr(sent, "state", "unknown") == "done":
+        _note_sent(governor, lane, note, at)
+    return True, sent
+
+
 def _note_prompt(governor, lane, sid, prompt_id, kind, at=None, *,
-                 order_digest=None, order_file=None):
-    """One prompt, recorded: the fact a lane's first prompt is asked of (X1).
+                 order_digest=None, order_file=None, text=None, order_seq=None):
+    """One prompt, recorded before the send: it says **about to send**.
 
     A start's note carries the order's own digest and file, so the text a lane
-    was sent is named by what it hashed to, not by when it was sent.
+    was sent is named by what it hashed to, not by when it was sent. The note is
+    not a send: `_note_sent` is its other half, and only that one makes the lane
+    prompted (G-4). `order_seq` is the ledger as the order was put together:
+    input written after it is news for a later tick (r2).
     """
     conn = governor.store().connection()
     body = {"sid": sid, "prompt_id": prompt_id, "kind": kind,
-            "at": clock.now(at)}
+            "at": clock.now(at), "state": "about_to_send"}
     if order_digest:
         body["order_digest"] = order_digest
     if order_file:
         body["order_file"] = str(order_file)
+    if order_seq is not None:
+        body["order_seq"] = int(order_seq)
+    if text is not None:
+        import owner_input
+        body["text_sha256"] = owner_input.text_hash(str(text))
     revision = governor.store().current_revision(conn, "prompt", lane)
     try:
         governor.store().append(conn, ifc.Event(
@@ -1597,15 +1763,58 @@ def _note_prompt(governor, lane, sid, prompt_id, kind, at=None, *,
     return body
 
 
+def _first_note(governor, lane, prompt_id):
+    """The prompt's own first record: the attempt, and the time it was made."""
+    conn = governor.store().connection()
+    for row in conn.execute("SELECT payload FROM events WHERE "
+                            "entity_type='prompt' AND entity_id=? "
+                            "ORDER BY seq", (lane,)):
+        try:
+            body = json.loads(row["payload"] or "{}")
+        except ValueError:
+            continue
+        if isinstance(body, dict) \
+                and str(body.get("prompt_id")) == str(prompt_id):
+            return body
+    return None
+
+
+def _note_sent(governor, lane, note, at=None):
+    """The note's other half: the host answered that the prompt was taken.
+
+    The **first** record's row — its hash, its kind, and the time of the first
+    attempt — with `state` **sent**; a settlement on a later tick never moves
+    the time forward (T-4). What `prompted` reads and what the close copies.
+    """
+    first = _first_note(governor, lane, note["prompt_id"]) or note
+    body = dict(first, state="sent")
+    conn = governor.store().connection()
+    revision = governor.store().current_revision(conn, "prompt", lane)
+    try:
+        governor.store().append(conn, ifc.Event(
+            event_id="prompt:%s:%s:sent" % (lane, body["prompt_id"]),
+            kind="note", entity_type="prompt", entity_id=lane,
+            at=clock.now(at), payload=body), revision)
+    except ifc.InterfaceRefused as exc:
+        if exc.code != ifc.DUPLICATE_EVENT:
+            raise
+    return body
+
+
 def prompted(conn, lane, sid):
-    """Has any prompt been recorded for this session of this lane? (X1)"""
+    """Has this session of this lane been **sent** a prompt? (X1, G-4)
+
+    The note written before a send is not one: a prompt whose send failed or
+    never answered is owed again, by the same id.
+    """
     for row in conn.execute("SELECT payload FROM events WHERE "
                             "entity_type='prompt' AND entity_id=?", (lane,)):
         try:
             body = json.loads(row["payload"] or "{}")
         except ValueError:
             continue
-        if isinstance(body, dict) and body.get("sid") == sid:
+        if isinstance(body, dict) and body.get("sid") == sid \
+                and body.get("state") == "sent":
             return True
     return False
 
@@ -1624,33 +1833,54 @@ def first_reason(governor, lane, sid, at=None):
 
 
 def _wake_with_reason(governor, target, view, stamp, model=None, plan=None):
-    """An idle lane is prompted only with a recorded reason (W6, N9)."""
+    """An idle lane is prompted only with a recorded reason (W6, N9).
+
+    The reason list's first fact is whether the lane is held: a held lane wakes
+    nothing, and a due watch it was owed is spent and named in this answer
+    (GOV-2's first state, P-4). Only an unheld lane's due reasons are woken,
+    one per tick.
+    """
     if not view.session_id:
         return {"target": target.key, "state": "no_start", "lane": target.lane,
                 "detail": "the lane is idle with no session to wake"}
+    conn = governor.store().connection()
+    in_flight = _in_flight(conn, target.lane)
+    if in_flight:
+        # the lane's wake is written down and cannot be settled (yet): nothing
+        # is dispatched to this lane — no other reason either — and no watch is
+        # spent, because a second send or a spend here would decide by guess
+        # what only the settlement may answer (r3). The gate is the lane's, not
+        # one reason's: a wake the host cannot vouch for is one lane on hold.
+        return {"target": target.key, "state": "no_start",
+                "lane": target.lane, "session_id": view.session_id,
+                "reason_id": None, "code": ifc.ADAPTER_UNKNOWN,
+                "detail": "the lane's wake is not settled, so nothing is "
+                          "dispatched to it: %s" % ", ".join(sorted(in_flight))}
     retry_config = governor.config.get("retry") if isinstance(
         governor.config.get("retry"), dict) else {}
-    ok, waiting = _guarded("reasons %s" % target.lane, reasons.collect, governor,
-                           target.lane, view, target.tracker_ticket, stamp,
-                           retry_config.get("wait_base_s"))
+    ok, collected = _guarded("reasons %s" % target.lane, reasons.collect,
+                             governor, target.lane, view,
+                             target.tracker_ticket, stamp,
+                             retry_config.get("wait_base_s"))
     if not ok:
-        return {"target": target.key, "state": "refused", "code": waiting.code,
-                "detail": "the reasons cannot be read: %s" % waiting.detail}
-    conn = governor.store().connection()
+        return {"target": target.key, "state": "refused", "code": collected.code,
+                "detail": "the reasons cannot be read: %s" % collected.detail}
+    held_rows = collected.get("held") or []
+    if held_rows:
+        # a held lane asks nothing more, and the tick names why (GOV-2, GOV-3)
+        return {"target": target.key, "state": "held",
+                "lane": target.lane, "session_id": view.session_id,
+                "reason_id": held_rows[-1].get("reason_id"),
+                "reason_kind": held_rows[-1].get("kind"),
+                "why": held_rows[-1].get("why"),
+                "failure": held_rows[-1].get("failure"),
+                "code": ifc.POLICY_REFUSED,
+                "spent_watches": collected.get("spent") or [],
+                "dropped": collected.get("dropped") or [],
+                "detail": "held: %s" % (held_rows[-1].get("why") or
+                                        "a reason the plan does not wake")}
+    waiting = collected.get("due") or []
     if not waiting:
-        held = reasons.held(conn, target.lane)
-        if held:
-            # a classified failure retried no further: the lane is held, and the
-            # tick names why instead of waking it again (GOV-2, GOV-3)
-            return {"target": target.key, "state": "held",
-                    "lane": target.lane, "session_id": view.session_id,
-                    "reason_id": held[-1].get("reason_id"),
-                    "reason_kind": held[-1].get("kind"),
-                    "why": held[-1].get("why"),
-                    "failure": held[-1].get("failure"),
-                    "code": ifc.POLICY_REFUSED,
-                    "detail": "held: %s" % (held[-1].get("why") or "a failure "
-                                            "the retry rule does not retry")}
         # a lane that has never had its first prompt is due, whatever else is
         # quiet here (X1): the reason carries the start's own prompt id
         first_reason(governor, target.lane, view.session_id, at=stamp)
@@ -1660,10 +1890,11 @@ def _wake_with_reason(governor, target, view, stamp, model=None, plan=None):
                 "reason_id": None,
                 "detail": "no reason to wake this lane, so its slot goes back"}
     reason = waiting[0]
-    return _wake(governor, target, view, reason, stamp, model=model)
+    return _wake(governor, target, view, reason, stamp, model=model,
+                 collect_seq=collected.get("seen_seq"))
 
 
-def _wake(governor, target, view, reason, stamp, model=None):
+def _wake(governor, target, view, reason, stamp, model=None, collect_seq=None):
     """One wake for one recorded reason; its id is the prompt's own id."""
     conn = governor.store().connection()
     row = conn.execute("SELECT * FROM sessions WHERE sid=?",
@@ -1701,7 +1932,12 @@ def _wake(governor, target, view, reason, stamp, model=None):
     else:
         slot_key = "%s/%s" % (target.lane, view.session_id)
     lease_id = lease["id"] if lease is not None else ""
-    prompt_id = reason.get("prompt_id") or prompt_id_for(reason["reason_id"])
+    # the prompt id is the reason's own **ledger identity**: a fixed-length
+    # digest of it, written into the reason's row when the reason was recorded
+    # and read from there ever after (BD-1). A row from before that release
+    # carries none and keeps the formula it landed under (`reasons.prompt_id`),
+    # so an upgrade recognises the prompt the host already took.
+    prompt_id = reasons.prompt_id(target.lane, reason)
     record = {"target": target.key, "state": "woken", "lane": target.lane,
               "session_id": view.session_id, "reason_id": reason["reason_id"],
               "reason": reason.get("kind"), "prompt_id": prompt_id}
@@ -1709,9 +1945,13 @@ def _wake(governor, target, view, reason, stamp, model=None):
     # start would have sent, under the same id; any other wake says what
     # happened and names the order file in one line
     first = str(reason.get("reason_id") or "").startswith("first:")
+    order_seq = None
     try:
         import lane_order
         if first:
+            # the ledger as the order is put together: input written after this
+            # read is news, never swallowed by the order that did not carry it
+            order_seq = reasons._ledger_seq(conn)
             order = lane_order.stored(governor.config,
                                       target.tracker_ticket,
                                       sid=view.session_id) \
@@ -1724,6 +1964,17 @@ def _wake(governor, target, view, reason, stamp, model=None):
     except lane_order.LaneOrderRefused as exc:
         record.update(state="refused", code=exc.code, detail=exc.detail)
         return record
+    # LED-6: the wake's prompt is in its record before the send (as the start's)
+    # and its **intent** is written down before that: what the lane was told is
+    # on the ledger before the host is asked, so a death in between is settled
+    # by the next tick's read of the host, never guessed (BD-3)
+    intent = _open_intent(governor, target.lane, view.session_id, reason,
+                          prompt_id, stamp, collect_seq=collect_seq)
+    note = _note_prompt(governor, target.lane, view.session_id, prompt_id,
+                        "wake", stamp,
+                        order_digest=record.get("order_digest"),
+                        order_file=record.get("order_file"), text=text,
+                        order_seq=order_seq)
     ok, sent = _guarded("wake %s" % target.lane, governor.host.wake,
                         view.session_id, text,
                         prompt_id, lane=target.lane, slot_key=slot_key,
@@ -1732,6 +1983,8 @@ def _wake(governor, target, view, reason, stamp, model=None):
         record.update(state="refused", code=sent.code, detail=sent.detail)
         return record
     state = getattr(sent, "state", "unknown")
+    if state == "done":
+        _note_sent(governor, target.lane, note, stamp)
     if state == "done" and not held and getattr(sent, "slot_id", None):
         ok, renamed = _guarded("rename %s" % target.lane, caps.rename_slot,
                                governor.leases(), sent.slot_id, slot_key,
@@ -1742,42 +1995,84 @@ def _wake(governor, target, view, reason, stamp, model=None):
                                  % renamed.detail)
             return record
     if state == "done":
-        _note_wake(governor, target.lane, reason, prompt_id, view.session_id,
-                   stamp)
-        _note_prompt(governor, target.lane, view.session_id, prompt_id,
-                     "wake", stamp, order_digest=record.get("order_digest"),
-                     order_file=record.get("order_file"))
-        reasons.consume(governor.store(), conn, target.lane,
-                        reason["reason_id"], prompt_id, at=stamp)
+        landed = _land_wake(governor, intent, stamp)
+        _settle_intent(governor, intent, "landed", stamp)
+        record["spent_watches"] = landed.get("spent") or []
+        if landed.get("spent_failed"):
+            record["spent_detail"] = landed["spent_failed"]
         record["delivery"] = getattr(sent, "detail", "")
         return record
     if state == "not_done":
+        # the host says it did not land: the reason stays pending and the next
+        # tick's ordinary wake sends it under the same id
+        _settle_intent(governor, intent, "not_landed", stamp)
         record.update(state="refused", code=getattr(sent, "code", None)
                       or ifc.ADAPTER_UNKNOWN,
                       detail=getattr(sent, "detail", ""))
         return record
+    # the outcome is unknown: the intent stays open, and the next tick settles
+    # it by asking the host before it judges any turn of this lane (BD-3)
     record.update(state="unresolved", code=getattr(sent, "code", None)
                   or ifc.ADAPTER_UNKNOWN, detail=getattr(sent, "detail", ""))
     return record
 
 
-def prompt_id_for(reason_id):
-    """One prompt id per reason, in the host's own safe characters.
+#: The characters a prompt id may carry as they stand: the alphabet of the host's
+#: own path segments, and nothing a URL would quote.
+ID_SAFE = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+                    "abcdefghijklmnopqrstuvwxyz0123456789.-")
 
-    The id is the reason's id made safe for a path segment: the host echoes it
-    back inside the path, so anything a URL would quote is folded to one `-`.
-    The folding is deterministic, so the same reason is always the same id.
+
+def _id_bytes(text):
+    """One identity's bytes, encoded **one to one** into the host's safe characters.
+
+    `_` introduces a byte as two hex digits and is itself encoded, so the map is
+    injective: two identities that differ anywhere are two prompt ids. Folding a
+    run of unsafe characters to one `-` (the old way) made `watch:CI run 1` and
+    `watch:CI-run-1` one prompt id, so the second wake was answered `40927` as
+    "already landed" and its deadline was lost (BD-1).
     """
-    safe = re.sub(r"[^A-Za-z0-9._-]+", "-", str(reason_id or ""))
-    return "gov-%s" % (safe or "reason")
+    out = []
+    for one in str(text or "").encode("utf-8"):
+        char = chr(one)
+        out.append(char if char in ID_SAFE else "_%02x" % one)
+    return "".join(out)
 
 
-def _note_wake(governor, lane, reason, prompt_id, sid, at=None):
-    """The wake's own record: one per reason, so the next tick reads it."""
+def prompt_id_for(identity):
+    """One prompt id per identity — a session's start, for ever.
+
+    The id is derived from the identity the caller names and not from a name
+    cleaned up beside it: the host echoes it back inside a path segment, so every
+    character outside `[A-Za-z0-9.-]` is **encoded, never folded**, and no two
+    identities share a prompt id. It is a pure function of that identity, so the
+    same start after a crash or a restore carries the same id — the host answers
+    40927 for it and the text is never sent twice. A **wake's** id is
+    `reasons.reason_prompt_id`'s fixed-length digest, written into the reason's
+    row (BD-1); this one is the start's, whose identity is bounded by the
+    session id.
+    """
+    return "gov-%s" % (_id_bytes(identity) or "reason")
+
+
+def _note_wake(governor, lane, reason, prompt_id, sid, at=None,
+               intent_seq=None, collect_seq=None):
+    """The wake's own record: one per reason, so the next tick reads it.
+
+    `intent_seq` is the seq of the row that wrote the wake down **before** its
+    prompt (`_open_intent`): the wake counts from there, never from when the
+    settlement happened to write this record, so a watch armed between the two
+    counts in full (BD-3). `collect_seq` is the ledger as `collect` found it,
+    which is how far this wake's news reached (r2).
+    """
     conn = governor.store().connection()
     body = {"reason_id": reason["reason_id"], "kind": reason.get("kind"),
             "prompt_id": prompt_id, "session_id": sid,
             "at": clock.now(at)}
+    if intent_seq is not None:
+        body["intent_seq"] = int(intent_seq)
+    if collect_seq is not None:
+        body["collect_seq"] = int(collect_seq)
     revision = governor.store().current_revision(conn, reasons.WAKE, lane)
     try:
         governor.store().append(conn, ifc.Event(
@@ -1787,6 +2082,211 @@ def _note_wake(governor, lane, reason, prompt_id, sid, at=None):
     except ifc.InterfaceRefused:
         pass
     return body
+
+
+#: A wake written down before its prompt (BD-3): one entity per lane, a row when
+#: the wake is intended and a settlement when the host's answer is known. The
+#: tick reads the open ones **before** it scans any ended turn, so a wake that
+#: landed before a death spends its watches before a turn is judged.
+WAKE_INTENT = "wake_intent"
+
+
+def wake_intents(conn, lane=None):
+    """The wake intents not settled yet, latest per (lane, reason), with the seq."""
+    latest = {}
+    for row in conn.execute("SELECT seq, entity_id, payload FROM events WHERE "
+                            "entity_type=? ORDER BY seq", (WAKE_INTENT,)):
+        if lane is not None and str(row["entity_id"]) != str(lane):
+            continue
+        try:
+            body = json.loads(row["payload"] or "{}")
+        except ValueError:
+            continue
+        if not isinstance(body, dict) or not body.get("reason_id"):
+            continue
+        latest[(str(row["entity_id"]), str(body["reason_id"]))] = dict(
+            body, lane=str(row["entity_id"]), seq=int(row["seq"]))
+    return [one for one in latest.values() if one.get("state") == "open"]
+
+
+def _in_flight(conn, lane):
+    """The reason ids whose wake is written down and not settled yet."""
+    return {str(one.get("reason_id")) for one in wake_intents(conn, lane)}
+
+
+def _open_intent(governor, lane, sid, reason, prompt_id, at=None,
+                 collect_seq=None):
+    """Write the wake down before its prompt; the row and the seq it holds.
+
+    `collect_seq` is the ledger as `collect` found it: the order up to which
+    this wake may be said to have carried the lane's input (r2). The command
+    line is a second writer, so an input row can land between that read and this
+    row — with a smaller seq than the intent's — and it is news next tick.
+    """
+    store = governor.store()
+    conn = store.connection()
+    revision = store.current_revision(conn, WAKE_INTENT, lane)
+    body = {"reason_id": reason["reason_id"], "kind": reason.get("kind"),
+            "prompt_id": prompt_id, "session_id": sid, "lane": lane,
+            "state": "open", "at": clock.now(at)}
+    if collect_seq is not None:
+        body["collect_seq"] = int(collect_seq)
+    event_id = "%s:%s:%s:%d" % (WAKE_INTENT, lane, reason["reason_id"],
+                                revision + 1)
+    store.append(conn, ifc.Event(event_id=event_id, kind="state",
+                                 entity_type=WAKE_INTENT, entity_id=lane,
+                                 at=clock.now(at), payload=body), revision)
+    row = conn.execute("SELECT seq FROM events WHERE id=?",
+                       (event_id,)).fetchone()
+    body["seq"] = int(row["seq"]) if row is not None else 0
+    return body
+
+
+def _settle_intent(governor, intent, state, at=None):
+    """The intent's other half: `landed`, or `not_landed` (BD-3)."""
+    store = governor.store()
+    conn = store.connection()
+    lane = intent["lane"]
+    revision = store.current_revision(conn, WAKE_INTENT, lane)
+    body = {"reason_id": intent["reason_id"], "prompt_id": intent["prompt_id"],
+            "session_id": intent.get("session_id"), "lane": lane,
+            "state": state, "intent_seq": int(intent.get("seq") or 0),
+            "at": clock.now(at)}
+    event_id = "%s:%s:%s:%s:%d" % (WAKE_INTENT, lane, intent["reason_id"],
+                                   state, revision + 1)
+    try:
+        store.append(conn, ifc.Event(event_id=event_id, kind="state",
+                                     entity_type=WAKE_INTENT, entity_id=lane,
+                                     at=clock.now(at), payload=body), revision)
+    except ifc.InterfaceRefused as exc:
+        if exc.code != ifc.DUPLICATE_EVENT:
+            raise
+    return body
+
+
+def _land_wake(governor, intent, at=None):
+    """The wake landed: its row, its reason used, and the watches it spends.
+
+    The row names the **intent's** seq; the spend takes only the watches armed
+    before it, so a watch armed after the wake was written down — even in the
+    same second, even while this row was still unwritten — counts in full
+    (BD-3). A fresh acknowledgement and a duplicate one take the same path.
+    """
+    lane, sid = intent["lane"], intent.get("session_id")
+    # the prompt landed: its note's other half is written here too, so a wake
+    # settled by a later tick leaves the session "prompted" as a live send does
+    _note_sent(governor, lane, {"prompt_id": intent["prompt_id"]}, at)
+    _note_wake(governor, lane, intent, intent["prompt_id"], sid, at,
+               intent_seq=intent.get("seq"),
+               collect_seq=intent.get("collect_seq"))
+    reasons.consume(governor.store(), governor.store().connection(), lane,
+                    intent["reason_id"], intent["prompt_id"], at=at)
+    ok, spent = _guarded("watches %s" % lane, reasons.spend_watches, governor,
+                         lane, sid, at=at, before=intent.get("seq"),
+                         why="the lane woke; the watch is spent")
+    return {"spent": spent if ok else [],
+            "spent_failed": None if ok else getattr(spent, "detail", None)}
+
+
+def _landed(governor, sid, prompt_id):
+    """Did this prompt id land? "landed", "not_landed", or None (unreadable)."""
+    host = getattr(governor, "host", None)
+    ask = getattr(host, "landed", None)
+    if host is None or not sid or not prompt_id or not callable(ask):
+        return None
+    try:
+        seen = ask(sid, prompt_id)
+    except Exception:                          # noqa: BLE001 - unreadable is held
+        return None
+    if seen is False:
+        return "landed"
+    if seen is True:
+        return "not_landed"
+    return None
+
+
+def _ledger_landed(conn, lane, intent):
+    """Did the ledger already record this reason's wake for the original session?
+
+    A `sent` note for the intent's prompt id, or the reason's own `wake` row,
+    naming the intent's **original** session: the host's later loss of that
+    session does not un-send what the ledger saw sent (r3), so a replacement is
+    never handed the same directive twice. Both are read by their own event id,
+    and a row that names another session is not this intent's.
+    """
+    sid = str(intent.get("session_id") or "")
+    if not sid:
+        return False
+    checks = (("wake:%s:%s" % (lane, intent["reason_id"]), "session_id"),
+              ("prompt:%s:%s:sent" % (lane, intent["prompt_id"]), "sid"))
+    for event_id, key in checks:
+        row = conn.execute("SELECT payload FROM events WHERE id=?",
+                           (event_id,)).fetchone()
+        if row is None:
+            continue
+        try:
+            body = json.loads(row["payload"] or "{}")
+        except ValueError:
+            continue
+        if isinstance(body, dict) and str(body.get(key) or "") == sid:
+            return True
+    return False
+
+
+def settle_wake_intents(governor, report=None, at=None):
+    """Settle every open wake intent, before the scan judges any turn (BD-3).
+
+    An intent is written before its prompt and settled after. A tick that finds
+    one open settles it in this order:
+
+    * the **ledger** first (r3): a `sent` or `wake` row of its own for this
+      reason and the intent's original session means landed, whatever became of
+      that session since — the host's loss of a session is not evidence that
+      the text it acknowledged was never sent;
+    * then a session that is closed or missing, which cannot run the prompt and
+      cannot be asked: not landed, and the reason goes to the replacement;
+    * then the host, by the prompt id: **landed** counts the wake from the
+      **intent's** seq (`_land_wake`), so the watches armed before it are spent
+      and a watch armed after it counts in full; **not landed** is settled as
+      such and this tick's ordinary wake sends it under the same id;
+      **unreadable** keeps the intent open, names it, and the lane dispatches
+      nothing until it is settled.
+    """
+    conn = governor.store().connection()
+    landed_rows, not_landed, opened, named = [], [], [], []
+    for intent in wake_intents(conn):
+        lane, sid = intent["lane"], intent.get("session_id")
+        if _ledger_landed(conn, lane, intent):
+            answer = "landed"
+        else:
+            row = conn.execute("SELECT state FROM sessions WHERE sid=?",
+                               (sid,)).fetchone() if sid else None
+            gone = row is None or str(row["state"] or "") in ("closed",
+                                                             "missing")
+            answer = "not_landed" if gone else _landed(governor, sid,
+                                                       intent["prompt_id"])
+        if answer == "landed":
+            _land_wake(governor, intent, at)
+            _settle_intent(governor, intent, "landed", at)
+            landed_rows.append({"lane": lane, "reason_id": intent["reason_id"],
+                                "prompt_id": intent["prompt_id"],
+                                "intent_seq": intent.get("seq")})
+            continue
+        if answer == "not_landed" or gone:
+            _settle_intent(governor, intent, "not_landed", at)
+            not_landed.append({"lane": lane, "reason_id": intent["reason_id"]})
+            continue
+        opened.append(lane)
+        one = {"lane": lane, "reason_id": intent["reason_id"],
+               "prompt_id": intent["prompt_id"], "code": ifc.ADAPTER_UNKNOWN,
+               "why": "the host cannot say whether the wake landed; no turn of "
+                      "the lane is judged until it is settled"}
+        named.append(one)
+        if report is not None:
+            report.named.append(one)
+    return {"state": "settled" if (landed_rows or not_landed) else "open",
+            "landed": landed_rows, "not_landed": not_landed,
+            "open": opened, "named": named}
 
 
 def _settle(governor, lane, view, stamp, report=None):

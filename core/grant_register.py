@@ -468,9 +468,14 @@ def _pin_of(conn, call):
 
 
 def _pin_row(conn, row, call):
+    # AA-4: the newest import event is the pin's latest statement. A legacy
+    # import (written before the event carried the paths and the ruling
+    # hashes) is filled in by a second import event; reading the oldest would
+    # answer the pin without what the fill-in added, while the ledger's own
+    # readers (`manifest_files`, `manifest_rulings`) already read the newest.
     events = _readable(conn, "SELECT payload FROM events WHERE "
                              "entity_type='manifest' AND entity_id=? AND "
-                             "kind='import' ORDER BY seq LIMIT 1",
+                             "kind='import' ORDER BY seq DESC LIMIT 1",
                        (row["id"],), call)
     if not events:
         _refuse(call, ifc.SCHEMA_REFUSED,
@@ -493,7 +498,10 @@ def _pin_row(conn, row, call):
                     f"empty answer")
     return {"id": row["id"], "repo": row["repo"], "ref": row["ref"],
             "sha": row["sha"], "pusher": row["pusher"],
-            "scopes": dict(scopes), "ruling_hashes": dict(rulings)}
+            "scopes": dict(scopes), "ruling_hashes": dict(rulings),
+            # M-4: the path each scope text was read from; {} for an import
+            # from before the paths were stored, and the gate falls back then
+            "files": dict(payload.get("files") or {})}
 
 
 #: Forms that are never an approval, whatever they name, with their own code.
@@ -1142,10 +1150,94 @@ class AuthorityRegister:
                              "directives")
         return [_as_directive(row) for row in rows]
 
+    def directives_from_source(self, ticket_key: str,
+                               source_id: str) -> List[Dict[str, Any]]:
+        """The directive rows one owner comment (its register source) made on a ticket."""
+        rows = _readable(
+            self.connection(),
+            "SELECT d.* FROM directives d JOIN rulings r ON r.id=d.ruling_id "
+            "WHERE d.ticket_key=? AND r.source_id=? ORDER BY d.created_at, d.id",
+            (ticket_key, source_id), "directives_from_source")
+        return [_as_directive(row) for row in rows]
+
+    def directive_tickets_from_source(self, source_id: str) -> List[str]:
+        """Every ticket one owner comment's directive rows name, sorted."""
+        rows = _readable(
+            self.connection(),
+            "SELECT DISTINCT d.ticket_key FROM directives d JOIN rulings r "
+            "ON r.id=d.ruling_id WHERE r.source_id=? ORDER BY d.ticket_key",
+            (source_id,), "directive_tickets_from_source")
+        return [str(row["ticket_key"]) for row in rows
+                if str(row["ticket_key"] or "")]
+
+    def superseded_directives(self) -> frozenset:
+        """The ids of directives a newer row of the same comment replaced."""
+        rows = _readable(
+            self.connection(),
+            "SELECT entity_id FROM events WHERE entity_type='directive' AND "
+            "id LIKE 'directive:%:superseded:%'", (),
+            "superseded_directives")
+        return frozenset(str(row["entity_id"]) for row in rows)
+
+    def current_directives(self,
+                           ticket_key: Optional[str] = None) -> List[Dict[str, Any]]:
+        """The directives that stand: every row no newer row of its comment replaced."""
+        gone = self.superseded_directives()
+        return [row for row in self.directives(ticket_key)
+                if row["id"] not in gone]
+
+    def supersede_directive(self, directive_id: str, by,
+                            at: str = "") -> Dict[str, Any]:
+        """One directive replaced by the newer rows of the same owner comment.
+
+        An edited comment keeps its comment id but changes a line's words, so the
+        new row (whose ruling id carries the line's own hash) replaces the old one
+        **by name**: this event names the replacing row(s), the old row stays as
+        history, and neither the gate nor the write-back treats it as live.
+        """
+        _text("supersede_directive", "directive_id", directive_id, required=True)
+        replacements = [str(one) for one in (by if isinstance(by, (list, tuple))
+                                             else (by,)) if str(one or "")]
+        if not replacements:
+            _refuse("supersede_directive", ifc.ARGUMENT_MISSING,
+                    "a replacement directive id is required")
+        when = _utc("supersede_directive", "at", at) or self.now()
+        conn = self.connection()
+        with _Unit(conn, "supersede_directive"):
+            row = conn.execute("SELECT * FROM directives WHERE id=?",
+                               (directive_id,)).fetchone()
+            if row is None:
+                _refuse("supersede_directive", ifc.ARGUMENT_MISSING,
+                        f"no directive {directive_id!r}")
+            for one in replacements:
+                if conn.execute("SELECT 1 FROM directives WHERE id=?",
+                                (one,)).fetchone() is None:
+                    _refuse("supersede_directive", ifc.ARGUMENT_MISSING,
+                            f"no replacement directive {one!r}")
+            event_id = "directive:%s:superseded:1" % directive_id
+            if conn.execute("SELECT 1 FROM events WHERE id=?",
+                            (event_id,)).fetchone() is not None:
+                return _as_directive(conn.execute(
+                    "SELECT * FROM directives WHERE id=?",
+                    (directive_id,)).fetchone())
+            revision = self.ledger.current_revision(conn, "directive",
+                                                    directive_id)
+            self.ledger.append(conn, ifc.Event(
+                event_id=event_id, kind="ruling", entity_type="directive",
+                entity_id=directive_id, at=when, ticket_key=row["ticket_key"],
+                payload={"by": sorted(set(replacements))}), revision)
+            return _as_directive(conn.execute(
+                "SELECT * FROM directives WHERE id=?",
+                (directive_id,)).fetchone())
+
     def unwritten_directives(self,
                              ticket_key: Optional[str] = None) -> List[Dict[str, Any]]:
-        """The directives a dispatch must write back to their ticket first."""
-        return [row for row in self.directives(ticket_key)
+        """The directives a dispatch must write back to their ticket first.
+
+        A directive a newer row replaced is history, not an unwritten duty: the
+        current rows are what the gate and the write-back read.
+        """
+        return [row for row in self.current_directives(ticket_key)
                 if row["written_back_at"] is None]
 
     def mark_directive_written_back(self, directive_id: str, comment_id: str,
@@ -1352,6 +1444,50 @@ class AuthorityRegister:
                 and one.consumed_at is None
                 and (one.expires_at is None or one.expires_at > when)]
 
+    def named_grants(self, scope: str) -> List[ifc.Grant]:
+        """Every grant of one scope, whatever its state, each row checked.
+
+        `grants` answers the register's **live** grants; the one question an act
+        asks -- was this grant spent by THIS act? -- also needs the spent rows
+        the same scope holds. A row whose ledger events do not say the same
+        thing refuses, as every grant read here does.
+        """
+        if not scope:
+            _refuse("named_grants", ifc.ARGUMENT_MISSING,
+                    "named_grants names its scope")
+        conn = self.connection()
+        rows = _readable(conn, "SELECT * FROM grants WHERE scope=? "
+                               "ORDER BY created_at, rowid", (scope,),
+                         "named_grants")
+        return [_verified_grant(conn, row, "named_grants") for row in rows]
+
+    def unaccepted_restore(self):
+        """The restore this store holds that no acceptance has settled, or None.
+
+        A marker that cannot be read refuses, as every read of it does: "no
+        restore" is a fact, not a default.
+        """
+        return _restored(self.connection(), "unaccepted_restore")
+
+    def spent_after_restore(self, grant) -> bool:
+        """Did this grant's spend come after the store's latest restore?
+
+        A spend the store cannot place after a restore it holds may be one the
+        restored history already replaced, so it carries nothing. An unspent
+        grant is not this question (True); a store with no restore answers True.
+        """
+        conn = self.connection()
+        seq, _drill, _at = _restore_seq(conn, "spent_after_restore")
+        if seq is None:
+            return True
+        row = conn.execute(
+            "SELECT MAX(seq) FROM events WHERE entity_type='grant' AND "
+            "entity_id=? AND json_extract(payload, '$.action')='consume'",
+            (str(getattr(grant, "grant_id", "") or ""),)).fetchone()
+        if row is None or row[0] is None:
+            return True
+        return int(row[0]) > int(seq)
+
     def require_grant(self, scope: str, at: Optional[str] = None) -> ifc.Grant:
         if not scope:
             _refuse("require_grant", ifc.ARGUMENT_MISSING,
@@ -1444,23 +1580,30 @@ class AuthorityRegister:
             conn.execute("UPDATE grants SET state='active' WHERE id=? AND "
                          "state='pending'", (grant_id,))
             # one active grant per scope (READ7-C F1): the owner's later comment
-            # replaces the source, so an earlier live grant on this scope is
+            # replaces the source, so an earlier **live** grant on this scope is
             # spent by the new one — two live grants would let one scope be
-            # answered twice, and a close would read the older source
+            # answered twice, and a close would read the older source. A grant
+            # an act already spent keeps that act's name: a replacement cannot
+            # rewrite which act used it.
             for other in conn.execute(
                     "SELECT id FROM grants WHERE scope=? AND state='active' "
-                    "AND id<>? ORDER BY rowid", (row["scope"], grant_id)):
+                    "AND id<>? AND consumed_at IS NULL ORDER BY rowid",
+                    (row["scope"], grant_id)):
                 other_id = str(other["id"])
                 other_rev = self.ledger.current_revision(conn, "grant", other_id)
                 self.ledger.append(conn, ifc.Event(
                     event_id="grant:%s:replaced:%d" % (other_id, other_rev + 1),
                     kind="grant", entity_type="grant", entity_id=other_id,
-                    at=when, state_from="active", state_to="consumed",
-                    payload={"step": "activate_grant",
+                    at=when, state_from="active", state_to="active",
+                    payload={"step": "activate_grant", "action": "consume",
+                             "action_id": "replaced:%s" % grant_id,
                              "replaced_by": grant_id}), other_rev)
+                # a replaced grant is spent, not moved to a state of its own
+                # (the frozen state table has none): the row keeps its state and
+                # says by consumed_at which act took it
                 conn.execute(
-                    "UPDATE grants SET state='consumed', consumed_at=?, "
-                    "action_id=? WHERE id=? AND state='active'",
+                    "UPDATE grants SET consumed_at=?, action_id=? "
+                    "WHERE id=? AND state='active' AND consumed_at IS NULL",
                     (when, "replaced:%s" % grant_id, other_id))
             return _as_grant(conn.execute("SELECT * FROM grants WHERE id=?",
                                           (grant_id,)).fetchone())
@@ -1497,13 +1640,16 @@ class AuthorityRegister:
                                           (grant_id,)).fetchone())
 
     def decide_grant(self, grant_id: str, state: str, actor: str,
-                     reason: str, at: str = "") -> ifc.Grant:
+                     reason: str, at: str = "", source: str = "",
+                     asked_by: str = "") -> ifc.Grant:
         """The one act on a grant held after a restore: back to active, or revoked.
 
         `hold_active_grants` holds every grant a restore made untrustworthy; this
         is how a person settles one, with their own name and reason. It applies
         only to a held grant: an active or a revoked grant is not a question this
-        act answers.
+        act answers. The event carries the act's own moment (`at`), the owner
+        comment it rests on (`source`) and, when an operator asked for it, the
+        asker's name (`asked_by`) -- the ledger's provenance for the act (R-5).
         """
         _text("decide_grant", "grant_id", grant_id, required=True)
         _text("decide_grant", "actor", actor, required=True)
@@ -1525,13 +1671,18 @@ class AuthorityRegister:
                 raise ifc.InterfaceRefused(
                     INTERFACE, "decide_grant", ifc.ILLEGAL_TRANSITION,
                     f"{grant_id} is {row.state}, not held after a restore")
+            payload = {"action": "decide", "actor": actor,
+                       "reason": reason, "at": when}
+            if source:
+                payload["source"] = str(source)
+            if asked_by:
+                payload["asked_by"] = str(asked_by)
             revision = self.ledger.current_revision(conn, "grant", grant_id)
             self.ledger.append(conn, ifc.Event(
                 event_id="grant:%s:decide:%d" % (grant_id, revision + 1),
                 kind="grant", entity_type="grant", entity_id=grant_id, at=when,
                 state_from="OUTCOME_UNKNOWN", state_to=state,
-                payload={"action": "decide", "actor": actor,
-                         "reason": reason, "at": when}), revision)
+                payload=payload), revision)
             changed = conn.execute(
                 "UPDATE grants SET state=? WHERE id=? AND "
                 "state='OUTCOME_UNKNOWN'", (state, grant_id))
@@ -1857,8 +2008,10 @@ class AuthorityRegister:
     def record_measurement(self, measurement):
         return self._definitional.record_measurement(measurement)
 
-    def record_condition_met(self, ruling_id, at, evidence):
-        return self._definitional.record_condition_met(ruling_id, at, evidence)
+    def record_condition_met(self, ruling_id, at, evidence, source="",
+                             actor=""):
+        return self._definitional.record_condition_met(
+            ruling_id, at, evidence, source=source, actor=actor)
 
     def decide_definitional(self, ruling_id, candidate, source_id):
         return self._definitional.decide_definitional(ruling_id, candidate,

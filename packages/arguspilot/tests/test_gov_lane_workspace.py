@@ -113,8 +113,9 @@ class Remote:
     pushed the protections the project's words name. The branch it reads is the
     real one in the bare repository, so the base SHA a start records is the SHA
     the folder is cut at. The project's few files (the rule register, the AT
-    registry, the bar's manifest and workflow) are answered as text; anything
-    else is `adapter_unknown`, named.
+    registry, the bar's manifest and workflow) are answered as text; any other
+    path is read from the repository itself, and one the repository does not
+    hold is its stated absence (a 404), named.
     """
 
     def __init__(self, path):
@@ -142,13 +143,23 @@ class Remote:
         return left == right
 
     def read_blob(self, rev, path):
-        """The project's own small files, as text at any commit of this repo."""
+        """The project's own small files, then the repository's own content.
+
+        A path the repository does not hold at `rev` is the host's stated
+        absence (a 404), not a failed read: the G0 gate asks for the owner's
+        manifest at the base (AUT-2 R24), and this fixture's base carries none.
+        """
         body = _FILES.get(path)
-        if body is None:
-            raise ifc.InterfaceRefused(
-                "CodeHost", "read_blob", ifc.ADAPTER_UNKNOWN,
-                "%r is not in this fixture's recording" % (path,))
-        return body
+        if body is not None:
+            return body
+        run = git(["show", "%s:%s" % (rev, path)], self.path, check=False)
+        if run.returncode == 0:
+            return (run.stdout or "").encode("utf-8")
+        missing = ifc.InterfaceRefused(
+            "CodeHost", "read_blob", ifc.ADAPTER_UNKNOWN,
+            "%r is not in this fixture's repository at %s" % (path, rev))
+        missing.not_found = True
+        raise missing
 
     def read_settings(self, ref):
         return [ifc.SettingView("no_direct_push", "present", "owner only"),

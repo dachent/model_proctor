@@ -35,30 +35,40 @@ because a lane copying an id **and** its text produces exactly that shape the
 answer is `unattributed`. The rule lives once, in `host_log.first_use`, and the
 coverage calls the same one.
 
-**A late notice keeps its row.** A `task:` steer the close stored as a message,
+**A late notice keeps its row.** A `task:` steer a capture stored as a message,
 whose notice (same id, same hash) arrives after a resume, is still a row; the
 capture writes an event saying so and the count and pass leave it out by name.
-Other text is never excused.
+Other text is never excused. The close rebuilds every row, so a row its copy now
+certifies as a notice is thrown away and named with the rest.
 
 **A shared id.** Real host logs share message ids between sessions — a fork
-starts with the parent's messages — so a session stores what **its own** log
-holds, whatever another session's store holds. Nothing reads another store
-inside the capture's `BEGIN IMMEDIATE` unit.
+starts with the parent's messages. A mid-session capture stores what **its own**
+log holds, whatever another session's store holds. At the close (`fresh`) the
+store's rows are thrown away and rebuilt from this session's log and the
+governor's record: a row of any session for an id this log carries is discarded
+and named, never compared and never an obstacle.
 
 **A repeat** compares a stored row on **session and hash**. The attribution may
 move only `unattributed -> owner` and `governor -> unattributed`, each with a
-`host_events` row whose `ref` names the reason; never towards `governor`. A record
+`host_events` row whose `ref` names the reason; towards `governor` only when the
+caller hands the governor's own record (`proven`), never on the store's word — a
+capture run mid-session stored the prompt as someone else's, and the close's
+record proves it. A record
 without a time keeps the stored one. The prompts, stored rows and event keys are
 read inside the `BEGIN IMMEDIATE` unit, once per capture.
 
 `record_prompt` is the governor's moment *before* it sends; it refuses a time
 without a zone (its callers give UTC, written so) and stores one zoned spelling.
+`sync_prompts` makes the trace's rows an output of that record at the close: a
+row the record does not name is foreign and removed, and a row that contradicts
+it is overwritten — both named, and neither refuses the close.
 `mark_unread` records a pass's reason on a message it did not read. PARTIAL: the
 caller is S7a.
 Python 3.10, standard library only.
 """
 import hashlib
 import json
+import re
 import sqlite3
 from datetime import datetime, timezone
 
@@ -70,6 +80,8 @@ UTC_FORMAT = "%Y-%m-%dT%H:%M:%S"
 UTC_ZONE_FORMAT = "%Y-%m-%dT%H:%M:%S+00:00"
 SOURCE = "host_log"
 PROMPT_KINDS = ("prompt", "steer")
+#: A text hash is a SHA-256 hexdigest, lowercase: the spelling `text_hash` writes.
+DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 #: Codes this module names itself (the log's own codes come from host_log).
 REFUSALS = ()
 
@@ -146,6 +158,16 @@ def text_hash(text):
     return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
 
 
+def _digest(value, call, name="digest"):
+    """A text hash that has the form of one: a lowercase SHA-256 hexdigest."""
+    text = _text(value, call, name)
+    if not DIGEST.match(text):
+        raise CaptureRefused(ifc.REQUEST_INVALID, call,
+                             f"the {name} is not a SHA-256 hexdigest (64 "
+                             f"lowercase hex): {text[:40]!r}")
+    return text
+
+
 def _parse_at(value):
     """The whole seconds of a stored zoned time, or None."""
     parsed = host_log.parse_time(value)
@@ -185,12 +207,20 @@ def _attribution(msg_id, digest, hashes, kinds, first_time_only, recorded,
     return "unattributed", "no-recorded-id" if first_time_only else None
 
 
-def _move(stored, computed):
-    """A repeat may move a row only these two ways; never towards governor."""
+def _move(stored, computed, proven=False):
+    """A repeat may move a row only these ways; towards governor only on proof.
+
+    `proven` says the prompts are the governor's own record (`control.db`), not
+    the trace's rows: then a later capture may correct `unattributed ->
+    governor`, which is what a capture run mid-session needs when the close's
+    record proves the message (R20). Without the record the move stays refused.
+    """
     if computed == stored:
         return stored
     if stored == "unattributed" and computed == "owner":
         return "owner"
+    if stored == "unattributed" and computed == "governor" and proven:
+        return "governor"
     if stored == "governor" and computed == "unattributed":
         return "unattributed"
     return stored
@@ -297,14 +327,27 @@ def _rollback(conn):
         pass
 
 
-def record_prompt(conn, prompt_id, session_id, text, kind, *, at=None):
-    """The governor's record of a prompt or steer it is about to send."""
+def record_prompt(conn, prompt_id, session_id, text, kind, *, at=None,
+                  digest=None):
+    """The governor's record of a prompt or steer it is about to send.
+
+    `digest` states the prompt's own text hash for a caller that holds it and not
+    the text — the session's close reads it from the governor's record, where
+    the message's identity **is** this hash for a text-only prompt. One of the
+    two must be given; both never. A `digest` that is not a lowercase SHA-256
+    hexdigest is refused: a text hash has the form of one (R24).
+    """
     prompt = _text(prompt_id, "record_prompt", "prompt_id")
     session = _text(session_id, "record_prompt", "session_id")
     if kind not in PROMPT_KINDS:
         raise CaptureRefused(ifc.REQUEST_INVALID, "record_prompt",
                              f"kind is one of {PROMPT_KINDS}")
-    digest = text_hash(_text(text, "record_prompt", "text"))
+    if digest is not None and text is not None:
+        raise CaptureRefused(ifc.REQUEST_INVALID, "record_prompt",
+                             "a prompt is named by its text or by its digest, "
+                             "not both")
+    digest = _digest(digest, "record_prompt") if digest is not None \
+        else text_hash(_text(text, "record_prompt", "text"))
     stamp = _now(at, "record_prompt")
     already = conflict = False
     try:
@@ -342,11 +385,99 @@ def _stored_rows(conn):
             conn.execute("SELECT * FROM owner_messages")}
 
 
+def sync_prompts(conn, session_id, prompts):
+    """The governor's record makes the trace's prompt rows its output (LED-6).
+
+    `prompts` is the governor's own record for one session — one entry per
+    prompt id, `{prompt_id, text_hash, at, kind}` — read from `control.db` and
+    never from the store this writes. A row of this session that the record does
+    not name is **foreign** and removed; a row whose text, session or kind
+    differs from the record's is **overwritten** with it. Both are named in the
+    answer and neither raises: the session's own store never blocks its close
+    (R20/R24).
+    """
+    session = _text(session_id, "sync_prompts", "session_id")
+    wanted = {}
+    for one in prompts or ():
+        if not isinstance(one, dict):
+            raise CaptureRefused(ifc.REQUEST_INVALID, "sync_prompts",
+                                 "a prompt row is an object")
+        prompt = _text(one.get("prompt_id"), "sync_prompts", "prompt_id")
+        kind = one.get("kind")
+        if kind not in PROMPT_KINDS:
+            raise CaptureRefused(ifc.REQUEST_INVALID, "sync_prompts",
+                                 f"kind is one of {PROMPT_KINDS}")
+        wanted[prompt] = {"prompt_id": prompt,
+                          "session_id": session,
+                          "at": _at_stamp(one.get("at"), "sync_prompts"),
+                          "text_hash": _digest(one.get("text_hash"),
+                                               "sync_prompts", "text_hash"),
+                          "kind": kind}
+    written, overwritten, foreign = [], [], []
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            existing = {row["prompt_id"]: dict(row) for row in conn.execute(
+                "SELECT prompt_id, session_id, at, text_hash, kind FROM "
+                "governor_prompts")}
+            foreign = sorted(prompt for prompt, row in existing.items()
+                             if row["session_id"] == session
+                             and prompt not in wanted)
+            for prompt in foreign:
+                conn.execute("DELETE FROM governor_prompts WHERE prompt_id=?",
+                             (prompt,))
+                existing.pop(prompt, None)
+            for prompt, row in wanted.items():
+                old = existing.get(prompt)
+                if old is None:
+                    conn.execute(
+                        "INSERT INTO governor_prompts(prompt_id, session_id, "
+                        "at, text_hash, kind) VALUES(?, ?, ?, ?, ?)",
+                        (prompt, session, row["at"], row["text_hash"],
+                         row["kind"]))
+                    written.append(prompt)
+                elif (old["session_id"] != session
+                      or old["text_hash"] != row["text_hash"]
+                      or old["kind"] != row["kind"]
+                      or old["at"] != row["at"]):
+                    conn.execute(
+                        "UPDATE governor_prompts SET session_id=?, at=?, "
+                        "text_hash=?, kind=? WHERE prompt_id=?",
+                        (session, row["at"], row["text_hash"], row["kind"],
+                         prompt))
+                    overwritten.append(prompt)
+            conn.execute("COMMIT")
+        except BaseException:
+            _rollback(conn)
+            raise
+    except sqlite3.Error as exc:
+        raise _store_refusal("sync_prompts", exc) from None
+    return {"written": sorted(written), "overwritten": sorted(overwritten),
+            "foreign": foreign}
+
+
 def _stored_events(conn):
     return {(row["kind"], row["message_id"] or "", row["payload_hash"],
              row["ref"] or "") for row in
             conn.execute("SELECT kind, message_id, payload_hash, ref FROM "
                          "host_events")}
+
+
+def _discard_rows(conn, session, ids):
+    """The close throws the store's rows away: they are an output, not an input.
+
+    Every row of this session, and every row of any session whose id this log
+    carries, is deleted and named. A `task:` id is no exception: the close
+    rebuilds every row from the copy of the log and the governor's record
+    (LED-6 R9).
+    """
+    discarded = []
+    for message_id, row in sorted(_stored_rows(conn).items()):
+        if row["session_id"] == session or message_id in ids:
+            conn.execute("DELETE FROM owner_messages WHERE message_id=?",
+                         (message_id,))
+            discarded.append(message_id)
+    return sorted(discarded)
 
 
 def _stored_prompts(conn, session):
@@ -358,8 +489,34 @@ def _stored_prompts(conn, session):
     return out
 
 
-def capture(conn, session_id, log_path, *, owners=(), at=None, final=False):
-    """Read the log and write `owner_messages`, `turns` and `host_events`."""
+def _proven_prompts(proven):
+    """The governor's own record as `_stored_prompts`' shape: hash, seconds, readable."""
+    out = {}
+    for prompt_id, one in (proven or {}).items():
+        if not isinstance(one, dict):
+            continue
+        at = one.get("at")
+        seconds = _parse_at(at) if isinstance(at, str) and at else None
+        out[str(prompt_id)] = (one.get("text_sha256"), seconds,
+                               seconds is not None)
+    return out
+
+
+def capture(conn, session_id, log_path, *, owners=(), at=None, final=False,
+            proven=None, fresh=False):
+    """Read the log and write `owner_messages`, `turns` and `host_events`.
+
+    `proven` is the governor's own record for the session (its `control.db`
+    prompt events, `{prompt_id: {text_sha256, at}}`). A caller that holds it
+    passes it, and attribution asks it and not the trace's rows: what a prompt
+    was is the record's, and a later capture may correct an `unattributed` row to
+    `governor` on that proof (R20).
+
+    `fresh` is the close's own call: every row of the session is thrown away and
+    named (`discarded`) before the log is walked, so the rows the close leaves
+    are built from this log and the record — an attribution, an unread reason, a
+    session id or a `task:` row the store already held is never an input (R9).
+    """
     session = _text(session_id, "capture", "session_id")
     stamp = _now(at)
     second_source = set()
@@ -395,8 +552,13 @@ def capture(conn, session_id, log_path, *, owners=(), at=None, final=False):
     try:
         conn.execute("BEGIN IMMEDIATE")
         try:
-            recorded = _stored_prompts(conn, session)
-            stored = _stored_rows(conn)
+            recorded = _stored_prompts(conn, session) if proven is None \
+                else _proven_prompts(proven)
+            if fresh:
+                discarded = _discard_rows(conn, session, grouped)
+                stored = {}
+            else:
+                discarded, stored = [], _stored_rows(conn)
             known_events = _stored_events(conn)
             seq = conn.execute("SELECT COALESCE(MAX(seq), 0) FROM host_events"
                                ).fetchone()[0]
@@ -425,7 +587,8 @@ def capture(conn, session_id, log_path, *, owners=(), at=None, final=False):
                                              "reason": "text-changed",
                                              "line_hash": item.line_hash})
                         moved_from = row["attribution"]
-                        final_who = _move(moved_from, who)
+                        final_who = _move(moved_from, who,
+                                          proven is not None)
                         if final_who != moved_from:
                             conn.execute(
                                 "UPDATE owner_messages SET attribution=? "
@@ -498,6 +661,7 @@ def capture(conn, session_id, log_path, *, owners=(), at=None, final=False):
         attribution[row[0]] = row[1]
     return {"session": session, "added": added, "skipped": skipped,
             "moved": moved, "messages": len(order), "turns": turns,
+            "discarded": discarded,
             "without_id": anonymous, "host_activation": log.activations,
             "problems": problems, "late_notices": late,
             "events": conn.execute("SELECT COUNT(*) FROM host_events"

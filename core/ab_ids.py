@@ -194,44 +194,49 @@ class _Reader:
         return out
 
     def is_case(self, name: str, module: Module, seen=()) -> bool:
-        if name in seen:
+        # a cycle is a class that reaches itself; the guard is per (file, class),
+        # because one class may inherit from a class of the same name in another
+        # file (the base is the file's own, not this one's)
+        if (module.path, name) in seen:
             return False
         info = module.classes.get(name)
         if info is None:
             return False
+        here = seen + ((module.path, name),)
         for base, owner in info["bases"]:                     # type: ignore[union-attr]
             if base in CASE_BASES:
                 return True
             if owner in CASE_MODULES:
                 continue
             if owner is None and base in module.classes:
-                if self.is_case(base, module, seen + (name,)):
+                if self.is_case(base, module, here):
                     return True
                 continue
             for source, target in self.sources(base, owner, info):
                 other = self.module_of(source)
-                if self.is_case(target, other, seen + (name,)):
+                if self.is_case(target, other, here):
                     return True
                 if target in other.classes:
                     continue
         return False
 
     def methods(self, name: str, module: Module, seen=()) -> List[str]:
-        if name in seen:
+        if (module.path, name) in seen:
             return []
         info = module.classes.get(name)
         if info is None:
             return []
+        here = seen + ((module.path, name),)
         out: List[str] = []
         for base, owner in reversed(info["bases"]):           # type: ignore[union-attr]
             if owner in CASE_MODULES:
                 continue
             rows: List[str] = []
             if owner is None and base in module.classes:
-                rows = self.methods(base, module, seen + (name,))
+                rows = self.methods(base, module, here)
             else:
                 for source, target in self.sources(base, owner, info):
-                    rows = self.methods(target, self.module_of(source), seen + (name,))
+                    rows = self.methods(target, self.module_of(source), here)
             for one in rows:
                 if one not in out:
                     out.append(one)
@@ -245,22 +250,23 @@ class _Reader:
 
     def bases_modules(self, name: str, module: Module, seen=()) -> List[str]:
         """The module files the bases of one class come from, in the order met."""
-        if name in seen:
+        if (module.path, name) in seen:
             return []
         info = module.classes.get(name)
         if info is None:
             return []
+        here = seen + ((module.path, name),)
         out: List[str] = []
         for base, owner in reversed(info["bases"]):           # type: ignore[union-attr]
             if owner in CASE_MODULES:
                 continue
             rows: List[str] = []
             if owner is None and base in module.classes:
-                rows = self.bases_modules(base, module, seen + (name,))
+                rows = self.bases_modules(base, module, here)
             else:
                 for source, target in self.sources(base, owner, info):
                     rows = [source] + self.bases_modules(
-                        target, self.module_of(source), seen + (name,))
+                        target, self.module_of(source), here)
             for one in rows:
                 if one not in out:
                     out.append(one)

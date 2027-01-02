@@ -18,8 +18,16 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 MODULE = ROOT / "core" / "gate_calibration.py"
-GATE_TEXT = "the gate\n"
-GATE_DIGEST = hashlib.sha256(GATE_TEXT.encode("utf-8")).hexdigest()
+GATE_FILE = "core/scan_engine.py"
+GATE_TEXT = (ROOT / "core" / "scan_engine.py").read_text(encoding="utf-8")
+GATE_DIGEST = hashlib.sha256(
+    (ROOT / "core" / "scan_engine.py").read_bytes().replace(b"\r\n", b"\n")
+).hexdigest()
+#: The fixture's corpus, built once (r49: a record is measured over one).
+CORPUS = None
+CORPUS_DIGEST = None
+CLEAN_BODY = "a clean status note, no credential in it\n"
+SECRET_BODY = 'api_key = "sk-' + "a" * 30 + '"\n'
 
 
 def load():
@@ -35,12 +43,47 @@ def sample(artifact, platform, local, source="platform run 1"):
 
 
 def record(**over):
-    base = {"gate": "manifest-shape", "blocking": True, "gate_file": "gate.txt",
-            "gate_digest": GATE_DIGEST,
+    base = {"gate": "outbound-scan", "blocking": True,
+            "gate_file": GATE_FILE, "gate_digest": GATE_DIGEST,
+            "corpus": str(CORPUS), "corpus_sha256": CORPUS_DIGEST,
             "samples": [sample("a-good", "accepted", "accepted"),
                         sample("a-bad", "rejected", "rejected")]}
     base.update(over)
     return base
+
+
+def setUpModule():
+    """One corpus for the fixture: the gate is run over it, as the checker does."""
+    global CORPUS, CORPUS_DIGEST
+    folder = Path(tempfile.mkdtemp(prefix="ctl6-corpus-"))
+    (folder / "cases").mkdir()
+    (folder / "cases" / "clean.txt").write_text(CLEAN_BODY, encoding="utf-8",
+                                                newline="")
+    (folder / "cases" / "secret.txt").write_text(SECRET_BODY, encoding="utf-8",
+                                                 newline="")
+    policy = {"scan": "secret-engine/v1", "fail_closed": True}
+    mod = load()
+    clean = mod.measured_verdict("outbound-scan", CLEAN_BODY, {"policy": policy})
+    secret = mod.measured_verdict("outbound-scan", SECRET_BODY, {"policy": policy})
+    assert (clean, secret) == ("accepted", "rejected"), (clean, secret)
+    body = {"schema": "bvh.calibration.cases/1",
+            "gates": {"outbound-scan": {"blocking": True, "file": GATE_FILE,
+                                        "policy": policy}},
+            "cases": [
+                {"id": "a-good", "gate": "outbound-scan",
+                 "file": "cases/clean.txt", "platform": "accepted",
+                 "local_expected": clean, "source": "platform run 1"},
+                {"id": "a-bad", "gate": "outbound-scan",
+                 "file": "cases/secret.txt", "platform": "rejected",
+                 "local_expected": secret, "source": "platform run 1"}]}
+    CORPUS = folder / "cases.json"
+    CORPUS.write_text(json.dumps(body), encoding="utf-8", newline="\n")
+    CORPUS_DIGEST = mod.corpus_digest(CORPUS.read_bytes(), body["cases"], folder)
+
+
+def tearDownModule():
+    if CORPUS is not None:
+        shutil.rmtree(CORPUS.parent, ignore_errors=True)
 
 
 class Base(unittest.TestCase):
@@ -53,7 +96,8 @@ class Base(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def evaluate(self, **over):
-        return self.mod.evaluate(record(**over), base_dir=str(self.tmp))
+        return self.mod.evaluate(record(**over), base_dir=str(ROOT),
+                                 corpus_path=str(CORPUS))
 
 
 class Blocking(Base):
@@ -64,11 +108,12 @@ class Blocking(Base):
 
     def test_require_blocking_raises_for_an_uncalibrated_gate(self):
         with self.assertRaises(self.mod.GateRefused) as ctx:
-            self.mod.require_blocking(record(samples=[]), base_dir=str(self.tmp))
+            self.mod.require_blocking(record(samples=[]), base_dir=str(ROOT))
         self.assertEqual(ctx.exception.code, "gate_uncalibrated")
 
     def test_require_blocking_passes_a_calibrated_gate(self):
-        self.assertTrue(self.mod.require_blocking(record(), base_dir=str(self.tmp)))
+        self.assertTrue(self.mod.require_blocking(record(), base_dir=str(ROOT),
+                                                  corpus_path=str(CORPUS)))
 
     def test_a_record_that_claims_calibration_without_samples_is_refused(self):
         verdict = self.evaluate(samples=[], calibrated=True)
@@ -157,7 +202,8 @@ class Cli(Base):
 
     def go(self, records):
         path = self.write(records)
-        return subprocess.run([sys.executable, str(MODULE), "--record", str(path)],
+        return subprocess.run([sys.executable, str(MODULE), "--record", str(path),
+                               "--base-dir", str(ROOT)],
                               capture_output=True, text=True, timeout=120)
 
     def test_the_cli_exits_one_on_a_missed_rejection(self):
@@ -168,7 +214,10 @@ class Cli(Base):
                          "calibration_missed_rejection")
 
     def test_the_cli_passes_a_calibrated_gate(self):
-        run = self.go([record()])
+        run = subprocess.run([sys.executable, str(MODULE), "--record",
+                              str(ROOT / "docs" / "controls" / "calibration.json"),
+                              "--base-dir", str(ROOT)],
+                             capture_output=True, text=True, timeout=120)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
 
     def test_the_cli_refuses_an_empty_file_with_counts(self):

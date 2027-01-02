@@ -31,6 +31,7 @@ from _support import PKG, REPO_ROOT, import_package
 import_package()
 import launch_gate  # noqa: E402  (it puts core/ on sys.path)
 import hooks_check  # noqa: E402
+import preflight_channel  # noqa: E402
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "launch"
 LOCK = json.loads((FIXTURES / "versions.lock.json").read_text(encoding="utf-8"))
@@ -84,11 +85,18 @@ def readings_from_lock(lock):
     return out
 
 
-def write_config(folder, data):
-    """One launch.json in `folder`, with the fixture lock copied beside it."""
+def write_config(folder, data, lock=None):
+    """One launch.json in `folder`, with a lock copied beside it.
+
+    `lock` is a document or a path to one (the planted machine's own file).
+    """
     folder = Path(folder)
-    (folder / "versions.lock.json").write_text(
-        json.dumps(LOCK), encoding="utf-8")
+    target = folder / "versions.lock.json"
+    document = LOCK if lock is None else lock
+    if isinstance(document, (str, Path)):
+        target.write_bytes(Path(document).read_bytes())
+    else:
+        target.write_text(json.dumps(document), encoding="utf-8")
     document = {"schema": launch_gate.SCHEMA, "lock": "versions.lock.json",
                 "credentials": {}, "surfaces": {}}
     document.update(data)
@@ -97,7 +105,15 @@ def write_config(folder, data):
     return path
 
 
-def cli(*args, env=None):
+def planted(folder, **over):
+    """A machine the shipped command measures, and a lock that names it (r49)."""
+    root = Path(folder) / "machine"
+    env = preflight_channel.plant(root, **over)
+    lock = preflight_channel.lock(root / "versions.lock.json", env)
+    return env, lock, root
+
+
+def cli(*args, env=None, cwd=None):
     """The shipped CLI, with a controlled environment and a scratch cwd."""
     with tempfile.TemporaryDirectory(prefix="launch-cli-") as scratch:
         environment = dict(os.environ if env is None else env,
@@ -105,8 +121,8 @@ def cli(*args, env=None):
                            PYTHONIOENCODING="utf-8")
         return subprocess.run(
             [sys.executable, str(PKG / "launch_gate.py"), *args],
-            cwd=scratch, env=environment, capture_output=True, text=True,
-            timeout=120)
+            cwd=str(cwd or scratch), env=environment, capture_output=True,
+            text=True, timeout=120)
 
 
 def with_proven(what):
@@ -176,12 +192,13 @@ class Credential(unittest.TestCase):
             self.assertEqual(caught.exception.code, "credential_missing")
 
             # The shipped CLI agrees: exit 4, the code in the JSON report.
-            with tempfile.TemporaryDirectory(prefix="launch-cred-cli-") as cwd:
-                env = {key: value for key, value in os.environ.items()
-                       if key != "BVH_TEST_AGENT_KEY"}
-                done = cli("--config", str(config), "--observed",
-                           str(FIXTURES / "observed.ok.json"), "--json", env=env)
-                del cwd
+            env, lock, root = planted(tmp)
+            config = write_config(tmp, {"credentials": {
+                "agent_key": "BVH_TEST_AGENT_KEY"}}, lock=lock)
+            environ = preflight_channel.environ(env)
+            environ.pop("BVH_TEST_AGENT_KEY", None)
+            done = cli("--config", str(config), "--json",
+                       env=environ, cwd=root)
             self.assertEqual(done.returncode, launch_gate.EXIT_REFUSED,
                              done.stdout + done.stderr)
             self.assertEqual(json.loads(done.stdout)["code"], "credential_missing")
@@ -192,9 +209,14 @@ class Refusal(unittest.TestCase):
     # No docstring: see Surfaces above.
     def test_a_missing_component_is_named_and_the_exit_is_documented(self):
         with tempfile.TemporaryDirectory(prefix="launch-lock-") as tmp:
-            config = write_config(tmp, {})
-            done = cli("--config", str(config), "--observed",
-                       str(FIXTURES / "observed.mismatch.json"), "--json")
+            env, lock, root = planted(tmp)
+            config = write_config(tmp, {"lock": str(lock)})
+            body = json.loads(Path(lock).read_text(encoding="utf-8"))
+            body["components"]["superpowers"]["version"] = "99.0.0"
+            body["components"]["gitleaks"]["version"] = "99.99.99"
+            Path(lock).write_text(json.dumps(body), encoding="utf-8")
+            done = cli("--config", str(config), "--json",
+                       env=preflight_channel.environ(env), cwd=root)
             self.assertEqual(done.returncode, launch_gate.EXIT_REFUSED,
                              done.stdout + done.stderr)
             report = json.loads(done.stdout)
@@ -206,19 +228,19 @@ class Refusal(unittest.TestCase):
 
             # A lock that cannot be read refuses too — never a pass.
             config = write_config(tmp, {"lock": "absent.lock"})
-            done = cli("--config", str(config), "--observed",
-                       str(FIXTURES / "observed.ok.json"), "--json")
+            done = cli("--config", str(config), "--json",
+                       env=preflight_channel.environ(env), cwd=root)
             self.assertEqual(done.returncode, launch_gate.EXIT_REFUSED,
                              done.stdout + done.stderr)
             self.assertEqual(json.loads(done.stdout)["code"], "preflight_refused")
 
-            # The clean twin: matching readings pass, exit 0 — in a repository whose
-            # shipped hook has a proven record (22c/22e).
-            config = write_config(tmp, {})
+            # The clean twin: a machine the command measures matches, exit 0 —
+            # in a repository whose shipped hook has a proven record (22c/22e).
+            env, lock, root = planted(tmp)      # the lock the twin case mutated
+            config = write_config(tmp, {"lock": str(lock)})
             done = with_proven(lambda tree: cli(
-                "--config", str(config), "--observed",
-                str(FIXTURES / "observed.ok.json"), "--repo", str(tree),
-                "--json"))
+                "--config", str(config), "--repo", str(tree), "--json",
+                env=preflight_channel.environ(env), cwd=root))
             self.assertEqual(done.returncode, launch_gate.EXIT_OK,
                              done.stdout + done.stderr)
 
@@ -542,14 +564,20 @@ class Shipped(unittest.TestCase):
             self.assertTrue(surface["exists"], f"{name} has no producer")
 
     def test_the_shipped_command_refuses_bad_readings_in_a_proven_tree(self):
-        # SEL-a12 / O63: the shipped entry point, the readings fixture, and a
-        # tree whose shipped hook has a passing record (so the hooks check
-        # cannot answer first). The refusal must be the readings one, with
-        # every problem naming its component.
+        # SEL-a12 / O63, r49: the shipped entry point measures the machine it
+        # runs on and refuses a lock the measured components cannot meet, with
+        # every problem naming its component -- a tree whose shipped hook has a
+        # passing record, so the hooks check cannot answer first. (The name is
+        # the registry row's; the readings are no longer a caller's file.)
         with tempfile.TemporaryDirectory(prefix="launch-shipped-bad-") as tree:
-            done = cli("--config", str(PKG / "launch.json"),
-                       "--observed", str(FIXTURES / "observed.mismatch.json"),
-                       "--repo", str(proven(tree)), "--json")
+            env, lock, root = planted(tree)
+            body = json.loads(Path(lock).read_text(encoding="utf-8"))
+            for name in ("superpowers", "gitleaks"):
+                body["components"][name]["version"] = "99.0.0"
+            Path(lock).write_text(json.dumps(body), encoding="utf-8")
+            config = write_config(tree, {"lock": str(lock)})
+            done = cli("--config", str(config), "--repo", str(proven(tree)),
+                       "--json", env=preflight_channel.environ(env), cwd=root)
         self.assertEqual(done.returncode, launch_gate.EXIT_REFUSED,
                          done.stdout + done.stderr)
         report = json.loads(done.stdout)
@@ -563,16 +591,13 @@ class Shipped(unittest.TestCase):
                              "a problem does not name its component")
 
     def test_the_shipped_command_refuses_a_tree_without_a_hook_by_name(self):
-        # The other case: readings that match, and a repository with no
-        # core.hooksPath. The refusal is the hook's own, by its own code --
-        # never a silent pass and never the readings' code.
-        lock = json.loads((REPO_ROOT / "versions.lock.json")
-                          .read_text(encoding="utf-8"))
+        # The other case, r49: a machine the command measures and matches, and a
+        # repository with no core.hooksPath. The refusal is the hook's own, by
+        # its own code -- never a silent pass and never the preflight's code.
         with tempfile.TemporaryDirectory(prefix="launch-nohook-") as scratch:
             folder = Path(scratch)
-            readings = folder / "observed.json"
-            readings.write_text(json.dumps(readings_from_lock(lock)),
-                                encoding="utf-8")
+            env, lock, root = planted(folder)
+            config = write_config(folder, {"lock": str(lock)})
             plain = folder / "plain"
             plain.mkdir()
 
@@ -591,9 +616,8 @@ class Shipped(unittest.TestCase):
                 ["git", "config", "--get", "core.hooksPath"], cwd=str(plain),
                 capture_output=True, text=True, timeout=120).returncode, 1,
                 "the fixture tree has a hooks path")
-            done = cli("--config", str(PKG / "launch.json"),
-                       "--observed", str(readings), "--repo", str(plain),
-                       "--json")
+            done = cli("--config", str(config), "--repo", str(plain),
+                       "--json", env=preflight_channel.environ(env), cwd=root)
             # the same reading the gate takes, in this process: one source
             hook_code = hooks_check.check(str(plain)).code
         self.assertTrue(hook_code, "the fixture tree has a hook the check passes")

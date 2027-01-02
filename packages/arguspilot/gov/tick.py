@@ -32,7 +32,6 @@ Stdlib only, Python 3.10.
 """
 import argparse
 import ctypes
-import hashlib
 import json
 import os
 import shutil
@@ -64,9 +63,13 @@ import remote_writes  # noqa: E402
 import standing_rules  # noqa: E402
 import state_commands  # noqa: E402
 import state_schema  # noqa: E402
+import state_service  # noqa: E402
 
 INTERFACE = "Governor"
-LOCK_PREFIX = "Global\\bvh-governor-"
+#: The mutex lives in core now (`state_service.GovernorLock`), so `init_lock`,
+#: a restore and the installer take the very same one (LED-1 R24 step 1). The
+#: name stays here for the governor's own callers.
+GovernorLock = state_service.GovernorLock
 TICK_SECONDS = 30
 #: STO-4: the lane an incident is opened on when the closing session has none.
 #: It answers to no lane, so it blocks none by lane -- and the incident page
@@ -83,15 +86,17 @@ CONFIG_REQUIRED = ("db", "spool", "state", "custody", "gov", "manifest",
 FAKE_KEYS = ("fake_host", "fake_tracker", "fake_code_host")
 CONFIG_OPTIONAL = ("sessions", "policy", "page_ticket", "targets", "cap",
                    "bar", "instance_id", "host_pages", "installed", "roster",
-                   "seats", "lock", "fake_host", "fake_tracker", "fake_code_host",
+                   "seats", "lock", "lock_root",
+                   "fake_host", "fake_tracker", "fake_code_host",
                    "heartbeat_ticket", "retry",
                    "host_ttl_seconds", "backups", "backup_interval_seconds",
                    "wal_ceiling_bytes", "wal_read_bound_seconds", "project",
                    "project_sha256", "anchor_issue", "anchor_author",
-                   "planner", "repo_checkout")
-ERROR_ALREADY_EXISTS = 183
-MARKER_KEYS = ("sid", "log", "trace")
-#: A marker that cannot be read is paged after this many ticks (Z1).
+                   "planner", "repo_checkout",
+                   # AJ-1: the first tick on a copy is a rehearsal; the switch
+                   # is asked at the remote writer and the session host adapter
+                   "rehearsal")
+MARKER_KEYS = ("sid", "log", "trace")#: A marker that cannot be read is paged after this many ticks (Z1).
 MARKER_PAGE_AFTER = 5
 
 
@@ -104,56 +109,6 @@ class GovRefused(RuntimeError):
         self.detail = detail
         self.report = report
         super().__init__("%s refused (%s): %s" % (call, code, detail or ""))
-
-
-class GovernorLock:
-    """One named mutex for the life of the process, per resolved state root.
-
-    `Global\\` so a scheduled task in another logon session is excluded too; the
-    name carries a digest of the **resolved** root, so two projects on one machine
-    never refuse each other. A mutex that cannot be opened counts as held: an
-    unreadable exclusion is not an exclusion.
-    """
-
-    def __init__(self, state_root, kernel=None):
-        self.root = os.path.normcase(os.path.realpath(os.path.abspath(
-            str(state_root))))
-        digest = hashlib.sha256(self.root.encode("utf-8", "surrogatepass")
-                                ).hexdigest()[:24]
-        self.name = LOCK_PREFIX + digest
-        self._kernel = kernel
-        self._handle = None
-
-    @property
-    def held(self):
-        return self._handle is not None
-
-    def acquire(self):
-        if os.name != "nt":
-            raise GovRefused("lock", ifc.POLICY_REFUSED,
-                             "the single-instance lock is a Windows mutex")
-        if self._handle is not None:
-            return True
-        kernel = self._kernel or ctypes.WinDLL("kernel32", use_last_error=True)
-        self._kernel = kernel
-        try:
-            handle = kernel.CreateMutexW(None, False, self.name)
-        except OSError:
-            return False
-        if not handle:
-            return False
-        if ctypes.get_last_error() == ERROR_ALREADY_EXISTS:
-            kernel.CloseHandle(handle)
-            return False
-        self._handle = handle
-        return True
-
-    def release(self):
-        if self._handle is None:
-            return False
-        self._kernel.CloseHandle(self._handle)
-        self._handle = None
-        return True
 
 
 @dataclass
@@ -174,6 +129,8 @@ class TickReport:
     stops: dict = field(default_factory=dict)
     dispatch: dict = field(default_factory=dict)
     sweep: dict = field(default_factory=dict)
+    #: SES-1: the handover list's import this tick (absent, imported, or named).
+    bootstrap: dict = field(default_factory=dict)
     sessions: list = field(default_factory=list)
     asks: dict = field(default_factory=dict)
     closing: dict = field(default_factory=dict)
@@ -211,7 +168,8 @@ class TickReport:
                 ("at", "tick", "adapters", "release", "schema", "env", "spool",
                  "hold", "cap", "backup", "wal", "anchor", "dispatch",
                  "sweep", "figures", "stops",
-                 "sessions", "pages", "incidents", "turns", "standing",
+                 "bootstrap", "sessions", "pages", "incidents", "turns",
+                 "standing",
                  "closure_drift", "planner", "alarm", "conditions", "drain",
                  "moved_aside", "named", "heartbeat", "asks", "closing",
                  "staging", "elapsed_ns", "refused")}
@@ -233,7 +191,7 @@ class Governor:
     """The governor of one project: its mutex, its adapters, its one tick."""
 
     def __init__(self, config, *, at=None, adapters=None, wait=None,
-                 lock=None, kernel=None):
+                 lock=None, kernel=None, config_path=None):
         if not isinstance(config, dict):
             raise GovRefused("config", ifc.ARGUMENT_MISSING,
                              "the configuration is an object")
@@ -242,6 +200,27 @@ class Governor:
         if unknown:
             raise GovRefused("config", ifc.REQUEST_INVALID,
                              "unknown configuration key(s) %s" % unknown)
+        # LED-1 R24: the store in force is the one the release record names,
+        # and the record is the one file a switch replaces. A start given the
+        # configuration of another release reads the record, sees that it names
+        # another configuration, and refuses: the release, its configuration
+        # and its store move together, or none of them does (Y-3).
+        try:
+            in_force = state_service.authorized_record(config=config)
+            store = state_service.store_path(config=config)
+        except ifc.InterfaceRefused as exc:
+            raise GovRefused("config", exc.code, exc.detail) from None
+        if in_force is not None and in_force.get("config") and config_path:
+            given = os.path.normcase(os.path.realpath(os.path.abspath(
+                os.fspath(config_path))))
+            named = os.path.normcase(os.path.realpath(os.path.abspath(
+                in_force["config"])))
+            if given != named:
+                raise GovRefused(
+                    "start", ifc.POLICY_REFUSED,
+                    "the release record in force names the configuration %s, "
+                    "and this start was given %s: another release is in force"
+                    % (in_force["config"], config_path))
         # the fake family's stand-ins are a test means, never a shipped target's:
         # a config that names one beside another family is refused here, so no
         # real governor can be pointed at a stand-in by a key
@@ -255,7 +234,7 @@ class Governor:
                     "the fake family's key(s) %s are refused for adapters %r: a "
                     "test stand-in is not a shipped target's" % (fake, name))
         self.config = dict(config)
-        self.db = _path(config, "db", True)
+        self.db = _path({"db": str(store)}, "db", True)
         self.spool = _path(config, "spool", True)
         self.state = _path(config, "state", True)
         self.custody = _path(config, "custody", True)
@@ -269,9 +248,28 @@ class Governor:
         self.heartbeat_ticket = config.get("heartbeat_ticket")
         self.retry_config = config.get("retry") if isinstance(
             config.get("retry"), dict) else {}
-        self.targets = config.get("targets") or ()
+        # BC-1: the target's base is normalised once, here where the config's
+        # targets are loaded, so every reader after this one sees the bare
+        # branch name; a spelling no branch name can be read from refuses the
+        # configuration by name instead of being carried to the owner channel.
+        import targets as targets_module
+        try:
+            self.targets = targets_module.load_all(config.get("targets") or (),
+                                                   call="config")
+        except targets_module.TargetRefused as exc:
+            raise GovRefused("config", exc.code, exc.detail) from None
         self.cap_config = config.get("cap")
         self.policy = config.get("policy")
+        # AJ-1: the first tick a schema change runs on the copy is a rehearsal.
+        # It is the probe configuration's one switch; the two doors every act
+        # leaves through -- the remote writer (the outbound gate) and the
+        # session host adapter -- ask it, and no stage does.
+        rehearsal = config.get("rehearsal")
+        if rehearsal is not None and not isinstance(rehearsal, bool):
+            raise GovRefused("config", ifc.REQUEST_INVALID,
+                             "rehearsal is a JSON boolean, not %r"
+                             % (type(rehearsal).__name__,))
+        self.rehearsal = bool(rehearsal)
         # WIRE-D: the checkout git proves a tree from where the host states none
         self.checkout = config.get("repo_checkout")
         self.seat_table = config.get("seats")
@@ -301,7 +299,11 @@ class Governor:
         self._conditions_seen = []
         self._raw_tracker = None
         self._raw_code_host = None
-        self.lock = lock or GovernorLock(self.state, kernel=kernel)
+        #: The copy a first tick reads is not the state root in force; its
+        #: start takes a lock of its own (`lock_root`) while the installer keeps
+        #: the root's, so no second run can land in the window (Y-4).
+        self.lock_root = config.get("lock_root") or self.state
+        self.lock = lock or GovernorLock(self.lock_root, kernel=kernel)
         if not self.lock.acquire():
             raise GovRefused(
                 "start", ifc.LEASE_HELD,
@@ -396,7 +398,14 @@ class Governor:
 
     def leases(self):
         if self._leases is None:
-            self._leases = leases_module.LeaseStore(self.db, clock=self.now)
+            # the store resolves a session scope's folder against the same
+            # declared roots the class sweep and its locked move read, so a
+            # sessions root named only by the config still protects its leases
+            # (S4-O40 AE-5)
+            import sweep_classes
+            self._leases = leases_module.LeaseStore(
+                self.db, clock=self.now,
+                environ=sweep_classes.declared_environment(self))
         return self._leases
 
     def register(self):
@@ -445,7 +454,7 @@ class Governor:
         if self._gate is None:
             self._gate = outbound_gate.OutboundGate(
                 conn=self._store().connection(), lane="governor",
-                policy=self.page_policy)
+                policy=self.page_policy, rehearsal=self.rehearsal)
         return self._gate
 
     @property
@@ -561,6 +570,10 @@ class Governor:
         # RECEIPT's stages, one order -- see docs/steps/WIRE-C.md)
         import at_receipts as at_receipts_module
         report.at_receipts = at_receipts_module.stage(self, report, at=report.at)
+        # SES-1: the handover list is taken over **before** anything reads the
+        # sessions table -- the holds, the turn end and the dispatch: the row a
+        # handover created exists before a stop, a wake or a start looks for it
+        report.bootstrap = self._bootstrap(report)
         report.stops = self._stops(report)
         report.hold = self._holds(report)
         seen.extend(report.hold.pop("_conditions", []))
@@ -577,6 +590,12 @@ class Governor:
         # what the lane is told once, and a turn the scan has not seen gets no
         # wake this tick (one answer per ended turn, decided in one place)
         report.turns = self._turns(report)
+        # AUT-3#1: the owner's directive is recorded before the start decision,
+        # so this tick's dispatch names it unwritten; the next tick writes it
+        # back, marks it, and starts the ticket
+        import directive_writeback
+        report.directive_writeback = directive_writeback.stage(
+            self, report, at=report.at)
         report.dispatch = self._dispatch(comparison, report)
         report.planner = self._planner(report)
         report.alarm = self._alarm(report)
@@ -687,19 +706,38 @@ class Governor:
         return entry.get("entity", "")
 
     def _spool(self, report=None):
-        """The spool's requests; `cancel` ends a lane, `child` opens a child session."""
+        """The spool's requests; `cancel` ends a lane, `child` opens a child
+        session, and the operator's `decide-grant` / `condition-met` are the
+        register's own acts."""
         import child_sessions
+        import operator_verbs
+        import reasons as reasons_module
+        import relay_verb
         import upkeep
         commands = state_commands.StateCommands(
             self.db, self.spool, self.state, ledger=self._store(),
             register=self.register(), leases=self.leases(),
             writer=self.writer(), adapter=self.tracker, tracker=self.tracker,
             handlers={"cancel": upkeep.cancel(self, report, at=self.now()),
+                      relay_verb.VERB: relay_verb.handler(
+                          self, report, at=self.now()),
+                      relay_verb.RESOLVE: relay_verb.resolve(
+                          self, report, at=self.now()),
+                      reasons_module.WATCH_VERB: reasons_module.watch_handler(
+                          self, report, at=self.now()),
+                      operator_verbs.VERB: operator_verbs.decide_grant(
+                          self, report, at=self.now()),
+                      operator_verbs.CONDITION: operator_verbs.condition_met(
+                          self, report, at=self.now()),
                       child_sessions.VERB: child_sessions.handler(
                           self, report, at=self.now())})
         try:
             answers, named = commands.take()
-            held = list(getattr(commands, "held", ()) or ())
+            # R-3: the report is JSON, and the queue's own (sid, request) pairs
+            # become plain lists here, at the report's boundary, so a held act
+            # never kills the tick that names it
+            held = [list(one) for one in
+                    (getattr(commands, "held", ()) or ())]
         finally:
             commands.close()
         # a `child` request is opened after the spool's own transaction: the
@@ -831,15 +869,25 @@ class Governor:
 
         The record is one `turn_check` event per (session, turn); the wake is
         swept from those records, so nothing is woken twice and a kill between
-        the two loses nothing (GOV-2, GOV-3).
+        the two loses nothing (GOV-2, GOV-3). A wake written down before its
+        prompt is settled **first** (BD-3): a tick that finds one open asks the
+        host whether it landed before any turn of that lane is judged.
         """
         import dispatch
         import turns
+        ok, settled = dispatch._guarded("wake intents",
+                                        dispatch.settle_wake_intents, self,
+                                        report, at=report.at)
+        if not ok:
+            report.named.append(settled.as_dict())
+            settled = {"state": "named", "open": [], "named": []}
         ok, answer = dispatch._guarded("turns", turns.turn_end, self, report,
-                                       at=report.at)
+                                       at=report.at,
+                                       unjudged=settled.get("open") or ())
         if not ok:
             report.named.append(answer.as_dict())
-            return {"state": "named", "turns": [], "code": answer.code}
+            answer = {"state": "named", "turns": [], "code": answer.code}
+        answer["wake_intents"] = settled
         return answer
 
     def _asks(self, report):
@@ -869,7 +917,7 @@ class Governor:
                                   gate=self.gate(), page=self._bar_page(),
                                   posted=self._bar_posted(),
                                   conn=self._store().connection(),
-                                  ledger=self._ledger)
+                                  ledger=self._ledger, repository=self.repo)
             if hook is not None:
                 gov.register("bar", hook.tick)
                 call = hook.tick
@@ -916,14 +964,34 @@ class Governor:
         return posted
 
     def _sweep(self):
+        # STO-1 (S4-O40 AE-2): the restore check stands at the head of the whole
+        # sweep stage, the `.trash` deletion included: the delete is the one
+        # destructive step before `sweep_classes.run`, and it obeys the same
+        # marker as the class sweep.
+        import sweep_classes
+        gate = sweep_classes.restore_gate(self)
+        if gate is not None:
+            return {"state": "held", "code": gate.get("code"),
+                    "detail": gate.get("detail"), "removed": [],
+                    "classes": gate}
         try:
             removed = self.leases().sweep_trash(KEEP_TRASH_DAYS)
         except ifc.InterfaceRefused as exc:
-            return {"state": "refused", "code": exc.code}
+            return {"state": "held", "code": exc.code,
+                    "detail": "the lease store cannot be read"}
         except Exception as exc:               # noqa: BLE001 - one named fault
-            return {"state": "refused", "code": getattr(exc, "code", None)
+            return {"state": "held", "code": getattr(exc, "code", None)
                     or type(exc).__name__, "detail": str(exc)[:300]}
-        return {"state": "swept", "removed": list(removed or ())}
+        # STO-1 (S4-O10): the class sweep the plan asks for, over wt/, cache/,
+        # sessions/ and sandbox/ -- moved to .trash first, refusals named
+        try:
+            classes = sweep_classes.run(self)
+        except Exception as exc:               # noqa: BLE001 - named, not fatal
+            classes = {"state": "held", "code": getattr(exc, "code", None)
+                       or type(exc).__name__, "detail": str(exc)[:300],
+                       "moved": [], "kept": [], "named": [], "roots": []}
+        return {"state": "swept", "removed": list(removed or ()),
+                "classes": classes}
 
     # -- S7b-3: the hour's backup and the log's ceiling ---------------------
     def _backup(self, report):
@@ -1073,6 +1141,11 @@ class Governor:
 
     def _page_unreadable(self, code, *, at=None):
         """The store cannot be read: the raw tracker and the scan, text constant."""
+        if self.rehearsal:
+            # AJ-1: this page is the one write that goes around the gate; a
+            # rehearsal pages nothing, whatever its copy answers
+            return {"state": "refused", "code": "rehearsal",
+                    "detail": "the first tick on a copy pages nothing"}
         ticket = self.page_ticket
         if not isinstance(ticket, str) or not ticket.strip():
             return {"state": "not_configured", "code": code}
@@ -1141,6 +1214,12 @@ class Governor:
                             "cut", "code")},
                    "dispatch": report.dispatch.get("state"),
                    "sweep": report.sweep.get("state"),
+                   # SES-1: the handover list's one act (or its closed state),
+                   # with its findings: the answer is in the tick's own record
+                   "bootstrap": {key: report.bootstrap.get(key) for key in
+                                 ("state", "code", "digest", "instance",
+                                  "imported", "skipped", "rejected",
+                                  "unreadable", "named")},
                    "sessions": len(report.sessions),
                    "pages": len(report.pages),
                    "bytecode": report.env,
@@ -1340,6 +1419,23 @@ class Governor:
                 and owner_count.exact_child(folder, literal.name) is not None:
             return literal
         return named
+
+    def _bootstrap(self, report):
+        """SES-1: the handover list, taken over once, **before** the dispatch.
+
+        The file is the caller's (`state/bootstrap.json`); this method only gives
+        it the tick's one boundary, so a fault is named in the record and the
+        rest of the tick goes on.
+        """
+        import dispatch
+        import session_bootstrap
+        ok, answer = dispatch._guarded("bootstrap", session_bootstrap.stage,
+                                       self, report, at=report.at)
+        if not ok:
+            report.named.append(answer.as_dict())
+            return {"state": "named", "code": answer.code,
+                    "detail": answer.detail}
+        return answer
 
     def _sessions(self, report):
         """The session-end pair, one marker at a time (W9).
@@ -1584,14 +1680,6 @@ class Governor:
             "AND id LIKE 'closed_copy:%'", (sid,)).fetchone()
         if already is not None:
             return {"sid": sid, "state": "already_closed", "at": stamp}
-        trace = state_schema.open_trace(trace_path)
-        try:
-            owner_input.capture(trace, sid, log_path, at=stamp, final=True)
-        finally:
-            trace.close()
-        # STO-4: the scanner runs on the bytes BEFORE custody. `close_session`
-        # stages them outside custody and hands this call the staging path; a
-        # hit or a scan that could not be made leaves custody untouched.
         lane = self._session_lane(conn, sid)
         scan = {}
 
@@ -1600,11 +1688,23 @@ class Governor:
             scan.update(self._screen_copy(path, sid, lane, log_path, at=stamp))
             return scan
 
+        # R9: the copy is made first; the count's rows are built from its bytes
+        copy = owner_count.copy_to_custody(conn, sid, log_path, self.custody,
+                                           at=stamp, screen=screen)
+        trace = state_schema.open_trace(trace_path)
+        try:
+            import dispatch
+            prompts = dispatch.note_prompts_into(trace, conn, sid)
+            rebuilt = owner_input.capture(trace, sid, copy["path"], at=stamp,
+                                          final=True, fresh=True,
+                                          proven=prompts["prompts"])
+        finally:
+            trace.close()
         trace = state_schema.open_trace(trace_path)
         try:
             closed = owner_count.close_session(conn, trace, sid, log_path,
                                                self.custody, at=stamp,
-                                               screen=screen)
+                                               screen=screen, copy=copy)
         finally:
             trace.close()
         # the close names the run this session carried, so a lane made again
@@ -1614,13 +1714,18 @@ class Governor:
         body = {"sid": sid, "at": stamp, "log": log_path, "trace": trace_path,
                 "run_id": None if run is None else run["id"],
                 "comparison": closed.get("comparison", {}),
-                "copy": closed.get("copy", {})}
+                "copy": closed.get("copy", {}),
+                "discarded": rebuilt.get("discarded") or [],
+                "prompts": {key: prompts.get(key) or []
+                            for key in ("written", "overwritten", "foreign",
+                                        "skipped", "unhashed")}}
         revision = self._store().current_revision(conn, "session", sid)
         self._store().append(conn, ifc.Event(
             event_id="session_end:%s:%s" % (sid, stamp), kind="state",
             entity_type="session", entity_id=sid, at=stamp,
             payload={key: body[key] for key in
-                     ("at", "log", "trace", "comparison", "copy", "run_id")}),
+                     ("at", "log", "trace", "comparison", "copy", "run_id",
+                      "prompts", "discarded")}),
             revision)
         # the row is the pair's own mirror: the frozen schema gives a session no
         # state transition (R-S2-2), so the close is written where the row is,
@@ -1902,7 +2007,7 @@ def main(argv=None):                       # pragma: no cover - the shipped CLI
                          sort_keys=True))
         return EXIT_REFUSED
     try:
-        governor = Governor(config)
+        governor = Governor(config, config_path=args.config)
     except GovRefused as exc:
         print(json.dumps({"state": "refused", "call": exc.call,
                           "code": exc.code, "detail": exc.detail},

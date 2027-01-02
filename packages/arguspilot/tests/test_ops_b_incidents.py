@@ -145,10 +145,23 @@ class OwnerAnswer(GovCase):
         self.tick(governor)
         self._answer(governor, "CLOSE " + INCIDENT, comment_id="c-once")
         self.tick(governor)
-        # the same comment, now offering the other incident: the comment is spent
-        self._answer(governor, "CLOSE " + OTHER, comment_id="c-once")
-        self.tick(governor)
         self.assertEqual(self._open_count(), 1)
+        # the same comment read again: one line, one act, and it is spent
+        self._answer(governor, "CLOSE " + INCIDENT, comment_id="c-once")
+        again = self.tick(governor)
+        self.assertEqual(self._open_count(), 1)
+        acts = [one for one in again.owner.get("acts") or ()
+                if one.get("source") == "comment:c-once"]
+        self.assertEqual(acts, [], again.owner.get("acts"))
+        # S4-O25 (J-6): the same comment id *edited* to name the other incident
+        # is a new act, named as the edit -- never silently re-cursored
+        self._answer(governor, "CLOSE " + OTHER, comment_id="c-once")
+        edited = self.tick(governor)
+        self.assertEqual(self._open_count(), 0)
+        named = [one for one in edited.owner.get("edited") or ()
+                 if one.get("comment_id") == "c-once"]
+        self.assertEqual([one.get("code") for one in named],
+                         ["owner_comment_edited"], edited.owner.get("edited"))
 
     def test_7_a_comment_that_is_not_only_the_act_is_no_answer(self):
         governor = self._governor()

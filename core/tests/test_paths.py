@@ -432,11 +432,13 @@ class DirectWriteProbeTest(PathsEnv):
             self.assertTrue(records[channel]["method"])
 
     def test_channel_probe_never_writes_a_global_file(self):
+        # L-4: the host transports try a file of their own in their home; the
+        # rule files and the install locations are never written at all.
         self.paths.ensure_roots(role=self.paths.ROLE_OWNER)
         records = self.paths.probe_channels()
         for rec in records:
             if rec["channel"].startswith("global-") or rec["channel"] in (
-                    "tools", "pip-user-site", "npm-prefix", "claude", "kimi"):
+                    "tools", "pip-user-site", "npm-prefix"):
                 self.assertFalse(rec["write_attempted"], rec)
 
 
@@ -479,7 +481,11 @@ class WiringTest(PathsEnv):
                               "--no-global"], capture_output=True, text=True, timeout=120)
         self.assertEqual(out.returncode, 0, out.stderr)
         payload = json.loads(out.stdout)
-        self.assertEqual(len(payload), len(_WRITE_ROOT_KEYS))
+        # L-7: the payload holds the root records and the transport channels.
+        roots = [one for one in payload if "root" in one]
+        channels = {one["channel"] for one in payload if one.get("channel")}
+        self.assertEqual(len(roots), len(_WRITE_ROOT_KEYS))
+        self.assertIn("python-c", channels)
 
 
 def sysconfig_user_site():

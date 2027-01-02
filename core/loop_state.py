@@ -59,7 +59,6 @@ import state_service  # noqa: E402
 INTERFACE = "LoopState"
 MODE_FILES = "files"
 MODE_CONTROL = "control.db"
-STORE_NAME = "control.db"
 STORE_MARKER = "store.json"
 MARKER_SCHEMA = "bvh.loop-store/1"
 ANSWER_WAIT_S = 2.0
@@ -203,13 +202,13 @@ def _paths():
 
 
 def default_store_path():
-    """`<paths "state">/control.db` — the one store, the governor's."""
+    """The store in force under `paths "state"`, as `store_path` answers it."""
     module = _paths()
     if module is None:
         _refuse("open", ifc.SCHEMA_REFUSED,
                 "core/paths.py is the source of the store path and it cannot "
                 "be imported")
-    return Path(module.get("state")) / STORE_NAME
+    return state_service.store_path(module.get("state"))
 
 
 def _spool_root(db):

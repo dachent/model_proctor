@@ -1,3 +1,5 @@
+Registry numbering (a mapping line added when the registry read this file; no review word is changed): this file labels its rows one lower, so `GOV-1#4` is the registry's `GOV-1#5`; `PLN-3#4` is the registry's `PLN-3#5`.
+
 # audit-jc5 — S5 r21's four codes and three nodes, the closing parts, the named MRG parts
 
 Read at `c84a60f2` (n69), my own worktree, each cut reverted, `git status` back to `?? _read/`, both `PYTHON*` names unset, one test process at a time.

@@ -612,7 +612,10 @@ def main(argv=None):
         import adapters as adapters_module
         import ledger as ledger_module
         import outbound_gate
-        store = ledger_module.Ledger.open(str(config["db"]))
+        import state_service
+        store = ledger_module.Ledger.open(str(state_service.store_path(
+            config.get("state") if isinstance(config.get("state"), str) else None,
+            config=config)))
     except Exception as exc:                   # noqa: BLE001 - named below
         return refused("store_unreadable", "%s: %s"
                        % (type(exc).__name__, str(exc)[:200]))

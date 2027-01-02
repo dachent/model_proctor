@@ -607,11 +607,12 @@ class Scope(Base):
         self.assertEqual(one["attempt"]["state"], "approved")
         self.assertEqual(one["scope"]["ticket"], "DEMO-1")
 
-    def test_no_ruling_is_not_judged(self):
-        # the ticket has no owner scope ruling: nothing is ruled, nothing refused
+    def test_no_ruling_is_refused(self):
+        # J-4: the ticket has no owner scope ruling, so no path is ruled; the
+        # bar refuses by that name instead of judging the diff with no scope
         one = self.answer(self.tick_scope(("vendor/lib.py", "src.py")))
-        self.assertTrue(one["approved"], one)
-        self.assertNotIn("scope", one)
+        self.assertIn("scope_ruling_missing", one["codes"], one)
+        self.assertFalse(one["approved"], one)
 
 
 class Missing(Base):

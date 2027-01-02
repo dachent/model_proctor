@@ -100,7 +100,11 @@ ENTRY_FIELDS = ("id", "requirement", "owner_step", "module", "state",
                 "entry_point", "seed", "twin", "acceptance_test")
 SEED_FIELDS = ("files", "files_bytes", "files_from", "files_from_digest",
                "dirs", "git_init", "args", "paths", "expect_exit",
-               "expect_code", "expect_text")
+               "expect_code", "expect_text", "measured")
+#: The one thing the plant step can measure, and write into the seed's tree
+#: (r49): a versions lock naming what this machine states, so a clean twin of a
+#: command that measures needs no reading typed by hand. Nothing else is offered.
+MEASURED_KINDS = ("observed_lock",)
 ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9-]{2,63}$")
 TEST_PATTERN = re.compile(r"^(?P<path>[^:]+\.py)::(?P<cls>[A-Za-z_][\w.]*)::"
                           r"(?P<method>test_[A-Za-z0-9_]+)$")
@@ -391,6 +395,25 @@ def _seed_problems(entry_id, spec, label, root=None, require_expectation=True,
     for name, source in (spec.get("files_from") or {}).items():
         problems.extend(_files_from_problems(entry_id, spec, label, root,
                                              name, source))
+    if "measured" in spec:
+        rows = spec["measured"]
+        if not isinstance(rows, dict) or not rows or not all(
+                isinstance(key, str) and key and "/" not in key
+                and "\\" not in key and isinstance(value, str)
+                and value in MEASURED_KINDS
+                for key, value in rows.items()):
+            problems.append({"id": entry_id, "code": "control_registry_shape",
+                             "detail": f"{label}.measured maps a file name to "
+                                       f"one of {list(MEASURED_KINDS)}"})
+        # a file the measured step names may also be seeded by `files`: the plant
+        # step replaces its `components` and keeps every other key (a lock's pins
+        # table, r49); no other key may write the name
+        from_files = set(spec.get("files_from") or ())
+        both = sorted(set(rows or ()) & from_files)
+        if both:
+            problems.append({"id": entry_id, "code": "control_registry_shape",
+                             "detail": f"{label}.measured writes {both}, which "
+                                       f"another key already writes"})
     if "args" in spec and (not isinstance(spec["args"], list)
                            or not all(isinstance(item, str) for item in spec["args"])):
         problems.append({"id": entry_id, "code": "control_registry_shape",

@@ -102,6 +102,30 @@ REVIEWED_IDS = ["%s#1" % one for one in (
                         "LED-1#5", "LED-6#6"]
 
 
+def quote_row(pid):
+    """(words, row) of the fixture review's own row for one part id (F-01)."""
+    line = 3 + REVIEWED_IDS.index(pid)
+    return ("| part %s | the lock check | `core/tests/test_part.py:1` "
+            "`if found:` -> `if False:` | `FAILED` | **PROVEN** |" % pid,
+            "the row at R-152.md:%d" % line)
+
+
+def named(entries):
+    """Give every fixture part its own whole row of the fixture review."""
+    for at_id, entry in entries.items():
+        parts = entry.get("parts") if isinstance(entry, dict) else None
+        for index, part in enumerate(parts or [], 1):
+            cb = part.get("checked_by") if isinstance(part, dict) else None
+            if not isinstance(cb, dict) or not cb.get("row"):
+                continue
+            if cb.get("review") not in ("R-152", "R-152.md"):
+                continue
+            pid = "%s#%d" % (at_id, index)
+            if pid in REVIEWED_IDS:
+                cb["words"], cb["row"] = quote_row(pid)
+    return entries
+
+
 def part(text, test=None, remaining=None, checked=False, checked_by=None,
          review="R-152"):
     out = {"text": text}
@@ -165,9 +189,10 @@ class _Temp(unittest.TestCase):
         self.index = self.json("index.json", self.index_for(PLAN))
         reviews = self.tmp / "reviews"
         reviews.mkdir()
-        (reviews / "R-152.md").write_text(
-            " ".join(REVIEWED_IDS) + chr(10)
-            + "the lock check was reviewed" + chr(10), encoding="utf-8")
+        body = ["| part | text | cut | result | verdict |", "|---|---|---|---|---|"]
+        body += [quote_row(pid)[0] for pid in REVIEWED_IDS]
+        (reviews / "R-152.md").write_text(chr(10).join(body) + chr(10),
+                                          encoding="utf-8")
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
@@ -178,6 +203,8 @@ class _Temp(unittest.TestCase):
         return path
 
     def json(self, name, data):
+        if isinstance(data, dict) and isinstance(data.get("entries"), dict):
+            named(data["entries"])
         return self.write(name, json.dumps(data))
 
     def index_for(self, plan_text):
@@ -851,18 +878,29 @@ class PartStates(_Temp):
         self.assertEqual(report.covered, 1)
 
     def test_a_review_file_beside_the_registry_names_the_reader(self):
-        """S11f-A: the second readers' own files are the reviews; a row is named."""
+        """S11f-A: the second readers' own files are the reviews.
+
+        n111 A4: a `second-*.md` record is ALWAYS a reading -- nobody ran it --
+        so the record names the part and the report prints it `read, not cut`.
+        """
         ref = "sample/test_part.py::Half"
         digest = tr.test_source_hash(ref, self.tmp)
+        record = ("- part: CLO-1#1" + chr(10)
+                  + "- cut: `core/tests/test_part.py:1` `a` -> `b`" + chr(10)
+                  + "- verdict: AGREE, the node reds")
         (self.tmp / "reviews" / "second-abde.md").write_text(
-            "second reader" + chr(10) + "- part: CLO-1#1" + chr(10)
-            + "the lock check was reviewed" + chr(10), encoding="utf-8")
+            "## Reading of CLO-1#1" + chr(10) + chr(10) + record + chr(10),
+            encoding="utf-8")
         row, report = self.state(part(
             "close-at-own-merge", test=ref,
-            checked_by={"review": "second-abde.md", "row": "row 1",
-                        "words": "the lock check was reviewed",
+            checked_by={"review": "second-abde.md",
+                        "row": "the record at second-abde.md:3",
+                        "words": record,
                         "test_hash": digest}))
-        self.assertEqual(row.state, "covered", report.summary())
+        self.assertEqual(row.state, "named", report.summary())
+        self.assertEqual(len(report.readings), 1, report.notes)
+        self.assertTrue(any("nobody ran it" in note for note in report.notes),
+                        report.notes)
 
     def test_a_review_without_its_row_is_named_not_checked(self):
         ref = "sample/test_part.py::Half"
@@ -1010,9 +1048,7 @@ class WholePath(_Temp):
         self.index = self.json("i-full.json", self.index_for(text))
         reviews = self.tmp / "reviews"
         reviews.mkdir(exist_ok=True)
-        (reviews / "R-152.md").write_text(
-            "CLO-1#1" + chr(10) + "the lock check was reviewed" + chr(10),
-            encoding="utf-8")
+        # the fixture review (its own whole rows) stands as _Temp wrote it
 
     def registry_for(self, ref, name="r-full.json"):
         digest = tr.test_source_hash(ref, self.root)

@@ -58,6 +58,7 @@ import grant_register  # noqa: E402
 import interfaces as ifc  # noqa: E402
 import ledger as ledger_module  # noqa: E402
 import rule_register  # noqa: E402
+import state_service  # noqa: E402
 
 INTERFACE = "Ask"
 CONTROLS = ("ctl-s9-ask-blocker-alone",)
@@ -285,10 +286,25 @@ def _owner_shell(config):
     return None
 
 
+def _store_in_force(state_root, config_path=None):
+    """The one answer to "which store is in force"; a broken record refuses.
+
+    After a schema change the store is a file beside the default one and the
+    record names it (LED-1 R24); a reader that names `control.db` itself reads
+    the old store -- AJ-2.
+    """
+    try:
+        return state_service.store_path(state_root, config=config_path)
+    except ifc.InterfaceRefused as exc:
+        raise AskRefused("context", exc.code,
+                         "the store in force cannot be read: %s: %s"
+                         % (exc.code, exc.detail)) from None
+
+
 def stores_context(state_root, config_path=None, repo=None, at=None, db_path=None):
     """Read the ask's facts from the stores; an unreadable store is no ask."""
     root = Path(state_root)
-    db = Path(db_path) if db_path else root / "control.db"
+    db = Path(db_path) if db_path else _store_in_force(root, config_path)
     if not db.is_file():
         raise AskRefused("context", "store_unreadable",
                          "%s: the store is not there; no ask is rendered"

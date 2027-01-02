@@ -1,3 +1,5 @@
+Registry numbering (a mapping line added when the registry read this file; no review word is changed): this file labels its rows one lower, so `AUT-1#4` is the registry's `AUT-1#5`; `CFG-2#0` is the registry's `CFG-2#1`; `CTL-1#5` is the registry's `CTL-1#6`; `CTL-1#7` is the registry's `CTL-1#8`; `CTL-5#0` is the registry's `CTL-5#1`; `CTL-5#5` is the registry's `CTL-5#6`; `CTL-6#1` is the registry's `CTL-6#2`; `MRG-3#1` is the registry's `MRG-3#2`; `OPS-1#1` is the registry's `OPS-1#2`; `RUN-3#0` is the registry's `RUN-3#1`.
+
 # audit-jc3 — the named parts read again at origin/step/S3-train11 (46507ee6), second half
 
 Counts: **73 parts** carried no `checked_by` at this head; J-a's 21 (GOV-6 ×5, STO-2 ×8, AB-1 ×2, CLO ×4, COU-3 ×1, AUT-7 ×1) are his, leaving **52 non-J-a parts**, which is what this report covers — 29 with at least one node, 23 with none (the lead's r39 lists five of them to orient: CTL-4, CTL-5, CTL-1, CTL-6, PUB-1a — the registry note "PUB-1a#2" names a part that does not exist: PUB-1a has #0 and #1 only, both read below).

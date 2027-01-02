@@ -13,16 +13,18 @@
         "{repo}/packages/arguspilot/launch_gate.py",
         "--config",
         "{tree}/launch.json",
-        "--observed",
-        "{tree}/observed.json",
         "--json"
       ],
       "seed": {
         "files": {
           "launch.json": "{\n  \"schema\": \"bvh.launch/1\",\n  \"lock\": \"versions.lock.json\",\n  \"credentials\": {},\n  \"surfaces\": {}\n}\n",
           "versions.lock.json": "{\n  \"schema\": \"bvh.versions/v1\",\n  \"components\": {\n    \"kimi_code\": {\"version\": \"2.10.1\", \"licence\": \"proprietary\"},\n    \"superpowers\": {\"version\": \"7.0.1\", \"licence\": \"MIT\"},\n    \"gitleaks\": {\"version\": \"8.28.0\", \"licence\": \"MIT\", \"sha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\n    \"python\": {\"version\": \"3.10\", \"licence\": \"PSF-2.0\"}\n  }\n}\n",
-          "observed.json": "{\n  \"kimi_code\": {\"version\": \"2.10.1\", \"sha256\": null},\n  \"superpowers\": {\"error\": \"the plugin manifest is unreadable: OSError\"},\n  \"gitleaks\": {\"version\": \"8.29.0\", \"sha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\n  \"python\": {\"version\": \"3.10.7\", \"sha256\": null}\n}\n",
           ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n"
+        },
+        "paths": {
+          "kimi_home": "machine/kimi",
+          "skills": "machine/skills",
+          "tools": "machine/tools"
         },
         "expect_exit": 4,
         "expect_code": "preflight_refused",
@@ -41,9 +43,12 @@
       "twin": {
         "files": {
           "launch.json": "{\n  \"schema\": \"bvh.launch/1\",\n  \"lock\": \"versions.lock.json\",\n  \"credentials\": {},\n  \"surfaces\": {}\n}\n",
-          "versions.lock.json": "{\n  \"schema\": \"bvh.versions/v1\",\n  \"components\": {\n    \"kimi_code\": {\"version\": \"2.10.1\", \"licence\": \"proprietary\"},\n    \"superpowers\": {\"version\": \"7.0.1\", \"licence\": \"MIT\"},\n    \"gitleaks\": {\"version\": \"8.28.0\", \"licence\": \"MIT\", \"sha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\n    \"python\": {\"version\": \"3.10\", \"licence\": \"PSF-2.0\"}\n  }\n}\n",
-          "observed.json": "{\n  \"kimi_code\": {\"version\": \"2.10.1\", \"sha256\": null},\n  \"superpowers\": {\"version\": \"7.0.1\", \"sha256\": null},\n  \"gitleaks\": {\"version\": \"8.28.0\", \"sha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\n  \"python\": {\"version\": \"3.10.7\", \"sha256\": null}\n}\n",
           ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n"
+        },
+        "paths": {
+          "kimi_home": "machine/kimi",
+          "skills": "machine/skills",
+          "tools": "machine/tools"
         },
         "expect_exit": 0,
         "git_init": true,
@@ -56,6 +61,9 @@
           ".githooks/pre-push": "38674985a78049f38b0f97c68e0dcfeede4838da7c07e307d1b5e195e4bc4379",
           "core/hooks_check.py": "5709bb287aa3cb48025fd0598fc986510c9e87d2d8a297a444184bdb3a226684",
           "core/scan_engine.py": "eb44486c8e7121ee47bc72eedf205ae70004a0203c4cf2047319788b650e728b"
+        },
+        "measured": {
+          "versions.lock.json": "observed_lock"
         }
       },
       "acceptance_test": "packages/arguspilot/tests/test_launch_gate.py::Refusal::test_a_missing_component_is_named_and_the_exit_is_documented",
@@ -72,16 +80,17 @@
         "{repo}/packages/arguspilot/launch_gate.py",
         "--config",
         "{tree}/launch.json",
-        "--observed",
-        "{tree}/observed.json",
         "--json"
       ],
       "seed": {
         "files": {
           "launch.json": "{\n  \"schema\": \"bvh.launch/1\",\n  \"lock\": \"versions.lock.json\",\n  \"credentials\": {},\n  \"surfaces\": {\n    \"runner\": {\"enabled\": true, \"producer\": \"producer.py\"}\n  }\n}\n",
-          "versions.lock.json": "{\n  \"schema\": \"bvh.versions/v1\",\n  \"components\": {\n    \"kimi_code\": {\"version\": \"2.10.1\", \"licence\": \"proprietary\"},\n    \"superpowers\": {\"version\": \"7.0.1\", \"licence\": \"MIT\"},\n    \"gitleaks\": {\"version\": \"8.28.0\", \"licence\": \"MIT\", \"sha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\n    \"python\": {\"version\": \"3.10\", \"licence\": \"PSF-2.0\"}\n  }\n}\n",
-          "observed.json": "{\n  \"kimi_code\": {\"version\": \"2.10.1\", \"sha256\": null},\n  \"superpowers\": {\"version\": \"7.0.1\", \"sha256\": null},\n  \"gitleaks\": {\"version\": \"8.28.0\", \"sha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\n  \"python\": {\"version\": \"3.10.7\", \"sha256\": null}\n}\n",
           ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n"
+        },
+        "paths": {
+          "kimi_home": "machine/kimi",
+          "skills": "machine/skills",
+          "tools": "machine/tools"
         },
         "expect_exit": 4,
         "expect_code": "surface_without_producer",
@@ -95,15 +104,21 @@
           ".githooks/pre-push": "38674985a78049f38b0f97c68e0dcfeede4838da7c07e307d1b5e195e4bc4379",
           "core/hooks_check.py": "5709bb287aa3cb48025fd0598fc986510c9e87d2d8a297a444184bdb3a226684",
           "core/scan_engine.py": "eb44486c8e7121ee47bc72eedf205ae70004a0203c4cf2047319788b650e728b"
+        },
+        "measured": {
+          "versions.lock.json": "observed_lock"
         }
       },
       "twin": {
         "files": {
           "launch.json": "{\n  \"schema\": \"bvh.launch/1\",\n  \"lock\": \"versions.lock.json\",\n  \"credentials\": {},\n  \"surfaces\": {\n    \"runner\": {\"enabled\": true, \"producer\": \"producer.py\"}\n  }\n}\n",
           "producer.py": "# the surface's producer\n",
-          "versions.lock.json": "{\n  \"schema\": \"bvh.versions/v1\",\n  \"components\": {\n    \"kimi_code\": {\"version\": \"2.10.1\", \"licence\": \"proprietary\"},\n    \"superpowers\": {\"version\": \"7.0.1\", \"licence\": \"MIT\"},\n    \"gitleaks\": {\"version\": \"8.28.0\", \"licence\": \"MIT\", \"sha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\n    \"python\": {\"version\": \"3.10\", \"licence\": \"PSF-2.0\"}\n  }\n}\n",
-          "observed.json": "{\n  \"kimi_code\": {\"version\": \"2.10.1\", \"sha256\": null},\n  \"superpowers\": {\"version\": \"7.0.1\", \"sha256\": null},\n  \"gitleaks\": {\"version\": \"8.28.0\", \"sha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\n  \"python\": {\"version\": \"3.10.7\", \"sha256\": null}\n}\n",
           ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n"
+        },
+        "paths": {
+          "kimi_home": "machine/kimi",
+          "skills": "machine/skills",
+          "tools": "machine/tools"
         },
         "expect_exit": 0,
         "git_init": true,
@@ -116,6 +131,9 @@
           ".githooks/pre-push": "38674985a78049f38b0f97c68e0dcfeede4838da7c07e307d1b5e195e4bc4379",
           "core/hooks_check.py": "5709bb287aa3cb48025fd0598fc986510c9e87d2d8a297a444184bdb3a226684",
           "core/scan_engine.py": "eb44486c8e7121ee47bc72eedf205ae70004a0203c4cf2047319788b650e728b"
+        },
+        "measured": {
+          "versions.lock.json": "observed_lock"
         }
       },
       "acceptance_test": "packages/arguspilot/tests/test_launch_gate.py::Surfaces::test_an_enabled_surface_without_a_producer_refuses",

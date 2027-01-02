@@ -221,9 +221,43 @@ class Harness:
         return body
 
     def environ(self):
-        """The run's environment: this fixture's skills root, and nothing of the login."""
-        return dict(os.environ, PYTHONIOENCODING="utf-8",
-                    BVH_PATH_SKILLS=str(self.skills_root))
+        """The run's environment: this fixture's skills root, and nothing of the login.
+
+        r49: the shipped command measures this machine, so the fixture plants one
+        (`machine`) and moves the roots `core/paths.py` reads (`BVH_PATH_*`).
+        """
+        return dict(os.environ, PYTHONIOENCODING="utf-8", **self.machine())
+
+    def machine(self):
+        """The planted machine under `root`: a tool, a host instance, a manifest.
+
+        `tools/gitleaks.exe` is a copy of this machine's real `git.exe` (it answers
+        `<tool> version` with a version, whatever the cwd); the Kimi instance file
+        and the plugin manifest (under this fixture's own skills root) are read as
+        they are. Nothing is handed to the command as a reading.
+        """
+        if getattr(self, "_machine", None) is None:
+            import preflight_channel
+            self._machine = preflight_channel.plant(
+                self.root / "machine", skills=self.skills_root)
+        return self._machine
+
+    def planted_lock(self):
+        """The repository's lock with this fixture's pins and the planted machine."""
+        target = self.root / "planted.lock.json"
+        if not target.exists():
+            import preflight_channel
+            lock = json.loads(self.lock_with(LOCK_FILE).read_text(encoding="utf-8"))
+            seen = preflight_channel.observed(self.environ())
+            licences = {"kimi_code": "proprietary", "superpowers": "MIT",
+                        "gitleaks": "MIT", "python": "PSF-2.0"}
+            for name in licences:
+                lock["components"][name] = {"version": seen[name]["version"],
+                                            "licence": licences[name],
+                                            "sha256": None}
+            target.write_text(json.dumps(lock, indent=2, sort_keys=True),
+                              encoding="utf-8", newline="\n")
+        return target
 
     def pins_table(self):
         """The fixture's invented skills tree as a lock's pin table.
@@ -303,8 +337,7 @@ class Harness:
         return ["start", "--kind", kind, "--owner", owner,
                 "--ttl-seconds", ttl,
                 "--db", str(db or self.db), "--tree", str(tree or self.tree),
-                "--lock", str(self.pinned_lock()),
-                "--observed", str(self.observed()), "--json", *extra, "--",
+                "--lock", str(self.planted_lock()), "--json", *extra, "--",
                 *child]
 
     def settings(self, **overrides):
@@ -506,6 +539,100 @@ class Pins(unittest.TestCase):
             self.assertTrue(same_path(marker.get("kimi_code_home"),
                                       work.root / "out" / "home"), marker)
 
+    def test_the_child_sees_only_its_own_seeded_home(self):
+        """RUN-4#1: a real child in a home the launcher made, from inside.
+
+        What it sees: its own `KIMI_CODE_HOME`, holding exactly the skills the
+        run's pins seed, with the record beside them. What it must not see: a
+        skill of the caller's own Kimi home, which is not this home.
+        """
+        with _temp(prefix="lease-pins-see-") as tmp:
+            work = Harness(tmp)
+            work.ready()          # the probe is not the bound; the child is
+            (work.root / "brief.txt").write_text(TEXT, encoding="utf-8")
+            env = work.environ()
+            # the caller's own home is invented here: nothing of the login's is
+            # read or written by a test (it was the real %USERPROFILE% before)
+            caller_home = work.root / "caller-home"
+            env["HOME"] = str(caller_home)
+            env["USERPROFILE"] = str(caller_home)
+            decoy_home = caller_home
+            decoy = decoy_home / ".kimi-code" / "skills" / "a-decoy-skill"
+            decoy.mkdir(parents=True, exist_ok=True)
+            (decoy / "SKILL.md").write_text("# decoy\n", encoding="utf-8")
+            run = work.cli(work.start_args(
+                extra=["--out", "out", "--brief-file", "brief.txt",
+                       "--session-id", "s-1", "--output", "report.json",
+                       "--limit", "timeout_s=60"],
+                child=work.child() + ["{brief}"]), cwd=work.root, environ=env)
+            out, err = run.communicate(timeout=180)
+            self.assertEqual(run.returncode, 0, out + err)
+            payload = json.loads(out)
+            home = payload.get("child_home") or {}
+            self.assertEqual(home.get("state"), "seeded", home)
+            marker = work.marker()
+            path = Path(marker.get("kimi_code_home") or "")
+            self.assertTrue(same_path(path, work.root / "out" / "home"), marker)
+            record = json.loads((path / "skills.pins.json").read_text(
+                encoding="utf-8"))
+            pinned = sorted(record.get("skills") or ())
+            self.assertTrue(pinned, record)
+            # what it sees: exactly the run's pins, and their record beside them
+            self.assertEqual(marker.get("home_skills"), pinned, marker)
+            self.assertIn("skills.pins.json", marker.get("home_entries") or ())
+            # what it must not see: the caller's own skill
+            self.assertNotIn("a-decoy-skill", marker.get("home_skills") or ())
+            self.assertFalse((path / "skills" / "a-decoy-skill").exists())
+            self.assertTrue(same_path(decoy, decoy_home / ".kimi-code"
+                                      / "skills" / "a-decoy-skill"))
+
+    def test_the_caller_home_still_reaches_the_child(self):
+        """RUN-4#1's open half, pinned as it is: HOME is the caller's, not the child's.
+
+        The child's own home is `KIMI_CODE_HOME` — its skills, its record, inside
+        the run's folder. But `run_lease._child_environment` copies the caller's
+        environment and sets only that one name: `HOME` and `USERPROFILE` stay the
+        caller's, so a skill, a config or a credential profile under the caller's
+        `~/.kimi-code` is reachable from the child through the ordinary home.
+        This node states today's truth (the audit's open finding): closing it
+        makes this node red, and the repair comes with it, never silently.
+        """
+        with _temp(prefix="lease-pins-caller-") as tmp:
+            work = Harness(tmp)
+            work.ready()          # the probe is not the bound; the child is
+            (work.root / "brief.txt").write_text(TEXT, encoding="utf-8")
+            caller_home = work.root / "caller-home"
+            decoy = caller_home / ".kimi-code" / "skills" / "a-decoy-skill"
+            decoy.mkdir(parents=True, exist_ok=True)
+            (decoy / "SKILL.md").write_text("# decoy\n", encoding="utf-8")
+            env = work.environ()
+            env["HOME"] = str(caller_home)
+            env["USERPROFILE"] = str(caller_home)
+            run = work.cli(work.start_args(
+                extra=["--out", "out", "--brief-file", "brief.txt",
+                       "--session-id", "s-1", "--output", "report.json",
+                       "--limit", "timeout_s=60"],
+                child=work.child() + ["{brief}"]), cwd=work.root, environ=env)
+            out, err = run.communicate(timeout=180)
+            self.assertEqual(run.returncode, 0, out + err)
+            marker = work.marker()
+            self.assertTrue(marker, "the child ran")
+            # what it is given: a home of its own, inside the run's folder
+            self.assertTrue(same_path(marker.get("kimi_code_home"),
+                                      work.root / "out" / "home"), marker)
+            # and what it still sees: the caller's home, verbatim, in HOME
+            self.assertTrue(same_path(marker["env"].get("HOME"), caller_home),
+                            marker["env"])
+            self.assertTrue(same_path(marker["env"].get("USERPROFILE"),
+                                      caller_home), marker["env"])
+            # the rest of the caller's homes are copied verbatim too (the audit's
+            # list): APPDATA, LOCALAPPDATA and XDG_CONFIG_HOME
+            for name in ("APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME"):
+                self.assertEqual(marker["env"].get(name), env.get(name), name)
+            self.assertTrue(marker.get("caller_decoy_seen"),
+                            "the caller's ~/.kimi-code is reachable through "
+                            "HOME (RUN-4#1, open): %r" % (marker,))
+
     def test_a_source_that_is_not_there_refuses_the_run(self):
         """RUN-4 has no exception: no pinned source, no child.
 
@@ -516,6 +643,13 @@ class Pins(unittest.TestCase):
             work = Harness(tmp)
             env = work.environ()
             env["BVH_PATH_SKILLS"] = str(work.root / "no-kimi-here" / "skills")
+            # the preflight reads the plugin manifest, not the skills: the run
+            # still has no pinned source beside it (r49: the command measures)
+            manifest = (work.root / "no-kimi-here" / "plugins" / "managed"
+                        / "superpowers")
+            manifest.mkdir(parents=True, exist_ok=True)
+            (manifest / "package.json").write_text('{"version": "7.0.1"}',
+                                                   encoding="utf-8")
             run = work.cli(work.start_args(child=work.child()), environ=env)
             out, err = run.communicate(timeout=180)
             self.assertEqual(run.returncode, run_lease.EXIT_REFUSED, out + err)
@@ -1383,8 +1517,7 @@ class Refusals(unittest.TestCase):
             work = Harness(tmp)
             run = work.cli(["start", "--kind", "suite", "--owner", "lane-a",
                             "--db", str(work.db), "--tree", str(work.tree),
-                            "--observed", str(work.observed()), "--json", "--",
-                            *work.child()])
+                            "--json", "--", *work.child()])
             out, err = run.communicate(timeout=180)
             self.assertEqual(run.returncode, run_lease.EXIT_REFUSED, out + err)
             self.assertEqual(json.loads(out)["code"], "ttl_required")
@@ -1456,7 +1589,7 @@ class Refusals(unittest.TestCase):
             self.assertEqual(caught.exception.code, "store_not_named")
             self.assertFalse(caught.exception.started)
 
-    def test_a_bad_config_or_readings_file_is_typed_with_json(self):
+    def test_a_bad_config_is_typed_with_json_and_no_reading_option_exists(self):
         with _temp(prefix="lease-config-") as tmp:
             work = Harness(tmp)
             half = work.root / "half.json"
@@ -1464,31 +1597,30 @@ class Refusals(unittest.TestCase):
             cases = [
                 ("bad-config", work.start_args(extra=["--config", str(half)],
                                                child=work.child()), None),
-                ("absent-observed", ["start", "--kind", "suite", "--owner", "a",
-                                     "--ttl-seconds", "60", "--db", str(work.db),
-                                     "--tree", str(work.tree), "--observed",
-                                     str(work.root / "absent.json"), "--json", "--",
-                                     *work.child()], "observed_unreadable"),
-                ("list-observed", ["start", "--kind", "suite", "--owner", "a",
-                                   "--ttl-seconds", "60", "--db", str(work.db),
-                                   "--tree", str(work.tree), "--observed",
-                                   str(work.root / "list.json"), "--json", "--",
-                                   *work.child()], "observed_unreadable"),
+                # r49: the readings are the function's, never a command option
+                ("no-reading-option",
+                 ["start", "--kind", "suite", "--owner", "a",
+                  "--ttl-seconds", "60", "--db", str(work.db),
+                  "--tree", str(work.tree), "--observed",
+                  str(work.root / "list.json"), "--json", "--",
+                  *work.child()], "usage"),
             ]
             (work.root / "list.json").write_text("[]", encoding="utf-8")
             for label, args, expected in cases:
                 with self.subTest(case=label):
                     run = work.cli(args)
                     out, err = run.communicate(timeout=180)
+                    if expected == "usage":
+                        self.assertEqual(run.returncode, 2, out + err)
+                        self.assertIn("--observed", err)
+                        self.assertFalse((work.tree / "marker.json").exists())
+                        continue
                     self.assertEqual(run.returncode, run_lease.EXIT_REFUSED,
                                      out + err)
                     self.assertNotIn("Traceback", out + err)
                     payload = json.loads(out)
                     self.assertFalse(payload["started"])
-                    if expected:
-                        self.assertEqual(payload["code"], expected)
-                    else:
-                        self.assertEqual(payload["code"], "launch_config_refused")
+                    self.assertEqual(payload["code"], "launch_config_refused")
                     self.assertFalse((work.tree / "marker.json").exists())
 
     def test_a_brief_that_is_not_named_or_that_rides_in_argv_is_refused(self):

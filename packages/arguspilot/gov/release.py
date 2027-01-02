@@ -144,6 +144,10 @@ def check_manifest(body, path="the manifest"):
                              % (path, body["schema"], SCHEMA))
     _text(body["revision"], "read_manifest", "the revision")
     _text(body["installed_at"], "read_manifest", "installed_at")
+    if "revision_name" in body:
+        # r41: free words beside the sha; optional, so an old manifest reads as
+        # it did. It is never a decision -- the sha is the one authority.
+        _text(body["revision_name"], "read_manifest", "revision_name")
     _text(body["source"], "read_manifest", "source")
     files = body["files"]
     if not isinstance(files, dict) or not files:

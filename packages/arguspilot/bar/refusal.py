@@ -121,6 +121,9 @@ MEANINGS = {
     "rule_unread": ("rule", "the repo's approval rule could not be read; no "
                             "count is assumed in its place"),
     "base_moved": ("rule", "the base moved and this head no longer contains it"),
+    "bases_unread": ("read", "the write was given no declared bases: the pull "
+                             "request's own base cannot be judged, so no grant "
+                             "is spent and nothing is sent"),
     "head_moved": ("rule", "the head moved between the read and the approval"),
     "tree_not_tested": ("rule", "the tree the merge would make is not the tree "
                                 "that was evaluated (MRG-3)"),
@@ -146,12 +149,22 @@ MEANINGS = {
                                     "ordered: the owner is asked"),
     "scope_withdrawn": ("rule", "the newest scope act of the ticket withdraws "
                                 "its scope and names no new one"),
+    "scope_ruling_missing": ("rule", "the ticket has no owner scope ruling, so "
+                                     "no path is ruled: the diff is refused, "
+                                     "never judged with no scope"),
+    "scope_ticket_missing": ("rule", "the head's texts name no ticket of the "
+                                     "project and its branch names no lane of "
+                                     "it: no scope can be ruled, so the pull "
+                                     "request is refused, never skipped"),
     "scope_register_unread": ("read", "the ruling register cannot be read, so no "
                                       "scope is ruled: refused, never 'none'"),
     "scope_refused": ("rule", "the ticket's own scope rule refused at dispatch"),
     "receipt_missing": ("rule", "an acceptance receipt the bar requires is "
                                 "absent or does not validate"),
     "grant_expired": ("rule", "the approval relied on a grant that has expired"),
+    "grant_consumed": ("rule", "the exception grant was spent by another act"),
+    "grant_unread": ("read", "the exception grant could not be read or spent, "
+                             "so no exception is taken"),
     "skip_ci": ("rule", "the head asks CI to skip, and a skipped run is not a "
                         "green one"),
     "done_marker": ("rule", "the head carries `#done`: a transition marker is "
