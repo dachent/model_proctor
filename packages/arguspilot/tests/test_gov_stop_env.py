@@ -382,6 +382,18 @@ class Edges(Base):
         live = self.start("import time; time.sleep(60)")
         self.assertEqual(stop._carries(live.pid, {b"x"}, Blind(), ntdll),
                          "unreadable")
+        # an administrator can open another login's process: not ours to name
+        mine, real = kernel32.GetCurrentProcess(), stop._owner
+        self.assertTrue(real(mine))
+        for theirs, answer in ((b"another login", "skipped"),
+                               (None, "unreadable")):
+            stop._owner = lambda handle: (real(mine) if handle == mine
+                                          else theirs)
+            try:
+                self.assertEqual(stop._carries(live.pid, {b"x"}, Blind(),
+                                               ntdll), answer)
+            finally:
+                stop._owner = real
 
     def test_one_just_started_is_asked_again(self):
         proc = self.start("import time; time.sleep(60)")

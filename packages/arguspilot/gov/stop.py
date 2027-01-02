@@ -294,6 +294,7 @@ def _api():
         wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, ctypes.c_ulong,
         ctypes.c_void_p)
     ntdll.NtQueryInformationProcess.restype = ctypes.c_long
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
     return kernel32, ntdll
 
 
@@ -321,6 +322,32 @@ def _entries(raw):
     return out
 
 
+def _owner(handle):
+    """The login a process runs as, as its SID's bytes; None when unreadable."""
+    from ctypes import wintypes
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    advapi32.OpenProcessToken.argtypes = (wintypes.HANDLE, wintypes.DWORD,
+                                          ctypes.POINTER(wintypes.HANDLE))
+    advapi32.GetTokenInformation.argtypes = (
+        wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD))
+    advapi32.GetLengthSid.argtypes = (ctypes.c_void_p,)
+    token = wintypes.HANDLE()
+    if not advapi32.OpenProcessToken(handle, 0x0008, ctypes.byref(token)):
+        return None                            # TOKEN_QUERY was refused
+    try:
+        # TOKEN_USER: a pointer to the SID, which follows in the same buffer
+        buffer = ctypes.create_string_buffer(256)
+        size = wintypes.DWORD()
+        if not advapi32.GetTokenInformation(token, 1, buffer, len(buffer),
+                                            ctypes.byref(size)):
+            return None
+        sid = ctypes.cast(buffer, ctypes.POINTER(ctypes.c_void_p))[0]
+        return ctypes.string_at(sid, advapi32.GetLengthSid(sid))
+    finally:
+        _api()[0].CloseHandle(token)
+
+
 def _carries(pid, wanted, kernel32, ntdll):
     """Is one of `wanted` an entry of this process's environment?
 
@@ -345,8 +372,16 @@ def _carries(pid, wanted, kernel32, ntdll):
 
     def unread():
         # a process that exited during the read carries nothing now; one that
-        # is still there and did not answer is counted, never dropped
-        return "skipped" if gone() else "unreadable"
+        # is still there and did not answer is counted, never dropped. An
+        # administrator can open another login's process (Windows' own
+        # LsaIso.exe answers nobody): that one is not this login's to name.
+        # An owner nobody can tell counts as this login's.
+        if gone():
+            return "skipped"
+        owner = _owner(handle)
+        return ("skipped" if owner is not None
+                and owner != _owner(kernel32.GetCurrentProcess())
+                else "unreadable")
 
     try:
         info = _Information()
