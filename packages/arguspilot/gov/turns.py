@@ -184,7 +184,7 @@ def _one_turn(governor, lane, sid, at, report=None):
     # record keeps that mark (and the kind of stop it was): the wake settles the
     # turn instead of telling the lane to go on, so the governor never undoes
     # its own stop (GAP-1)
-    stopped = _stopped_by(governor, sid, turn, report)
+    stopped = _stopped_by(governor, sid, turn)
     # a turn the provider failed is the retry rule's answer **before** any other
     # (GOV-3, RQ5-28): its growing wait in the same session, text or not,
     # dependency or not. The record carries the failure and the wake leaves it
@@ -296,7 +296,7 @@ def _outcome(turn):
     return str(steps[-1].get("outcome") or "").strip().lower() if steps else ""
 
 
-def _stopped_by(governor, sid, turn, report=None):
+def _stopped_by(governor, sid, turn):
     """The stop episode this turn's end belongs to, or None (GOV-4, B).
 
     **A window, not an identity.** Whatever the sweep finds ended in a session a
