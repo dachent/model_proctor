@@ -14,8 +14,15 @@ GOV-4 has one shape, one order, and one answer to "quiet":
 3. **Cancel every session of the tree, children first**, `include_background`.
 4. **Read back.** Quiet means **every session was read successfully and is idle**
    (a failed read is never quiet) **and nothing is left of any started tree** —
-   the job the start put it in, and the recorded tree by pid and creation time.
-   A 404 counts as stopped only when a read confirms the session is gone.
+   the job the start put it in, the recorded tree by pid and creation time, and
+   **no process carrying one of the tree's session ids**. The host writes
+   `KIMI_CODE_SESSION_ID` into every command it starts and a child inherits it,
+   so a helper that outlived its shell still says whose work it is:
+   `carrying()` reads that one variable out of each process this login can open
+   and answers with pids and creation times alone. A process that cannot be
+   opened is skipped; one this login owns whose environment cannot be read is
+   counted and named, never dropped. A 404 counts as stopped only when a read
+   confirms the session is gone.
 
 **The three steps** (`STEPS`) a pass may take: `abort`, `cancel`, and `tree`.
 `tree` asks the host for no verb: it is the read-back of 4, with the recorded
@@ -28,6 +35,13 @@ phase in which termination begins.
 **A stop goes on.** Each step's failure is recorded and the stop continues with
 the rest; the report names all of them, and `quiet` is False while any failure
 stands. Nothing is retried silently.
+
+**The session's own work, by its exact id.** After the host's cancel a process
+carrying one of the tree's session ids is ended — by pid and creation time under
+a held handle, `end()` — never on the episode's first pass: the host ends only
+the shell it started, and the lane's helper keeps running with no living parent.
+It is the session's own work by its exact id, not an unrecorded orphan: a
+process no row names and no id carries is watched and named, never ended.
 
 **Nothing the governor did not start is ever killed.** A target is a
 `ProcessIdentity` (pid plus creation time, 4.3a item 6) or a process this module
@@ -203,6 +217,215 @@ def end(identity, *, creation_time=None, running=None):
         release(held)
 
 
+# -- the session's own work, by the one variable the host writes -------------
+#: The variable the host puts into every command it starts and the children
+#: inherit. Only this **name** is looked for, and only against the session ids a
+#: stop names; no value of it, and no other variable, leaves `carrying()`.
+ENV_NAME = "KIMI_CODE_SESSION_ID"
+_ENV_PREFIX = (ENV_NAME + "=").encode("utf-16-le")
+#: The right to ask a process who it is and to read its memory: no more.
+QUERY_AND_READ = 0x0010 | 0x1000
+#: A Windows environment block is at most 32767 characters; nothing bigger is
+#: read even when the process states a bigger size.
+ENV_MAX = 0x10000
+#: The 64-bit layouts the read walks (Windows' own, not ours): PEB ->
+#: RTL_USER_PROCESS_PARAMETERS at +0x20, its Environment pointer at +0x80 and its
+#: environment size in bytes at +0x3F0. A 32-bit (WOW64) process does not answer
+#: these offsets, so it is counted as unreadable and named — never dropped.
+PEB_PARAMETERS = 0x20
+PARAMETERS_ENVIRONMENT = 0x80
+PARAMETERS_ENVIRONMENT_SIZE = 0x3F0
+WAIT_OBJECT_0 = 0
+
+
+class Carried:
+    """The live processes carrying one of a stop's session ids (GOV-4).
+
+    `found` is what a stop may name — and, after the host's cancel, end — as
+    `ProcessIdentity` (pid with its creation time); `read` is how many of this
+    login's processes answered their environment; `unreadable` is how many were
+    opened and did not. The unreadable count is never dropped: a stop that has
+    one is not quiet, and its row and page carry the number.
+    """
+    def __init__(self, found=(), read=0, unreadable=0):
+        self.found = tuple(found)
+        self.read = int(read)
+        self.unreadable = int(unreadable)
+
+    def as_dict(self):
+        return {"pids": [one.pid for one in self.found], "read": self.read,
+                "unreadable": self.unreadable}
+
+
+class _Information(ctypes.Structure):
+    """`PROCESS_BASIC_INFORMATION`: only the PEB's address is read here."""
+    _fields_ = (("reserved", ctypes.c_void_p), ("peb", ctypes.c_void_p),
+                ("reserved2", ctypes.c_void_p * 2),
+                ("pid", ctypes.c_void_p), ("parent", ctypes.c_void_p))
+
+
+def _api():
+    """kernel32 and ntdll with the argument types written out (item 5)."""
+    from ctypes import wintypes
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    ntdll = ctypes.WinDLL("ntdll", use_last_error=True)
+    kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL,
+                                     wintypes.DWORD)
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.ReadProcessMemory.argtypes = (wintypes.HANDLE, ctypes.c_void_p,
+                                           ctypes.c_void_p, ctypes.c_size_t,
+                                           ctypes.POINTER(ctypes.c_size_t))
+    kernel32.ReadProcessMemory.restype = wintypes.BOOL
+    kernel32.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+    kernel32.WaitForSingleObject.restype = wintypes.DWORD
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    ntdll.NtQueryInformationProcess.argtypes = (
+        wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, ctypes.c_ulong,
+        ctypes.c_void_p)
+    ntdll.NtQueryInformationProcess.restype = ctypes.c_long
+    return kernel32, ntdll
+
+
+def _read(handle, address, size, kernel32):
+    """`size` bytes at `address` in that process, or None where they are not."""
+    buffer = ctypes.create_string_buffer(size)
+    got = ctypes.c_size_t()
+    ok = kernel32.ReadProcessMemory(handle, ctypes.c_void_p(address), buffer,
+                                    ctypes.c_size_t(size), ctypes.byref(got))
+    return buffer.raw[:got.value] if ok else None
+
+
+def _entries(raw):
+    """The NUL-separated entries of an environment block, as bytes.
+
+    Each entry is one UTF-16 code unit per character, so the terminator is one
+    **aligned** pair of zero bytes: a two-byte search would cut every entry that
+    ends in an ASCII character one byte short.
+    """
+    out, start = [], 0
+    for index in range(0, max(0, len(raw) - 1), 2):
+        if raw[index] == 0 and raw[index + 1] == 0:
+            out.append(raw[start:index])
+            start = index + 2
+    return out
+
+
+def _carries(pid, wanted, kernel32, ntdll):
+    """Is one of `wanted` an entry of this process's environment?
+
+    `"yes"`/`"no"` for a process that answered, `"skipped"` for one that cannot
+    be opened (another login's, protected) or that exited while it was read, and
+    `"unreadable"` for one this login owns whose block did not come back. The
+    comparison is over bytes and its answer is a word: the block it read is not
+    returned, kept or written anywhere.
+    """
+    handle = kernel32.OpenProcess(QUERY_AND_READ, False, int(pid))
+    if not handle:
+        return "skipped"
+
+    def gone():
+        return kernel32.WaitForSingleObject(handle, 0) == WAIT_OBJECT_0
+
+    def unread():
+        # a process that exited during the read carries nothing now; one that
+        # is still there and did not answer is counted, never dropped
+        return "skipped" if gone() else "unreadable"
+
+    try:
+        info = _Information()
+        status = ntdll.NtQueryInformationProcess(handle, 0, ctypes.byref(info),
+                                                 ctypes.sizeof(info), None)
+        if status != 0 or not info.peb:
+            return unread()
+        parameters = _read(handle, info.peb + PEB_PARAMETERS, 8, kernel32)
+        if not parameters:
+            return unread()
+        parameters = int.from_bytes(parameters, "little")
+        block = _read(handle, parameters + PARAMETERS_ENVIRONMENT, 8, kernel32)
+        size = _read(handle, parameters + PARAMETERS_ENVIRONMENT_SIZE, 8,
+                     kernel32)
+        if not block or not size:
+            return unread()
+        block = int.from_bytes(block, "little")
+        size = int.from_bytes(size, "little")
+        if not block or size < 2:
+            return unread()
+        raw = _read(handle, block, min(size, ENV_MAX), kernel32)
+        if raw is None:
+            return unread()
+        return "yes" if any(one in wanted for one in _entries(raw)) else "no"
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def _with_ancestors(pids, table):
+    """These pids and every parent the table gives them.
+
+    A cycle of parent ids ends when a pid repeats, so no depth cap is needed. A
+    pid the table does not carry is still kept: it was named to be left alone.
+    """
+    out = {int(one) for one in pids}
+    stack = list(out)
+    while stack:
+        parent = table.get(stack.pop())
+        if parent is None:
+            continue
+        parent = int(parent)
+        if parent not in out:
+            out.add(parent)
+            stack.append(parent)
+    return out
+
+
+def carrying(session_ids, *, table=None, exempt=()):
+    """The live processes carrying one of these session ids (GOV-4, #1).
+
+    Windows with ctypes only; elsewhere nothing carries an id and the answer is
+    empty. Every process this login can open is asked one question — whether its
+    environment holds exactly `KIMI_CODE_SESSION_ID=<one of these ids>` — and the
+    answer is pids with their creation times: no value, no other variable and no
+    environment text is returned, logged, stored or raised.
+
+    Skipped, never counted: a process that cannot be opened (another login's,
+    protected), a process that exits while it is read, and the governor itself
+    with its ancestors — this process is always one of those, so no caller can
+    forget it — together with the ancestors of everything in `exempt` (the host
+    that runs the lane). A process this login owns whose block did not come back
+    is not dropped: `unreadable` says how many.
+
+    `table` is the pass's own process table (`{pid: ppid}`), read once and handed
+    here as well; `None` asks for one, and an unreadable table answers empty —
+    the caller names the table itself (`read_tree`).
+    """
+    wanted = frozenset((_ENV_PREFIX + str(one).encode("utf-16-le"))
+                       for one in session_ids or () if one)
+    if os.name != "nt" or not wanted:
+        return Carried()
+    if table is None:
+        table = lease_store._process_table()
+    if table is None:
+        return Carried()
+    left_alone = _with_ancestors({os.getpid()} | {one for one in exempt or ()
+                                                  if one}, table)
+    kernel32, ntdll = _api()
+    found, read, unreadable = [], 0, 0
+    for pid in sorted(table):
+        if not pid or pid in left_alone:
+            continue
+        answer = _carries(pid, wanted, kernel32, ntdll)
+        if answer == "skipped":
+            continue
+        if answer == "unreadable":
+            unreadable += 1
+            continue
+        read += 1
+        if answer == "yes":
+            found.append(ifc.ProcessIdentity(pid,
+                                             ifc.process_creation_time(pid)))
+    return Carried(found, read, unreadable)
+
+
 def order(sessions):
     """The tree, children before their parent; a stable order for siblings."""
     rows = {one["sid"]: one for one in sessions or ()}
@@ -367,17 +590,19 @@ def _session_facts(sid, first):
 
 
 def read_tree(host, settled, watched, verdicts, table, passes=2,
-              creation_time=None, running=None):
+              creation_time=None, running=None, carried=None):
     """Everything of the tree that still stands, as facts; `[]` means quiet (H4).
 
     One function over: the session's activity and its **active and queued
     prompts**, read after the last cancel and twice, the same answer both times;
     every recorded process and every descendant found from the recorded roots by
-    creation time; and the job's verdicts. `None`, an unreadable table, a
-    creation time that cannot be read, a kill that answers `None`, and a 404
-    that is not the host's typed envelope are all **not quiet**, and each is
-    named. Only the host's typed envelope says a session is gone, and a gone
-    session's processes are still looked at.
+    creation time; the job's verdicts; and — when the caller took one — the
+    processes carrying one of the tree's own session ids (`carried`, from
+    `carrying()`), each named by pid, with the count of the ones nobody could
+    read. `None`, an unreadable table, a creation time that cannot be read, a
+    kill that answers `None`, and a 404 that is not the host's typed envelope are
+    all **not quiet**, and each is named. Only the host's typed envelope says a
+    session is gone, and a gone session's processes are still looked at.
 
     The facts are data, not a sentence: a page is built from them and may carry
     only the code, the id, the activity, the count and the pid (`gov/upkeep.py`),
@@ -413,6 +638,15 @@ def read_tree(host, settled, watched, verdicts, table, passes=2,
         for child in _descendants(pid, table):
             if (running or lease_store._running)(child) is not False:
                 facts.append({"kind": "descendant", "pid": child, "root": pid})
+    if carried is not None:
+        for identity in carried.found:
+            # the scan read each of these live; one that has exited since then
+            # is not carrying anything now, and only a proven-gone pid is dropped
+            if (running or lease_store._running)(identity.pid) is not False:
+                facts.append({"kind": "env_session", "pid": identity.pid})
+        if carried.unreadable:
+            facts.append({"kind": "env_unreadable",
+                          "count": carried.unreadable})
     if verdicts is not None:
         given = verdicts if isinstance(verdicts, (list, tuple)) else [verdicts]
         if not given or any(one is not True for one in given):
@@ -446,6 +680,12 @@ def describe(one):
         return f"{one['pid']}: still running"
     if kind == "descendant":
         return f"{one['pid']}: a descendant of {one.get('root')} is alive"
+    if kind == "env_session":
+        return (f"{one['pid']}: carries a session id of the tree and is "
+                f"running")
+    if kind == "env_unreadable":
+        return (f"{one.get('count')} processes of this login could not have "
+                f"their environment read")
     if kind == "job":
         return "a job kill was not confirmed"
     if kind == "abort":
@@ -481,15 +721,16 @@ def _readback(host, sid):
 
 def stop(host, sessions, *, observed=(), kill_started=None, wait=None,
          wait_seconds=2.0, deadline_s=30.0, creation_time=None, running=None,
-         steps=("abort", "cancel"), naming=False):
+         steps=("abort", "cancel"), naming=False, exempt=()):
     """Stop the tree by looping to a wanted state, not by a list of verbs.
 
     Each pass asks every session of the tree — children first — to drop its
     queue (`abort` per id) and cancel; **any answer or fault is noted and the
     next session follows**. Then `lives()` is read (after the last cancel, twice
-    for the states, the recorded roots and their descendants, and the job's
-    verdicts), and a pass that leaves work standing is repeated until the
-    deadline. Quiet is `lives()` answering `[]`.
+    for the states, the recorded roots and their descendants, the processes
+    carrying a session id of the tree, and the job's verdicts), and a pass that
+    leaves work standing is repeated until the deadline. Quiet is `lives()`
+    answering `[]`.
 
     `steps` is a subset of `STEPS`: `abort` and `cancel` are the verbs, and
     `tree` is the read-back alone — the tree the store recorded is ended (a
@@ -497,6 +738,17 @@ def stop(host, sessions, *, observed=(), kill_started=None, wait=None,
     the recorded tree; never a process outside it) and every survivor is named.
     A recorded root is ended on **every** pass, `tree` included: the third step
     is the read-back, not a phase in which termination starts.
+
+    A process carrying one of the tree's session ids is read on every pass and
+    **ended only after the host's cancel** — a pass with the `cancel` or the
+    `tree` step, never the episode's first, which is the abort (`gov/upkeep.py`
+    takes one step per tick). It is the session's own work by its exact id, ended
+    by `end()` under a held handle; a process that carries no such id is watched
+    and named, never ended.
+
+    `exempt` names processes a stop never counts whatever their environment says:
+    the host that runs the lane, and the governor's own process — which this
+    call adds by itself, with the ancestors of both.
 
     `naming` is the episode's **first** pass: the turn each session is running
     is read before the abort and the cancel and carried out as `named`, so the
@@ -528,6 +780,11 @@ def stop(host, sessions, *, observed=(), kill_started=None, wait=None,
     watched = follow_roots(observed, table)
     verdicts = None
     problems = []
+    # the lead's decision: the session's own work is ended after the host's
+    # cancel — a pass that takes the cancel or the tree step — never the
+    # episode's first pass, which is the abort
+    ending = "cancel" in steps or "tree" in steps
+    ended = []
     started = time.monotonic()
     while True:
         for sid in settled:
@@ -595,9 +852,24 @@ def stop(host, sessions, *, observed=(), kill_started=None, wait=None,
             wait(wait_seconds)
         else:
             time.sleep(wait_seconds)
+        # one table a pass, for the scan and the read-back both (`read_tree`
+        # names an unreadable one itself)
         table = lease_store._process_table()
+        carried = None
+        if table is not None:
+            carried = carrying(settled, table=table, exempt=exempt)
+            if ending and carried.found:
+                left = []
+                for identity in carried.found:
+                    if end(identity, creation_time=creation_time,
+                           running=running) is True:
+                        ended.append(identity.as_dict())
+                    else:
+                        left.append(identity)
+                carried = Carried(left, carried.read, carried.unreadable)
         facts = read_tree(host, settled, watched, verdicts, table,
-                          creation_time=creation_time, running=running)
+                          creation_time=creation_time, running=running,
+                          carried=carried)
         problems = [describe(one) for one in facts]
         for (sid, prompt_id), one in sorted(refused.items()):
             fact = dict(one, kind="abort", sid=sid, prompt_id=prompt_id)
@@ -617,6 +889,7 @@ def stop(host, sessions, *, observed=(), kill_started=None, wait=None,
               "watched": [one.as_dict() for one in watched.values()
                           if one.readable],
               "notes": notes, "readback": readback, "failures": problems,
+              "processes_ended": ended,
               "killed": verdicts, "quiet": not problems}
     if named is not None:
         report["named"] = named

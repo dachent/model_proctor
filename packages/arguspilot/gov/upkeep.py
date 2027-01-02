@@ -8,9 +8,10 @@ The checks a tick runs about its own house, kept in one place so `tick.py` and
     nowhere else: the operator's `cancel` in the spool, and a hold whose scope is
     the action `stop`, both come through `stop_lane`, whose answer says what was
     proven stopped (every session of the tree read, idle, no queued prompt, no
-    recorded process left) and what was not. A stop that cannot be proven pages
-    once (`stop_unproven`), and the page's key carries the reason, so the same
-    unproven stop is one page and a new one is a new page.
+    recorded process left, and no process carrying one of its session ids) and
+    what was not. A stop that cannot be proven pages once (`stop_unproven`), and
+    the page's key carries the reason, so the same unproven stop is one page and
+    a new one is a new page.
   * **the anchor it posts** (LED-1 R21/R22, plan 130) — package 3.
   * **the usage it records** (GOV-5 R18, plan 140) — package 4.
   * **the figures `doctor` reads** (OPS-1, plan 194) — package 4.
@@ -161,6 +162,28 @@ def started(conn, sessions):
     return out
 
 
+def exempt(conn, sessions):
+    """The pids a stop never counts, whatever their environment says (GOV-4).
+
+    The rows a launcher recorded on the tree's leases with a governor or host
+    role (`GOVERNOR_ROLES`): the governor's own process — the tick that started
+    the lane may be alive, or an overlapping one — and the host that runs the
+    lane's session. Neither is a lane's work, so neither may be read as it.
+    `stop.carrying` adds this process and the ancestors of both by itself.
+    """
+    lease_ids = [one.get("lease_id") for one in (sessions or ())
+                 if one.get("lease_id")]
+    if not lease_ids:
+        return ()
+    placeholders = ",".join("?" for _ in lease_ids)
+    rows = conn.execute(
+        "SELECT pid, role FROM lease_processes WHERE lease_id IN (%s)"
+        % placeholders, tuple(lease_ids)).fetchall()
+    return sorted({int(row["pid"]) for row in rows
+                   if str(row["role"] or "").strip().casefold()
+                   in GOVERNOR_ROLES})
+
+
 def _plain(value):
     """A read-back as JSON-able data (the spool answer is a file)."""
     if isinstance(value, dict):
@@ -197,7 +220,8 @@ def _process_note(observed):
         return ("the processes a launcher recorded on the lane's lease are read "
                 "back by pid and creation time")
     return ("no shipped code records a lane's tree on its session lease today: "
-            "the read-back is the host's own (activity and queue)")
+            "the read-back is the host's own (activity and queue) and every "
+            "process carrying one of the tree's session ids")
 
 
 # -- the stop that goes on ------------------------------------------------
@@ -528,6 +552,9 @@ def stop_lane(governor, scope, at=None, why="", report=None, episode=None,
             kill_started=killer if tree_now else None,
             steps=(step,), wait_seconds=0.0,
             deadline_s=STOP_DEADLINE_S,
+            # never the governor's own tree, never the host that runs the lane:
+            # their rows are exempt by role, their ancestors come with them
+            exempt=exempt(conn, sessions),
             # the pass that ends the episode names what it found running then:
             # a cancel that gives up keeps the turn still running at its LAST
             # pass, and no other (B)
@@ -573,6 +600,9 @@ def stop_lane(governor, scope, at=None, why="", report=None, episode=None,
             "processes_recorded": [_plain(one.as_dict())
                                    for one in recorded(conn, sessions)],
             "processes_watched": _plain(one.get("watched") or ()),
+            # the session's own work ended by its id after the host's cancel,
+            # and the number of processes whose environment nobody could read
+            "processes_ended": _plain(one.get("processes_ended") or ()),
             "process_note": _process_note(recorded(conn, sessions)),
             # what still stands, as data: the page is built from these, never
             # from an exception's text (`_page_text`)
@@ -717,6 +747,12 @@ def _page_survivor(one, names):
     if kind == "descendant":
         return "process %s: alive under %s" % (_page_number(one.get("pid")),
                                                _page_number(one.get("root")))
+    if kind == "env_session":
+        return ("process %s: carries a session id of the tree"
+                % (_page_number(one.get("pid")),))
+    if kind == "env_unreadable":
+        return ("%s processes: their environment could not be read"
+                % (_page_number(one.get("count")),))
     if kind == "abort":
         prompt = (one.get("prompt_id") if _sayable(one.get("prompt_id"))
                   else "a prompt")
@@ -894,7 +930,8 @@ def _episode_key(one):
 #: The survivors nobody could read: a failed session read, a process (or a
 #: process table) that cannot be identified. An episode held open by one of
 #: these is the sweep's own fault, and is named once a tick.
-UNREAD_KINDS = ("read", "unreadable", "unreadable_row", "table")
+UNREAD_KINDS = ("read", "unreadable", "unreadable_row", "table",
+                "env_unreadable")
 
 
 def _standing_fault(one, standing):
@@ -935,13 +972,15 @@ def _latest(conn):
     return out
 
 
-def _cause_standing(body, reads, table):
+def _cause_standing(body, reads, table, scans=None):
     """What the row named still stands, as `stop.read_tree`'s facts; `[]` is quiet.
 
     The pass's own read-back over the row's own list: the sessions it named and
     the processes it recorded — a recorded root's children with it, and a
     process whose creation time cannot be read counted as alive. A failed read
-    and an unreadable process table are survivors too, never quiet. A session of
+    and an unreadable process table are survivors too, never quiet. A process
+    carrying one of the sessions it named answers the same question the stop
+    asked, so an owed page ends when the last one of those is gone. A session of
     the lane the row did not name is not this cause: new work of the lane does
     not hold an old episode open. Nothing here kills, aborts or cancels.
 
@@ -957,8 +996,21 @@ def _cause_standing(body, reads, table):
         except (TypeError, ValueError, AttributeError):
             return [{"kind": "unreadable_row"}]
         watched[identity.pid] = identity
-    return stop_module.read_tree(reads, body.get("sessions_named") or (),
-                                 watched, None, table)
+    named = body.get("sessions_named") or ()
+    # the same read the stop took: one table a tick, and one scan per set of
+    # session ids — `scans` is this tick's own, so two episodes that name the
+    # same sessions are one read (`Reads` above is the same bargain)
+    key = frozenset(str(one) for one in named if one)
+    carried = None
+    if table is not None:
+        if scans is not None and key in scans:
+            carried = scans[key]
+        else:
+            carried = stop_module.carrying(named, table=table)
+            if scans is not None:
+                scans[key] = carried
+    return stop_module.read_tree(reads, named, watched, None, table,
+                                 carried=carried)
 
 
 def _close_cause(governor, one, at):
@@ -1049,12 +1101,13 @@ def stops(governor, report=None, at=None):
     # process table once
     reads = stop_module.Reads(getattr(governor, "host", None))
     table = lease_store._process_table() if owed else None
+    scans = {}
     for one in owed:
         try:
             body = dict(one["body"])
             body.pop("page", None)
             if _page_stood(governor, one["scope"], body):
-                standing = _cause_standing(one["body"], reads, table)
+                standing = _cause_standing(one["body"], reads, table, scans)
                 if not standing:
                     causes_closed.append(_close_cause(governor, one, at))
                     continue
