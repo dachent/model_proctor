@@ -222,13 +222,15 @@ def queue_document(queue):
     return {"prs": prs}
 
 
-def command(body, queue_path, *, python=None):
+def command(body, queue_path, *, python=None, reconcile_only=False):
     """The argv of the shipped script for one tick's queue.
 
     One start for every governor child (`core/py_start.start`): the train runs
     with the bytecode prefix and `-B`, so a `__pycache__` entry planted beside
     anything it imports is not read and nothing is written beside its sources
     (STO-1[4]; the child can push with the governor's identity under `--land`).
+    `reconcile_only` is the script's own form that settles the records and ends
+    (`--reconcile-only`): an empty queue is allowed there and nothing is merged.
     """
     import py_start
     argv = py_start.start(python or sys.executable, SCRIPT,
@@ -245,6 +247,8 @@ def command(body, queue_path, *, python=None):
         argv += ["--runs", str(body["runs"])]
     if body.get("land"):
         argv += ["--land"]
+    if reconcile_only:
+        argv += ["--reconcile-only"]
     return argv
 
 
@@ -303,20 +307,22 @@ def report_name(moment, suffix=REPORT_TAIL):
 
 
 def start_script(body, queue_path, state_root, *, now=None, timeout_s=300,
-                 python=None, starter=None):
+                 python=None, starter=None, reconcile_only=False):
     """Start the shipped script and remember it; the tick goes on.
 
     stdout is the report and stderr is its **own** file: one warning line on
     stderr must not turn a report into rubbish. The child's identity is its pid
     *and its creation time* — a reused pid is another process. The hook passes
     `gov/stop.start`, which joins the child to the kill-on-close job so a kill
-    reaches the run command's children too.
+    reaches the run command's children too. `reconcile_only` starts the script's
+    form that settles the records and ends.
     """
     import interfaces as ifc
     moment = float(now if now is not None else time.time())
     report_path = os.path.join(state_root, report_name(moment))
     stderr_path = os.path.join(state_root, report_name(moment, STDERR_TAIL))
-    argv = command(body, queue_path, python=python)
+    argv = command(body, queue_path, python=python,
+                   reconcile_only=reconcile_only)
     with open(report_path, "wb") as out, open(stderr_path, "wb") as err:
         if starter is not None:
             proc = starter(argv, cwd=_REPO, stdout=out, stderr=err)

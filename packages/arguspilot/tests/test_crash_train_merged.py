@@ -1,25 +1,31 @@
 #!/usr/bin/env python3
-"""A record the train left at `merged` is the train's own, not an outside merge.
+"""A record the train left at `merged` is settled by the shipped tick's own run.
 
-The clause (plan R24, MRG-3; the outside reader's defect 3): *a merge the train
-made and did not finish read-back is never paged as a merge outside the train, is
-named in the tick's report as waiting for the train's read-back, and the next
-train settles it as it does today.* The reader paused the shipped train right
-after it persisted `merged`, killed it before the read-back, reflected the
+The clause (plan R24, MRG-3; the outside reader's defects 1 and 8): *a merge the
+train made and did not finish read-back is never paged as a merge outside the
+train, is named in the tick's report as waiting for the train's read-back, and a
+batch that is not settled gets settled.* The reader paused the shipped train
+right after it persisted `merged`, killed it before the read-back, reflected the
 physical merge in the fixture's own host listing, and the tick delivered an
-outside-merge page for the train's own merge.
+outside-merge page for the train's own merge. Then he showed the other half: with
+an empty queue the record was never settled at all -- the shipped empty-queue
+path started nothing, and only a run that happened to have work did the
+reconcile.
 
 The node runs the shipped train for real on a bare remote (a batch of two lands,
 so the merge stands), then puts the record back to the state a kill in that
 window leaves -- `merged`, no read-back -- and reflects the two merges in the
-platform's own listing. One tick is the real `Governor.tick()` (the shipped one,
-in process, because the tick's public JSON omits the bar's own answer), and what
-it did to the owner is read from the durable tracker and from a second tick of
-the shipped command. The settle is the train's own `_reconcile`.
+platform's own listing. Two ticks of the real `Governor.tick()` follow: the first
+reads the killed run's end (the report the kill left is empty) and names the
+record's members as waiting; the second starts the train in its reconcile-only
+form -- the same lease, the same command, nothing to merge -- and the record is
+settled by that run, not by a private call to the reconciler. A third tick, the
+shipped command, attributes the batch.
 
 Run: python -m unittest test_crash_train_merged -v
 """
 import json
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -54,13 +60,17 @@ class MergedWorld(trained.BatchWorld):
         """The folder the product's own reader names for this train."""
         return train_module.records_of(self.body["bar"]["train"])
 
+    def the_record(self):
+        """The batch record the train left, as the store holds it."""
+        found = merge_train.RecordStore(self.records_folder()).all_records()
+        if len(found) != 1:
+            raise AssertionError("the batch left %d records" % (len(found),))
+        return found[0]
+
     def leave_the_record_at_merged(self):
         """The record as a kill between the merge and its read-back leaves it."""
         store = merge_train.RecordStore(self.records_folder())
-        records = store.all_records()
-        if len(records) != 1:
-            raise AssertionError("the batch left %d records" % (len(records),))
-        record = records[0]
+        record = store.all_records()[0]
         store.complete(record, state="merged", landed=False, readback=None)
         back = merge_train.RecordStore(self.records_folder()).all_records()[0]
         if back.get("state") != "merged":
@@ -77,13 +87,23 @@ class MergedWorld(trained.BatchWorld):
                 if str(one.get("state") or "").lower() in ("merged", "closed")]
 
     def seed_the_read_bound(self):
-        """The hook's own starting point, as an earlier tick wrote it."""
+        """The hook's own starting point, as an earlier tick wrote it.
+
+        The facts about merges are kept under the digest of the repository and
+        base they belong to (`bar/train.records_home`), so the seed asks the
+        product for that digest rather than spelling a scope here.
+        """
         path = Path(self.roots.state) / "bar-drift.json"
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"bar": {"merged_from": {BASE: EARLY}},
-                                    "drift": {}}, sort_keys=True),
-                        encoding="utf-8")
+        scope = train_module.records_home(self.body["bar"]["train"])
+        path.write_text(json.dumps(
+            {"bar": {"scopes": {scope: {"merged_from": {BASE: EARLY}}}},
+             "drift": {}}, sort_keys=True), encoding="utf-8")
         return path
+
+    def marker(self):
+        """The run's marker: the file a tick reads an end of a run from."""
+        return Path(self.roots.state) / train_module.RUN_NAME
 
     def pages(self, code=None):
         """The page comments the far side holds, optionally for one code."""
@@ -95,54 +115,39 @@ class MergedWorld(trained.BatchWorld):
                     if str(row.get("key") or "").startswith(prefix + code + ":")]
         return rows
 
-    def settle_by_the_train(self):
-        """The shipped train's own reconcile, on the record that was left."""
-        repo = merge_train.ScratchRepo(
-            str(self.remote), Path(self.tmp) / "announced-scratch")
-        host = merge_train.LocalGitHost(str(self.remote),
-                                        runs_dir=str(Path(self.tmp) / "train-runs"),
-                                        base_ref=BASE)
-        train = merge_train.MergeTrain(host, None, repo, BASE, land=True,
-                                       records_dir=self.records_folder())
-        report = {"pages": [], "recovered": []}
-        try:
-            train._reconcile(report)
-        finally:
-            repo.close()
-        self.announced = report
-        return merge_train.RecordStore(self.records_folder()).all_records()[0]
-
-
     def tick_in_process(self):
-        """One tick of the shipped governor, run in this process.
+        """A ticket for one live governor of the shipped class, and its own close.
 
-        The tick's public JSON omits the bar's own answer, so the report object is
-        what says how the bar named a record. The bytecode-cache prefix this
-        session may carry is taken back for the call: the governor refuses to run
+        A run started by a `--once` child dies with the job it was put in, so a
+        tick whose run has to end is this one: `gov/tick.Governor`, the shipped
+        class, kept open while its child works. The bytecode-cache prefix this
+        session may carry is taken back for the calls: the governor refuses to run
         under one, and a process tick gets a clean environment.
         """
         import tick
         saved_prefix = sys.pycache_prefix
-        saved_env = __import__("os").environ.pop("PYTHONPYCACHEPREFIX", None)
+        saved_env = os.environ.pop("PYTHONPYCACHEPREFIX", None)
         sys.pycache_prefix = None
         governor = tick.Governor(self.config_body())
-        try:
-            return governor.run_tick()
-        finally:
-            governor.close()
-            sys.pycache_prefix = saved_prefix
-            if saved_env is not None:
-                __import__("os").environ["PYTHONPYCACHEPREFIX"] = saved_env
+
+        def shut():
+            try:
+                governor.close()
+            finally:
+                sys.pycache_prefix = saved_prefix
+                if saved_env is not None:
+                    os.environ["PYTHONPYCACHEPREFIX"] = saved_env
+        return governor, shut
 
 
 class MergedRecord(unittest.TestCase):
-    """One batch that landed, a record left at `merged`, and the tick that sees it."""
+    """One batch that landed, a record left at `merged`, and the ticks that see it."""
 
     def test_a_record_left_at_merged_is_the_trains_own(self):
         world = MergedWorld()
         self.addCleanup(world.close)
         world.run_train()
-        self.assertEqual(world.trained([1, 2]).get("state"), "landed",
+        self.assertEqual(world.the_record().get("state"), "landed",
                          "the shipped train did not land the batch")
         self.assertEqual(world.merged(), [1, 2],
                          "the batch does not stand on the base")
@@ -153,36 +158,41 @@ class MergedRecord(unittest.TestCase):
         world.reflect_the_merges()
         world.seed_the_read_bound()
 
-        note = world.tick_once()               # the recovery tick, as shipped
-        self.assertEqual(note["returncode"], 0, "the tick did not finish: %s"
-                         % (note["stderr"][-1500:],))
-        self.assertEqual(world.pages("outside_train_merge"), [],
-                         "the train's own merge was paged as an outside one: %r"
-                         % ([one.get("key") for one in world.pages()],))
-        self.assertFalse((Path(world.roots.state) / "train-run.json").is_file(),
-                         "the killed run's marker stands after its end was read")
-
-        governor_report = world.tick_in_process()
-        bar = governor_report.bar or {}
-        train = bar.get("train") or {}
-        self.assertEqual(train.get("waiting"), [1, 2],
-                         "the record left at merged is not named as waiting for "
-                         "the train's read-back: %r" % (train,))
-        self.assertEqual(bar.get("merged_outside"), [],
-                         "the train's own merge is still read as an outside one: "
-                         "%r" % (bar.get("merged_outside"),))
-        self.assertTrue(train.get("not_started"),
-                        "an empty queue that starts nothing is not named: %r"
-                        % (train,))
-        self.assertEqual(record.get("state"), "merged",
-                         "a tick settled a record for the train: %r" % (record,))
-        self.assertEqual(world.pages("outside_train_merge"), [],
-                         "the owner was paged for the train's own merge: %r"
-                         % ([one.get("key") for one in world.pages()],))
-
-        settled = world.settle_by_the_train()
-        self.assertEqual(settled.get("state"), "landed", settled)
-        self.assertIs(settled.get("readback", {}).get("on_base"), True, settled)
+        governor, shut = world.tick_in_process()
+        try:
+            first = governor.run_tick()        # the killed run's end, as shipped
+            bar = first.bar or {}
+            train = bar.get("train") or {}
+            self.assertEqual(train.get("waiting"), [1, 2],
+                             "the record left at merged is not named as waiting "
+                             "for the train's read-back: %r" % (train,))
+            self.assertEqual(bar.get("merged_outside"), [],
+                             "the train's own merge is read as an outside one: "
+                             "%r" % (bar.get("merged_outside"),))
+            self.assertFalse(world.marker().is_file(),
+                             "the killed run's marker stands after its end was "
+                             "read")
+            self.assertEqual(world.pages("outside_train_merge"), [],
+                             "the owner was paged for the train's own merge: %r"
+                             % ([one.get("key") for one in world.pages()],))
+            second = governor.run_tick()       # nothing to merge: the reconcile
+            started = (second.bar or {}).get("train") or {}
+            self.assertEqual(started.get("state"), "started",
+                             "an empty queue with a record not settled starts "
+                             "nothing: %r" % (started,))
+            settled = kit.wait_for(
+                lambda: world.the_record().get("state") == "landed",
+                timeout=240, interval=0.2)
+        finally:
+            shut()
+        self.assertTrue(settled,
+                        "the shipped tick never settled the record: %r"
+                        % (world.the_record(),))
+        settled_record = world.the_record()
+        self.assertIs(settled_record.get("readback", {}).get("on_base"), True,
+                      settled_record)
+        self.assertNotEqual(record.get("state"), "landed",
+                            "the fixture's record was landed before the run")
 
         note = world.tick_once()               # the shipped command, after it
         self.assertEqual(note["returncode"], 0, "the tick did not finish: %s"

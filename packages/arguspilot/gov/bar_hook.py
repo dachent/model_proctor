@@ -636,28 +636,33 @@ class Hook:
             entries.append(entry)
         queue = train_module.queue_of(entries)
         document = train_module.queue_document(queue)
-        if not document.get("prs"):
+        empty = not document.get("prs")
+        if empty and not (self._waiting and body.get("land")):
+            # decision A #1: a batch that is not settled gets settled. With an
+            # empty queue and a record not settled, the tick starts the shipped
+            # command's reconcile-only form below, under the same lease and with
+            # nothing composed; a dry train cannot read a base back, so there the
+            # record is named as what is missing instead.
             answer = {"state": "idle", "branch": branch, "batches": [],
                       "landed": []}
             if self._waiting:
-                # decision C: the record waits for the train's read-back, and
-                # the shipped command cannot be started for it alone -- an empty
-                # `prs` list is refused (`no 'prs' list`), and the reconcile that
-                # would settle it runs only inside a start. What is missing is
-                # named rather than guessed at.
                 answer["not_started"] = (
-                    "the shipped train refuses an empty queue (no 'prs' list), "
-                    "so the record waits for the next run that has work")
+                    "the train block is a dry run (land is false): it reads no "
+                    "base back, so the record waits for the next run that has "
+                    "work")
             return answer, ()
         queue_path = os.path.join(folder, "train-queue.json")
         _write_json(queue_path, document)
         started = train_module.start_script(
             body, queue_path, folder,
             timeout_s=float(body.get("timeout_s") or 300),
-            starter=stop_module.start)
+            starter=stop_module.start, reconcile_only=empty)
         self._train_proc = started
-        return {"state": "started", "branch": branch, "pid": started.pid,
-                "batches": [], "landed": []}, ()
+        answer = {"state": "started", "branch": branch, "pid": started.pid,
+                  "batches": [], "landed": []}
+        if empty:
+            answer["reconcile_only"] = True
+        return answer, ()
 
     def _entry_run(self, view):
         """The run that was green on this PR's own head (MRG-3 rule 1), or ""."""
@@ -761,12 +766,23 @@ class Hook:
             reasons.extend(train_module.outside_train(
                 landed, rows, page=self._page))
             # every row compared and its pages queued: only now does the
-            # watermark move, and it is compared as a time, not as text
-            stamps = [hosts_module.stamp(getattr(one, "merged_at", ""))
-                      for one in rows]
-            stamps = [one for one in stamps if one is not None]
-            if stamps:
-                newest = max(stamps)
+            # watermark move, and it is compared as a time, not as text.
+            # Decision A #1: it never passes a row withheld as waiting -- a row
+            # held back for the train's own unsettled record is read again until
+            # that record says it did not land, and then it is told to the owner
+            withheld = set(int(one) for one in
+                           getattr(self, "_waiting", ()) or ())
+            free, held = [], []
+            for one in rows:
+                when = hosts_module.stamp(getattr(one, "merged_at", ""))
+                if when is None:
+                    continue
+                number = int(getattr(one, "number", 0) or 0)
+                (held if number in withheld else free).append(when)
+            if held:
+                free = [one for one in free if one < min(held)]
+            if free:
+                newest = max(free)
                 self._merged_through[base] = newest.isoformat()
         return tuple(reasons)
 
