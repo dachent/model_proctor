@@ -237,7 +237,7 @@ class Restart(Base):
         import os
         import subprocess
         governor = self.governor()
-        sid = self.lane_with_a_queue(governor, queued=False)
+        sid, _order = self.started_lane(governor)  # a real start: its own turn
         turn = self.turn_id(governor, sid)
         self.cancel(governor)
         fixture = self.roots.tmp / "the-fixture.json"

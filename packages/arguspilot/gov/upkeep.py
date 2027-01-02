@@ -367,6 +367,59 @@ def _watched(conn, sessions, named):
     return list(sessions) + rows
 
 
+def _before(conn, reason, opened):
+    """Is this reason's work older than the episode's own beginning? (GOV-4)
+
+    The stop's moment is the **first** row of its episode (`_began`, looked up
+    from the episode's rows, never the previous pass), so an owner's line or a
+    plan written while it still runs is after that beginning and is kept. An
+    input's age is the row it came to be in — `gov/reasons.py`'s `_input_seq`,
+    the same order a hold is released by. A reason with no input row of its own
+    is read by its own `seq`; the lane's **first** prompt is the start's order,
+    which a stop covers whatever tick the governor notices it was never sent.
+    """
+    import reasons
+    reason_id = str(reason.get("reason_id") or "")
+    if reason_id.startswith("first:"):
+        return True
+    seq = None
+    if reason_id.startswith("plan:"):
+        seq = reasons._input_seq(conn, "plan", reason_id[len("plan:"):])
+    elif reason_id.startswith("directive:"):
+        seq = reasons._input_seq(conn, "directive",
+                                 reason_id[len("directive:"):])
+    if seq is None:
+        seq = int(reason.get("seq") or 0)
+    return seq <= int(opened or 0)
+
+
+def drop_settled(governor, lanes, points, at=None):
+    """What these cancels settle, dropped now: every reason older than theirs.
+
+    An operator's stop leaves 0 tasks (GOV-4, B). The **stop** calls this at its
+    own pass for every lane of the tree it named — whether or not that lane is a
+    dispatch target and whether or not a target is idle, once (#5). A lane about
+    to be woken asks the same rule again for itself, because the input read that
+    materialises a reason (`gov/reasons.py::collect`) runs at the send: a reason
+    it makes now cannot have been there at the pass. A **hold** settles nothing
+    (C): it withholds while it stands and owes its work back once on release.
+    """
+    import reasons
+    conn = governor.store().connection()
+    dropped = []
+    for point in points or ():
+        for lane in lanes or ():
+            for reason in reasons.pending(conn, lane):
+                if not reason.get("reason_id") or not _before(
+                        conn, reason, point.get("opened")):
+                    continue
+                reasons.drop(governor.store(), conn, lane, reason["reason_id"],
+                             "a stop of the lane settled it (%s)"
+                             % (point.get("event") or "a pass"), at=at)
+                dropped.append({"lane": lane, "reason_id": reason["reason_id"]})
+    return dropped
+
+
 def stop_lane(governor, scope, at=None, why="", report=None, episode=None,
               passes=1):
     """One pass of a stop that goes on; the answer is what that pass proved.
@@ -495,19 +548,27 @@ def stop_lane(governor, scope, at=None, why="", report=None, episode=None,
             "abort_refusals": [_plain(one) for one in refusals],
             "failures": failures,
             "proven": _proven(one)}
+    suffix = "p%s" % passes_done
     if quiet and not episode.startswith("cancel:"):
         body["state"] = "closed"
-        body["event"] = _stop_event(governor, scope, at, body, "closed")
-        return body
-    if not quiet and passes_done >= STOP_LIMIT:
+        suffix = "closed"
+    elif not quiet and passes_done >= STOP_LIMIT:
         body["state"] = "given_up"
-        body["event"] = _stop_event(governor, scope, at, body, "given_up")
+        suffix = "given_up"
+    body["event"] = _stop_event(governor, scope, at, body, suffix)
+    if episode.startswith("cancel:"):
+        # GOV-4 (#5): the stop drops what it settled, at its own pass, in every
+        # lane of the tree it named — target or not, idle or not. A cancel that
+        # reads back quiet keeps its episode **open** with the proof on the row
+        # and `settle_ends` writes its end after the turn sweep (#3).
+        lanes = [str(scope)] + sorted(
+            {str(one.get("lane")) for one in sessions if one.get("lane")}
+            - {str(scope)})
+        body["dropped"] = drop_settled(governor, lanes, [{
+            "scope": scope, "episode": episode, "event": body["event"],
+            "opened": _began(conn, scope, episode)}], at=at)
+    if body["state"] == "given_up":
         return _page_unproven(governor, scope, body, at, report)
-    # a cancel that reads back quiet keeps its episode **open** and carries the
-    # proof on the row: the turns of its sessions are swept and settled while it
-    # is still open, and `settle_ends` writes the end after that (GOV-4, #3)
-    body["event"] = _stop_event(governor, scope, at, body,
-                                "p%s" % passes_done)
     return body
 
 
