@@ -1270,6 +1270,17 @@ def _one_target(governor, target, views, active_holds, stamp, models=None,
     if view.state == lane_view.IDLE:
         return _wake_with_reason(governor, target, view, stamp, model=model,
                                  plan=plan.get("digest"))
+    import upkeep
+    standing = hold_eval.gating(active_holds, action=upkeep.STOP_ACTION)
+    if standing is not None:
+        # GOV-4 (#4): a hold that covers the stop covers a START — no session is
+        # created and no first prompt is sent, and the target is named as held.
+        # A wake asks the same two facts in `_stop_now`, before it sends (A).
+        why = ("the hold %s on the stop action still stands, so no session is "
+               "created and no first prompt is sent"
+               % (getattr(standing, "hold_id", ""),))
+        return {"target": target.key, "state": "held", "lane": target.lane,
+                "why": why, "code": ifc.POLICY_REFUSED, "detail": why}
     return _start_new(governor, target, stamp, model=model,
                       plan=plan.get("digest"))
 
